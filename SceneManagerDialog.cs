@@ -10,9 +10,9 @@ internal sealed class SceneManagerDialog : Form
     readonly string[] visibleStackIds;
     readonly ListBox sceneList = new();
     readonly TextBox nameBox = new();
-    readonly Button deleteButton = new();
-    readonly Button overwriteButton = new();
-    readonly Button activateButton = new();
+    readonly ModernButton deleteButton = new();
+    readonly ModernButton overwriteButton = new();
+    readonly ModernButton activateButton = new();
     readonly TableLayoutPanel editor = new();
     readonly CheckBox automatic = new();
     readonly CheckBox monitorOnly = new();
@@ -92,9 +92,9 @@ internal sealed class SceneManagerDialog : Form
             ForeColor = Color.FromArgb(93, 110, 133), Anchor = AnchorStyles.Left
         }, 0, 0);
         var actions = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Margin = Padding.Empty };
-        var cancel = new Button { Text = "Abbrechen", AutoSize = true, MinimumSize = new Size(92, 32) };
+        var cancel = new ModernButton { Text = "Abbrechen", AutoSize = true, MinimumSize = new Size(92, 32) };
         cancel.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
-        var save = new Button { Text = "Speichern", AutoSize = true, MinimumSize = new Size(92, 32) };
+        var save = new ModernButton { Text = "Speichern", AutoSize = true, MinimumSize = new Size(92, 32) };
         save.Click += (_, _) => Complete(false);
         activateButton.Text = "Aktivieren";
         activateButton.AutoSize = true;
@@ -166,7 +166,7 @@ internal sealed class SceneManagerDialog : Form
         sceneList.SelectedIndexChanged += (_, _) => UpdateSelection();
         left.Controls.Add(sceneList, 0, 1);
         var listActions = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = new Padding(0, 10, 0, 0) };
-        var add = new Button { Text = "Neu aus aktueller Ansicht", AutoSize = true };
+        var add = new ModernButton { Text = "Neu aus aktueller Ansicht", AutoSize = true };
         add.Click += (_, _) => AddScene();
         deleteButton.Text = "Löschen";
         deleteButton.AutoSize = true;

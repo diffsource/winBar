@@ -536,9 +536,9 @@ sealed class HiddenProgramsDialog : Form
         var info = new Label { Text = Localization.T("Check an item to hide its button. Running programs appear here; you can also add more EXE files.",
             "Häkchen = Schaltfläche ausblenden. Laufende Programme stehen in der Liste; weitere EXE-Dateien kannst du hinzufügen."), AutoSize = true, Dock = DockStyle.Top, Padding = new Padding(12, 10, 12, 10) };
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, Height = 48, Padding = new Padding(8) };
-        var ok = new Button { Text = Localization.T("Save", "Speichern"), DialogResult = DialogResult.OK, AutoSize = true };
-        var cancel = new Button { Text = Localization.T("Cancel", "Abbrechen"), DialogResult = DialogResult.Cancel, AutoSize = true };
-        var browse = new Button { Text = Localization.T("Add EXE…", "EXE hinzufügen…"), AutoSize = true };
+        var ok = new ModernButton { Text = Localization.T("Save", "Speichern"), DialogResult = DialogResult.OK, AutoSize = true };
+        var cancel = new ModernButton { Text = Localization.T("Cancel", "Abbrechen"), DialogResult = DialogResult.Cancel, AutoSize = true };
+        var browse = new ModernButton { Text = Localization.T("Add EXE…", "EXE hinzufügen…"), AutoSize = true };
         browse.Click += (_, _) =>
         {
             using var pick = new OpenFileDialog { Filter = Localization.T("Programs (*.exe)|*.exe", "Programme (*.exe)|*.exe"),

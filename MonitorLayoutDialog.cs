@@ -7,7 +7,7 @@ internal sealed class MonitorLayoutDialog : Form
     readonly ListBox displayList = new();
     readonly CheckBox appearanceEnabled = new();
     readonly ComboBox style = new();
-    readonly Button colorButton = new();
+    readonly ModernButton colorButton = new();
     readonly OpacitySlider opacity = new();
     readonly CheckBox autoContrast = new();
     readonly CheckBox appAccent = new();
@@ -91,9 +91,9 @@ internal sealed class MonitorLayoutDialog : Form
         footer.Controls.Add(new Label { Text = "Änderungen gelten nach dem Speichern.", AutoSize = true,
             ForeColor = Color.FromArgb(93, 110, 133), Anchor = AnchorStyles.Left }, 0, 0);
         var actions = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
-        var cancel = new Button { Text = "Abbrechen", AutoSize = true, MinimumSize = new Size(96, 32) };
+        var cancel = new ModernButton { Text = "Abbrechen", AutoSize = true, MinimumSize = new Size(96, 32) };
         cancel.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
-        var save = new Button { Text = "Speichern", AutoSize = true, MinimumSize = new Size(96, 32),
+        var save = new ModernButton { Text = "Speichern", AutoSize = true, MinimumSize = new Size(96, 32),
             BackColor = Color.FromArgb(62, 107, 174), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
         save.FlatAppearance.BorderSize = 0;
         save.Click += (_, _) => { SaveCurrent(); DialogResult = DialogResult.OK; Close(); };

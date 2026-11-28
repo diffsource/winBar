@@ -83,17 +83,17 @@ sealed class StackSettingsDialog : Form
 
         var footer = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(248, 250, 253) };
         layout.Controls.Add(footer, 0, 3);
-        add = new Button { Text = Localization.T("+ Stack", "+ Stapel"), Location = new Point(24, 17), Size = new Size(104, 36), FlatStyle = FlatStyle.Flat };
+        add = new ModernButton { Text = Localization.T("+ Stack", "+ Stapel"), Location = new Point(24, 17), Size = new Size(104, 36), FlatStyle = FlatStyle.Flat };
         add.FlatAppearance.BorderColor = Color.FromArgb(171, 190, 218);
         add.Click += (_, _) => AddGroup();
         footer.Controls.Add(add);
         status = new Label { ForeColor = Color.FromArgb(82, 98, 120), Location = new Point(139, 15), Size = new Size(280, 44), Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top };
         footer.Controls.Add(status);
-        var cancel = new Button { Text = Localization.T("Cancel", "Abbrechen"), Size = new Size(98, 36), Anchor = AnchorStyles.Top | AnchorStyles.Right, FlatStyle = FlatStyle.Flat };
+        var cancel = new ModernButton { Text = Localization.T("Cancel", "Abbrechen"), Size = new Size(98, 36), Anchor = AnchorStyles.Top | AnchorStyles.Right, FlatStyle = FlatStyle.Flat };
         cancel.FlatAppearance.BorderSize = 0;
         cancel.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
         footer.Controls.Add(cancel);
-        save = new Button
+        save = new ModernButton
         {
             Text = Localization.T("Save", "Speichern"), Size = new Size(105, 36), Anchor = AnchorStyles.Top | AnchorStyles.Right,
             BackColor = Color.FromArgb(50, 95, 164), ForeColor = Color.White, FlatStyle = FlatStyle.Flat
@@ -162,7 +162,7 @@ sealed class StackSettingsDialog : Form
         var active = new CheckBox { Text = Localization.T("Active", "Aktiv"), Checked = group.Enabled, AutoSize = true, Location = new Point(250, 13) };
         active.CheckedChanged += (_, _) => { group.Enabled = active.Checked; preview.Invalidate(); ValidateDraft(); };
         card.Controls.Add(active);
-        var remove = new Button { Text = "×", AccessibleName = Localization.T("Delete stack", "Stapel löschen"), Size = new Size(36, 29), FlatStyle = FlatStyle.Flat, Anchor = AnchorStyles.Right | AnchorStyles.Top };
+        var remove = new ModernButton { Text = "×", AccessibleName = Localization.T("Delete stack", "Stapel löschen"), Size = new Size(36, 29), FlatStyle = FlatStyle.Flat, Anchor = AnchorStyles.Right | AnchorStyles.Top };
         remove.FlatAppearance.BorderSize = 0;
         remove.Location = new Point(card.Width - remove.Width - 10, 9);
         remove.Click += (_, _) => { draft.Groups.Remove(group); RenderCards(); };
@@ -186,7 +186,7 @@ sealed class StackSettingsDialog : Form
         void UpdatePaths() => paths.Text = Localization.T($"Launch all · {group.LaunchPaths.Count} files", $"Alle starten · {group.LaunchPaths.Count} Dateien");
         UpdatePaths();
         card.Controls.Add(paths);
-        var choose = new Button { Text = Localization.T("Choose…", "Wählen…"), Location = new Point(292, 103), Size = new Size(145, 34), FlatStyle = FlatStyle.Flat };
+        var choose = new ModernButton { Text = Localization.T("Choose…", "Wählen…"), Location = new Point(292, 103), Size = new Size(145, 34), FlatStyle = FlatStyle.Flat };
         choose.FlatAppearance.BorderColor = Color.FromArgb(167, 190, 221);
         choose.Click += (_, _) =>
         {
@@ -205,7 +205,7 @@ sealed class StackSettingsDialog : Form
             UpdatePaths();
         };
         card.Controls.Add(choose);
-        var clear = new Button { Text = Localization.T("Clear", "Leeren"), Location = new Point(443, 103), Size = new Size(85, 34), FlatStyle = FlatStyle.Flat };
+        var clear = new ModernButton { Text = Localization.T("Clear", "Leeren"), Location = new Point(443, 103), Size = new Size(85, 34), FlatStyle = FlatStyle.Flat };
         clear.FlatAppearance.BorderSize = 0;
         clear.Click += (_, _) => { group.LaunchPaths.Clear(); UpdatePaths(); };
         card.Controls.Add(clear);

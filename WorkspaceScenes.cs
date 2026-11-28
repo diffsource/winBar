@@ -200,7 +200,7 @@ sealed class WorkspaceManagerDialog : Form
 
     Button Button(string text, int x, int y, int width)
     {
-        var button = new Button { Text = text, Location = new Point(x, y), Size = new Size(width, 34), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
+        var button = new ModernButton { Text = text, Location = new Point(x, y), Size = new Size(width, 34), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
         Controls.Add(button);
         return button;
     }
@@ -283,14 +283,14 @@ sealed class WorkspaceCaptureDialog : Form
         };
         Controls.Add(apps);
         foreach (var app in AppWindows.List().GroupBy(w => w.Path, StringComparer.OrdinalIgnoreCase).Select(g => g.First())) AddPath(app.Path);
-        var browse = new Button { Text = Localization.T("Add EXE…", "EXE hinzufügen…"), Location = new Point(20, 390), Size = new Size(145, 34) };
+        var browse = new ModernButton { Text = Localization.T("Add EXE…", "EXE hinzufügen…"), Location = new Point(20, 390), Size = new Size(145, 34) };
         browse.Click += (_, _) =>
         {
             using var pick = new OpenFileDialog { Filter = Localization.T("Programs (*.exe)|*.exe", "Programme (*.exe)|*.exe"), CheckFileExists = true };
             if (pick.ShowDialog(this) == DialogResult.OK) AddPath(pick.FileName, true);
         };
         Controls.Add(browse);
-        var save = new Button { Text = Localization.T("Save", "Speichern"), Location = new Point(455, 390), Size = new Size(110, 34), DialogResult = DialogResult.OK };
+        var save = new ModernButton { Text = Localization.T("Save", "Speichern"), Location = new Point(455, 390), Size = new Size(110, 34), DialogResult = DialogResult.OK };
         save.Click += (_, _) =>
         {
             if (string.IsNullOrWhiteSpace(name.Text) || !apps.CheckedIndices.Cast<int>().Any())

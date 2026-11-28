@@ -495,9 +495,10 @@ class MainForm : Form
             RefreshIllustrations();
             nextVisualRefresh = 0;
         };
+        themePicker.Tag = Ui.OutsideCard;
         Add(themePicker);
         var themeActions = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = Padding.Empty };
-        var exportTheme = new Button { Text = "Design teilen…", AutoSize = true };
+        var exportTheme = new ModernButton { Text = "Design teilen…", AutoSize = true };
         exportTheme.Click += (_, _) =>
         {
             using var file = new SaveFileDialog { Filter = "winBar-Design (*.json)|*.json", FileName = "winbar-design.json" };
@@ -512,7 +513,7 @@ class MainForm : Form
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             { MessageBox.Show($"Design konnte nicht gespeichert werden:\n{ex.Message}", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
         };
-        var importTheme = new Button { Text = "Design laden…", AutoSize = true };
+        var importTheme = new ModernButton { Text = "Design laden…", AutoSize = true };
         importTheme.Click += (_, _) =>
         {
             using var file = new OpenFileDialog { Filter = "winBar-Design (*.json)|*.json", CheckFileExists = true };
@@ -538,11 +539,12 @@ class MainForm : Form
             { MessageBox.Show($"Design konnte nicht geladen werden:\n{ex.Message}", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
         };
         themeActions.Controls.AddRange([exportTheme, importTheme]);
+        themeActions.Tag = Ui.OutsideCard;
         Add(themeActions);
         Section("Fine-tune your look", "Design anpassen");
         Guide(SettingsIllustrationKind.Appearance);
         var style = Combo("Stil", ["Standard", "Komplett transparent", "Farbe (getönt)", "Blur", "Acrylic"], s.Style);
-        var colorBtn = new Button { FlatStyle = FlatStyle.Flat, AutoSize = true };
+        var colorBtn = new ModernButton { FlatStyle = FlatStyle.Flat, AutoSize = true };
         colorBtn.Click += (_, _) =>
         {
             using var dlg = new ColorDialog { Color = Color.FromArgb(s.Color | unchecked((int)0xFF000000)), FullOpen = true };
@@ -619,7 +621,7 @@ class MainForm : Form
             ("Solid", 2, unchecked((int)0xE0222936)),
         })
         {
-            var button = new Button { Text = label, AutoSize = true, Padding = new Padding(10, 4, 10, 4) };
+            var button = new ModernButton { Text = label, AutoSize = true, Padding = new Padding(10, 4, 10, 4) };
             button.Click += (_, _) =>
             {
                 s.Color = lookColor;
@@ -657,7 +659,7 @@ class MainForm : Form
         Section("One-click cleanup", "Aufräumen mit einem Klick");
         var cleanControls = new List<Control>();
         var refreshControls = new List<Action>();
-        var cleanButton = new Button { AutoSize = true, Padding = new Padding(10, 5, 10, 5) };
+        var cleanButton = new ModernButton { AutoSize = true, Primary = true };
         cleanButton.Click += (_, _) => ToggleClean();
         Add(cleanButton, Caption("Clean-Profil"));
         Add(new Label { Text = "Blendet Suche, Widgets, Aufgabenansicht, Badges und Tray-Symbole gemeinsam aus. Ein zweiter Klick stellt deine vorherigen Werte wieder her.", AutoSize = true, ForeColor = SystemColors.GrayText });
@@ -715,7 +717,7 @@ class MainForm : Form
         Add(new Label { Text = "Alt zeigt alle laufenden Apps. Wenn kein App-Fenster aktiv ist, bleiben alle erreichbar.", AutoSize = true, ForeColor = SystemColors.GrayText });
         presentationToggle = Check("Bildschirmfreigabe-Modus: rechten Bereich und private Apps verbergen", false);
         presentationToggle.CheckedChanged += (_, _) => SetPresentationMode(presentationToggle.Checked);
-        var choosePrivate = new Button { Text = "Private Apps auswählen…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
+        var choosePrivate = new ModernButton { Text = "Private Apps auswählen…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         choosePrivate.Click += (_, _) =>
         {
             using var dialog = new HiddenProgramsDialog(s.PresentationHiddenPrograms);
@@ -727,7 +729,7 @@ class MainForm : Form
         Add(choosePrivate);
         Add(new Label { Text = "Strg+Alt+P schaltet den Modus schnell um. Alt+Tab hält alle Fenster erreichbar.", AutoSize = true, ForeColor = SystemColors.GrayText });
         Section("App stacks", "App-Stapel");
-        var stackSettings = new Button { Text = "App-Stapel einrichten…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
+        var stackSettings = new ModernButton { Text = "App-Stapel einrichten…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         stackSettings.Click += (_, _) =>
         {
             using var dialog = new StackSettingsDialog(s.AppStacks);
@@ -752,7 +754,7 @@ class MainForm : Form
         RefreshFolders();
         Add(folderList);
         var folderActions = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = Padding.Empty };
-        var addFolder = new Button { Text = "Ordner hinzufügen…", AutoSize = true };
+        var addFolder = new ModernButton { Text = "Ordner hinzufügen…", AutoSize = true };
         addFolder.Click += (_, _) =>
         {
             using var dialog = new FolderBrowserDialog { Description = "Ordner für deinen Stapel auswählen" };
@@ -762,7 +764,7 @@ class MainForm : Form
             s.Save();
             RefreshFolders();
         };
-        var removeFolder = new Button { Text = "Entfernen", AutoSize = true };
+        var removeFolder = new ModernButton { Text = "Entfernen", AutoSize = true };
         removeFolder.Click += (_, _) =>
         {
             if (folderList.SelectedIndex < 0) return;
@@ -770,9 +772,9 @@ class MainForm : Form
             s.Save();
             RefreshFolders();
         };
-        var openFolders = new Button { Text = "Ordnerstapel öffnen", AutoSize = true };
+        var openFolders = new ModernButton { Text = "Ordnerstapel öffnen", AutoSize = true };
         openFolders.Click += (_, _) => OpenFolderStack();
-        var pinFolders = new Button { Text = "Taskleisten-Button erstellen…", AutoSize = true };
+        var pinFolders = new ModernButton { Text = "Taskleisten-Button erstellen…", AutoSize = true };
         pinFolders.Click += (_, _) =>
         {
             try
@@ -789,7 +791,7 @@ class MainForm : Form
         Add(folderActions);
         Add(new Label { Text = "Ein kleines Fach für bis zu 20 Ordner. Strg+Alt+O öffnet es ohne Einstellungen.", AutoSize = true, ForeColor = SystemColors.GrayText });
         Section("Hidden app buttons", "Ausgeblendete App-Symbole");
-        var choosePrograms = new Button { Text = "Programme auf der Taskleiste ausblenden…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
+        var choosePrograms = new ModernButton { Text = "Programme auf der Taskleiste ausblenden…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         choosePrograms.Click += (_, _) =>
         {
             using var dialog = new HiddenProgramsDialog(s.HiddenPrograms ?? []);
@@ -919,10 +921,10 @@ class MainForm : Form
         profileSlot.SelectedIndexChanged += (_, _) => ShowProfileStatus();
         ShowProfileStatus();
         var profileButtons = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = Padding.Empty };
-        var saveProfile = new Button { Text = "Aktuelle Ansicht speichern", AutoSize = true };
-        var applyProfile = new Button { Text = "Anwenden", AutoSize = true };
-        var exportProfile = new Button { Text = "Exportieren…", AutoSize = true };
-        var importProfile = new Button { Text = "Importieren…", AutoSize = true };
+        var saveProfile = new ModernButton { Text = "Aktuelle Ansicht speichern", AutoSize = true };
+        var applyProfile = new ModernButton { Text = "Anwenden", AutoSize = true };
+        var exportProfile = new ModernButton { Text = "Exportieren…", AutoSize = true };
+        var importProfile = new ModernButton { Text = "Importieren…", AutoSize = true };
         profileButtons.Controls.AddRange([saveProfile, applyProfile, exportProfile, importProfile]);
         Add(profileButtons);
 
@@ -1103,7 +1105,7 @@ class MainForm : Form
         }
 
         Header("Szenen");
-        var manageScenes = new Button { Text = "Szenen und automatische Regeln…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
+        var manageScenes = new ModernButton { Text = "Szenen und automatische Regeln…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         manageScenes.Click += (_, _) =>
         {
             using var dialog = new SceneManagerDialog(s, s.Scenes, s.SceneRules, s.RightModes, s.FocusLens,
@@ -1124,7 +1126,7 @@ class MainForm : Form
         Add(new Label { Text = "Eine Szene speichert Look, sichtbare Apps, Uhr und rechten Bereich. Regeln können auf Monitor und Uhrzeit reagieren.", AutoSize = true, ForeColor = SystemColors.GrayText });
 
         Header("Monitore");
-        var monitorSettings = new Button { Text = "Layout pro Monitor…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
+        var monitorSettings = new ModernButton { Text = "Layout pro Monitor…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         monitorSettings.Click += (_, _) =>
         {
             using var dialog = new MonitorLayoutDialog(s, s.MonitorLayouts, Taskbar.SupportsMonitorLayouts);
@@ -1138,22 +1140,22 @@ class MainForm : Form
         Add(new Label { Text = "Jeder Bildschirm kann eigenes Design, Uhr, rechte Seite und App-Stapel bekommen.", AutoSize = true, ForeColor = SystemColors.GrayText });
 
         Header("Arbeitsbereiche");
-        var workspaces = new Button { Text = "Arbeitsbereiche einrichten…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
+        var workspaces = new ModernButton { Text = "Arbeitsbereiche einrichten…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         workspaces.Click += (_, _) => { using var dialog = new WorkspaceManagerDialog(s); dialog.ShowDialog(this); };
         Add(workspaces);
         Add(new Label { Text = "Apps und Fensteranordnung auf Knopfdruck wiederherstellen. Kein Hintergrund-Scan.", AutoSize = true, ForeColor = SystemColors.GrayText });
 
         Header("Aktionen");
-        var tour = new Button { Text = "Kurzanleitung anzeigen", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
+        var tour = new ModernButton { Text = "Kurzanleitung anzeigen", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         tour.Click += (_, _) => { using var welcome = new WelcomeForm(); welcome.ShowDialog(this); };
         Add(tour);
         Section("Maintenance", "Wartung");
         var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = Padding.Empty, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-        var restart = new Button { Text = "Explorer neu starten", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
+        var restart = new ModernButton { Text = "Explorer neu starten", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         restart.Click += async (_, _) => await Taskbar.RestartExplorer();
-        var unpin = new Button { Text = "Alle angehefteten Apps lösen (mit Backup)…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
+        var unpin = new ModernButton { Text = "Alle angehefteten Apps lösen (mit Backup)…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         unpin.Click += async (_, _) => await UnpinAll();
-        var reset = new Button { Text = "Alles zurücksetzen…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
+        var reset = new ModernButton { Text = "Alles zurücksetzen…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         reset.Click += async (_, _) =>
         {
             if (MessageBox.Show("Alle Einstellungen auf Windows-Standard zurücksetzen und Explorer neu starten?\nAngeheftete Apps und Autostart bleiben unverändert.", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
@@ -1200,7 +1202,7 @@ class MainForm : Form
             AutoSize = true, MaximumSize = new Size(LogicalToDeviceUnits(520), 0), ForeColor = SystemColors.GrayText
         };
         Add(updateStatus);
-        var checkUpdates = new Button { Text = "Jetzt nach Updates suchen", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
+        var checkUpdates = new ModernButton { Text = "Jetzt nach Updates suchen", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         checkUpdates.Click += async (_, _) => { if (updater != null) await updater.CheckNowAsync(true); };
         Add(checkUpdates);
         updater = new ReleaseUpdater(message =>
@@ -1384,6 +1386,12 @@ class MainForm : Form
     }
 
     protected override void SetVisibleCore(bool value) => base.SetVisibleCore(!startHidden && value);
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Ui.TitleBar(Handle, Ui.Sidebar, Color.White);
+    }
 
     protected override void OnShown(EventArgs e)
     {
@@ -1592,15 +1600,25 @@ class MainForm : Form
     }
 
     // Without a caption the control spans both columns; with one, caption left and control stretched right.
+    // Everything not tagged Ui.OutsideCard sits on the white section card painted by SettingsShell.
     void Add(Control c, Label? caption = null)
     {
+        if (c is not ModernButton) c.BackColor = Equals(c.Tag, Ui.OutsideCard) ? Ui.Background : Ui.Card;
+        if (c is Label hint && hint.ForeColor == SystemColors.GrayText) hint.ForeColor = Ui.Muted;
+        if (c is ListBox list) list.BorderStyle = BorderStyle.FixedSingle;
+        int inset = Equals(c.Tag, Ui.OutsideCard) ? c.Margin.Left : LogicalToDeviceUnits(20);
         if (caption == null)
         {
+            c.Margin = new Padding(inset, c.Margin.Top, Math.Max(c.Margin.Right, inset), c.Margin.Bottom);
             if (c is Label label && label.MaximumSize.Width == 0) label.MaximumSize = new Size(LogicalToDeviceUnits(640), 0);
-            if (c is CheckBox check) check.MaximumSize = new Size(LogicalToDeviceUnits(640), 0);
+            if (c is ToggleSwitch) c.Anchor = AnchorStyles.Left | AnchorStyles.Right;
             grid.Controls.Add(c); grid.SetColumnSpan(c, 2); return;
         }
         caption.MaximumSize = new Size(LogicalToDeviceUnits(240), 0);
+        caption.BackColor = Ui.Card;
+        caption.ForeColor = Ui.Ink;
+        caption.Margin = new Padding(inset, caption.Margin.Top, caption.Margin.Right, caption.Margin.Bottom);
+        c.Margin = new Padding(c.Margin.Left, c.Margin.Top, inset, c.Margin.Bottom);
         grid.Controls.Add(caption);
         c.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         grid.Controls.Add(c);
@@ -1608,7 +1626,11 @@ class MainForm : Form
 
     void Guide(SettingsIllustrationKind kind)
     {
-        var illustration = new SettingsIllustration(kind, s);
+        var illustration = new SettingsIllustration(kind, s)
+        {
+            Tag = Ui.OutsideCard,
+            Margin = new Padding(3, LogicalToDeviceUnits(4), 3, LogicalToDeviceUnits(22))
+        };
         illustrations.Add(illustration);
         Add(illustration);
     }
@@ -1618,13 +1640,14 @@ class MainForm : Form
         foreach (var illustration in illustrations) illustration.Invalidate();
     }
 
-    void Section(string english, string german) => Add(new Label
+    void Section(string english, string german) => Add(SectionLabel(Localization.T(english, german)));
+
+    Label SectionLabel(string text) => new()
     {
-        Text = Localization.T(english, german), AutoSize = true,
-        Font = new Font("Segoe UI Semibold", 12, FontStyle.Bold),
-        ForeColor = Color.FromArgb(40, 72, 120),
-        Margin = new Padding(3, 18, 3, 7)
-    });
+        Text = text, AutoSize = true, Tag = Ui.OutsideCard,
+        Font = new Font("Segoe UI Semibold", 11.5f, FontStyle.Bold), ForeColor = Ui.Ink,
+        Margin = new Padding(LogicalToDeviceUnits(2), LogicalToDeviceUnits(30), 3, LogicalToDeviceUnits(18))
+    };
 
     static Label Caption(string text) => new() { Text = text, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 6, 16, 6) };
 
@@ -1648,17 +1671,12 @@ class MainForm : Form
         };
         grid = settingsShell.AddPage(key, pageEn, pageDe, descriptionEn, descriptionDe);
         if (!builtPages.Add(key))
-            Add(new Label
-            {
-                Text = Localization.T(sectionEn, text), AutoSize = true,
-                Font = new Font("Segoe UI Semibold", 12, FontStyle.Bold),
-                ForeColor = Color.FromArgb(40, 72, 120), Margin = new Padding(0, 22, 3, 8)
-            });
+            Add(SectionLabel(Localization.T(sectionEn, text)));
     }
 
     ComboBox Combo(string label, string[] items, int sel)
     {
-        var c = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Margin = new Padding(3, 4, 3, 4) };
+        var c = new ModernCombo { Margin = new Padding(3, LogicalToDeviceUnits(5), 3, LogicalToDeviceUnits(5)) };
         c.Items.AddRange(items);
         c.SelectedIndex = Math.Clamp(sel, 0, items.Length - 1);
         Add(c, Caption(label));
@@ -1667,7 +1685,7 @@ class MainForm : Form
 
     CheckBox Check(string label, bool on)
     {
-        var c = new CheckBox { Text = label, Checked = on, AutoSize = true, Margin = new Padding(3, 4, 3, 4) };
+        var c = new ToggleSwitch { Text = label, Checked = on, Margin = new Padding(3, 0, 3, 0) };
         Add(c);
         return c;
     }

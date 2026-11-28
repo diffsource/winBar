@@ -90,7 +90,7 @@ internal sealed class ThemePicker : UserControl
             FlatStyle = FlatStyle.Flat;
             FlatAppearance.BorderSize = 0;
             UseVisualStyleBackColor = false;
-            BackColor = Color.White;
+            BackColor = Ui.Background;
             Cursor = Cursors.Hand;
             Text = theme.Name;
             AccessibleName = $"{theme.Name}: {Description(theme)}";
@@ -111,11 +111,12 @@ internal sealed class ThemePicker : UserControl
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            e.Graphics.Clear(BackColor);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             var bounds = new Rectangle(1, 1, Width - 3, Height - 3);
             using var shape = Rounded(bounds, 13);
-            using var surface = new SolidBrush(selected ? Color.FromArgb(241, 247, 255) : hovered ? Color.FromArgb(250, 252, 255) : Color.White);
-            using var border = new Pen(selected ? Color.FromArgb(70, 119, 187) : hovered ? Color.FromArgb(155, 176, 205) : Color.FromArgb(210, 219, 231), selected ? 2 : 1);
+            using var surface = new SolidBrush(selected ? Ui.AccentSoft : hovered ? Color.FromArgb(250, 252, 255) : Ui.Card);
+            using var border = new Pen(selected ? Ui.Accent : hovered ? Color.FromArgb(155, 176, 205) : Ui.CardBorder, selected ? 2 : 1);
             e.Graphics.FillPath(surface, shape);
             e.Graphics.DrawPath(border, shape);
 
@@ -142,7 +143,7 @@ internal sealed class ThemePicker : UserControl
                 Color.FromArgb(82, 99, 121), TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             if (selected)
             {
-                using var dot = new SolidBrush(Color.FromArgb(70, 119, 187));
+                using var dot = new SolidBrush(Ui.Accent);
                 e.Graphics.FillEllipse(dot, Width - 27, 74, 9, 9);
             }
             if (Focused) ControlPaint.DrawFocusRectangle(e.Graphics, new Rectangle(6, 6, Width - 13, Height - 13));

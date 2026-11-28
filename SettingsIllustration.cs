@@ -41,8 +41,8 @@ internal sealed class SettingsIllustration : Control
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         using var frame = Rounded(new Rectangle(1, 1, Width - 3, Height - 3), 13);
-        using var surface = new SolidBrush(Color.FromArgb(246, 249, 253));
-        using var border = new Pen(Color.FromArgb(220, 230, 242));
+        using var surface = new SolidBrush(Ui.Card);
+        using var border = new Pen(Ui.CardBorder);
         g.FillPath(surface, frame);
         g.DrawPath(border, frame);
 

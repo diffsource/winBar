@@ -116,7 +116,7 @@ internal class OpacitySlider : Control
         int right = TrackRight;
         var track = new Rectangle(TrackInset, y - 3, right - TrackInset, 6);
         using var background = new SolidBrush(Enabled ? Color.FromArgb(220, 228, 239) : Color.FromArgb(232, 234, 239));
-        using var fill = new SolidBrush(Enabled ? Color.FromArgb(61, 112, 186) : Color.FromArgb(172, 181, 195));
+        using var fill = new SolidBrush(Enabled ? Ui.Accent : Color.FromArgb(172, 181, 195));
         using var trackShape = new GraphicsPath();
         trackShape.AddRoundedRectangle(track, new Size(3, 3));
         e.Graphics.FillPath(background, trackShape);
@@ -129,12 +129,12 @@ internal class OpacitySlider : Control
             e.Graphics.FillPath(fill, activeShape);
         }
         using var thumbFill = new SolidBrush(Color.White);
-        using var thumbBorder = new Pen(Enabled ? Color.FromArgb(61, 112, 186) : Color.FromArgb(172, 181, 195), 2);
+        using var thumbBorder = new Pen(Enabled ? Ui.Accent : Color.FromArgb(172, 181, 195), 2);
         e.Graphics.FillEllipse(thumbFill, thumbX - 10, y - 10, 20, 20);
         e.Graphics.DrawEllipse(thumbBorder, thumbX - 10, y - 10, 20, 20);
         TextRenderer.DrawText(e.Graphics, $"{value * 100 / 255}%", Font,
             new Rectangle(right + 10, 0, ClientSize.Width - right - 12, ClientSize.Height),
-            Enabled ? Color.FromArgb(36, 56, 83) : Color.FromArgb(139, 150, 165),
+            Enabled ? Ui.Ink : Color.FromArgb(139, 150, 165),
             TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
         if (Focused && ShowFocusCues)
             ControlPaint.DrawFocusRectangle(e.Graphics, new Rectangle(1, 1, ClientSize.Width - 3, ClientSize.Height - 3));

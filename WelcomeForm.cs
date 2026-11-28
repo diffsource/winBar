@@ -6,8 +6,8 @@ sealed class WelcomeForm : Form
     readonly Label heading = new();
     readonly Label description = new();
     readonly Label hint = new();
-    readonly Button back = new();
-    readonly Button next = new();
+    readonly ModernButton back = new();
+    readonly ModernButton next = new();
     readonly TaskbarPreview preview = new();
     int step;
 
@@ -84,7 +84,7 @@ sealed class WelcomeForm : Form
         back.Click += (_, _) => { step--; RefreshPage(); };
         Controls.Add(back);
 
-        var skip = new Button { Text = Localization.T("Later", "Später"), Location = new Point(340, 430), Size = new Size(125, 34), FlatStyle = FlatStyle.Flat };
+        var skip = new ModernButton { Text = Localization.T("Later", "Später"), Location = new Point(340, 430), Size = new Size(125, 34), FlatStyle = FlatStyle.Flat };
         skip.FlatAppearance.BorderSize = 0;
         skip.Click += (_, _) => Close();
         Controls.Add(skip);
