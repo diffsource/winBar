@@ -38,7 +38,6 @@
 #include <winrt/Windows.UI.Xaml.Automation.Peers.h>
 #include <winrt/Windows.UI.h>
 #include <cstdint>
-#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -147,8 +146,6 @@ static void* g_hoveredParent;
 static void* g_hoveredRoot;
 static HWND g_hoverReceiver;
 static HWND g_wnd;
-static std::atomic<int> g_acrylicStep;
-static std::atomic<int> g_acrylicError;
 
 static HWND const kAmbiguousOwner = reinterpret_cast<HWND>(static_cast<intptr_t>(-1));
 
@@ -288,21 +285,24 @@ static void ApplyItem(std::shared_ptr<Item> const& item)
             return;
         }
         bool acrylic = config.hideBackground && config.accentState == 4 && item->backgroundFill;
-        if (acrylic) g_acrylicStep = 1;
         if (item->backgroundFill)
         {
             if (auto rectangle = element.try_as<Shapes::Rectangle>())
             {
-                if (acrylic) g_acrylicStep = 2;
                 auto current = rectangle.Fill();
                 bool ours = item->appliedFill && current == item->appliedFill;
                 if (acrylic)
                 {
                     if (!ours) item->originalFill = current;
-                    if (!item->appliedFill || item->appliedColor != config.accentColor)
+                    auto brush = item->appliedFill.try_as<Media::AcrylicBrush>();
+                    if (!brush)
                     {
-                        Media::AcrylicBrush brush;
+                        brush = Media::AcrylicBrush();
                         brush.BackgroundSource(Media::AcrylicBackgroundSource::Backdrop);
+                        item->appliedFill = brush;
+                    }
+                    if (item->appliedColor != config.accentColor || !ours)
+                    {
                         uint32_t color = config.accentColor;
                         winrt::Windows::UI::Color tint{
                             255, static_cast<uint8_t>(color),
@@ -311,16 +311,13 @@ static void ApplyItem(std::shared_ptr<Item> const& item)
                         brush.FallbackColor(tint);
                         brush.TintOpacity(0.65);
                         brush.Opacity(static_cast<uint8_t>(color >> 24) / 255.0);
-                        item->appliedFill = brush;
                         item->appliedColor = color;
-                        g_acrylicStep = 3;
                     }
                     if (current != item->appliedFill)
                     {
                         item->changingFill = true;
                         rectangle.Fill(item->appliedFill);
                         item->changingFill = false;
-                        g_acrylicStep = 4;
                     }
                 }
                 else if (ours)
@@ -335,8 +332,7 @@ static void ApplyItem(std::shared_ptr<Item> const& item)
         double opacity = acrylic ? 1.0 : config.hideBackground ? 0.0 : 1.0;
         if (element.Opacity() != opacity) element.Opacity(opacity);
     }
-    catch (winrt::hresult_error const& error) { g_acrylicError = error.code().value; item->changingFill = false; }
-    catch (...) { g_acrylicError = -1; item->changingFill = false; }
+    catch (...) { item->changingFill = false; }
 }
 
 // The taskbar's RunningIndicatorStates group reports NoRunningIndicator for pinned apps with no
@@ -496,7 +492,6 @@ static void RefreshTracked(void* root = nullptr)
 
 static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
 {
-    if (msg == WM_APP + 7) return w == 0 ? g_acrylicStep.load() : g_acrylicError.load();
     if (msg == WM_COPYDATA)
     {
         auto copy = reinterpret_cast<COPYDATASTRUCT const*>(l);
