@@ -575,11 +575,12 @@ class MainForm : Form
         void ShowColor()
         {
             var c = Color.FromArgb(s.Color | unchecked((int)0xFF000000));
-            bool canChoose = s.Style >= 2 && !s.AutoContrast && !s.AppAccent;
+            bool usesTint = s.Style >= 2 || (s.ContextStyle && s.MaximizedStyle >= 2);
+            bool canChoose = usesTint && !s.AutoContrast && !s.AppAccent;
             colorBtn.BackColor = canChoose ? c : Color.FromArgb(239, 243, 249);
             colorBtn.ForeColor = canChoose && c.GetBrightness() <= 0.5f ? Color.White : Color.FromArgb(39, 58, 83);
             colorBtn.Text = canChoose ? $"#{c.R:X2}{c.G:X2}{c.B:X2}  –  {Localization.T("change…", "ändern…")}" :
-                s.Style < 2 ? Localization.T("Choose a tinted style", "Getönten Stil wählen") :
+                !usesTint ? Localization.T("Choose a tinted style", "Getönten Stil wählen") :
                 s.AutoContrast ? Localization.T("Color follows Windows", "Farbe folgt Windows") :
                 Localization.T("Color follows the active app", "Farbe folgt der aktiven App");
         }
@@ -595,8 +596,8 @@ class MainForm : Form
         // Only Farbe/Blur/Acrylic use the color; "transparent" always sends 0.
         void ShowStyle()
         {
-            colorBtn.Enabled = colorLbl.Enabled = s.Style >= 2 && !s.AutoContrast && !s.AppAccent;
             bool usesTint = s.Style >= 2 || (s.ContextStyle && s.MaximizedStyle >= 2);
+            colorBtn.Enabled = colorLbl.Enabled = usesTint && !s.AutoContrast && !s.AppAccent;
             alpha.Enabled = alphaLbl.Enabled = usesTint;
             opacityHint.Text = !usesTint
                 ? Localization.T("Choose Tinted color, Blur or Acrylic to adjust opacity.", "Wähle Getönt, Blur oder Acrylic, um die Deckkraft einzustellen.")

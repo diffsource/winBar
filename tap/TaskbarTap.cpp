@@ -269,8 +269,8 @@ static bool RememberOwner(void* root, HWND owner)
     return true;
 }
 
-// Runs on the element's XAML UI thread. Acrylic is a single system brush on the
-// existing background rectangle, with no extra window, timer or image surface.
+// Runs on the element's XAML UI thread. A single system brush uses the existing
+// background rectangle, with no extra window, timer or image surface.
 static void ApplyItem(std::shared_ptr<Item> const& item)
 {
     try
@@ -284,35 +284,56 @@ static void ApplyItem(std::shared_ptr<Item> const& item)
             element.Visibility((config.trayMask & item->bit) ? Visibility::Collapsed : Visibility::Visible);
             return;
         }
-        bool acrylic = config.hideBackground && config.accentState == 4 && item->backgroundFill;
+        bool customFill = config.hideBackground && item->backgroundFill &&
+            (config.accentState == 2 || config.accentState == 4);
         if (item->backgroundFill)
         {
             if (auto rectangle = element.try_as<Shapes::Rectangle>())
             {
                 auto current = rectangle.Fill();
                 bool ours = item->appliedFill && current == item->appliedFill;
-                if (acrylic)
+                if (customFill)
                 {
                     if (!ours) item->originalFill = current;
-                    auto brush = item->appliedFill.try_as<Media::AcrylicBrush>();
-                    if (!brush)
+                    uint32_t color = config.accentColor;
+                    winrt::Windows::UI::Color tint{
+                        255, static_cast<uint8_t>(color),
+                        static_cast<uint8_t>(color >> 8), static_cast<uint8_t>(color >> 16) };
+                    double opacity = static_cast<uint8_t>(color >> 24) / 255.0;
+                    if (config.accentState == 4)
                     {
-                        brush = Media::AcrylicBrush();
-                        brush.BackgroundSource(Media::AcrylicBackgroundSource::Backdrop);
-                        item->appliedFill = brush;
+                        auto brush = item->appliedFill.try_as<Media::AcrylicBrush>();
+                        bool created = !brush;
+                        if (created)
+                        {
+                            brush = Media::AcrylicBrush();
+                            brush.BackgroundSource(Media::AcrylicBackgroundSource::Backdrop);
+                            item->appliedFill = brush;
+                        }
+                        if (created || item->appliedColor != color || !ours)
+                        {
+                            brush.TintColor(tint);
+                            brush.FallbackColor(tint);
+                            brush.TintOpacity(0.65);
+                            brush.Opacity(opacity);
+                        }
                     }
-                    if (item->appliedColor != config.accentColor || !ours)
+                    else
                     {
-                        uint32_t color = config.accentColor;
-                        winrt::Windows::UI::Color tint{
-                            255, static_cast<uint8_t>(color),
-                            static_cast<uint8_t>(color >> 8), static_cast<uint8_t>(color >> 16) };
-                        brush.TintColor(tint);
-                        brush.FallbackColor(tint);
-                        brush.TintOpacity(0.65);
-                        brush.Opacity(static_cast<uint8_t>(color >> 24) / 255.0);
-                        item->appliedColor = color;
+                        auto brush = item->appliedFill.try_as<Media::SolidColorBrush>();
+                        bool created = !brush;
+                        if (created)
+                        {
+                            brush = Media::SolidColorBrush();
+                            item->appliedFill = brush;
+                        }
+                        if (created || item->appliedColor != color || !ours)
+                        {
+                            brush.Color(tint);
+                            brush.Opacity(opacity);
+                        }
                     }
+                    item->appliedColor = color;
                     if (current != item->appliedFill)
                     {
                         item->changingFill = true;
@@ -329,7 +350,7 @@ static void ApplyItem(std::shared_ptr<Item> const& item)
                 }
             }
         }
-        double opacity = acrylic ? 1.0 : config.hideBackground ? 0.0 : 1.0;
+        double opacity = customFill ? 1.0 : config.hideBackground ? 0.0 : 1.0;
         if (element.Opacity() != opacity) element.Opacity(opacity);
     }
     catch (...) { item->changingFill = false; }

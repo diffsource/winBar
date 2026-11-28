@@ -98,7 +98,7 @@ internal static class MonitorAccent
     }
 
     public static void Apply(IEnumerable<MonitorTaskbar> bars, Func<Screen, MonitorVisual> selectVisual,
-        Screen? foregroundScreen, bool foregroundMaximized, int? foregroundAppTint, bool nativeAcrylic)
+        Screen? foregroundScreen, bool foregroundMaximized, int? foregroundAppTint, bool nativeBrush)
     {
         var current = new HashSet<IntPtr>();
         foreach (var bar in bars)
@@ -108,9 +108,9 @@ internal static class MonitorAccent
             bool activeOnThisScreen = foregroundScreen != null &&
                 string.Equals(foregroundScreen.DeviceName, bar.Screen.DeviceName, StringComparison.OrdinalIgnoreCase);
             var (state, abgr) = Resolve(visual, activeOnThisScreen, foregroundMaximized, foregroundAppTint);
-            // The XAML acrylic brush samples behind the taskbar. A window-level acrylic
-            // tint underneath it would turn that sampled backdrop into a solid color.
-            if (nativeAcrylic && state == 4) { state = 2; abgr = 0; }
+            // The XAML fill owns tint and opacity. Keep the window transparent beneath
+            // it, otherwise its backdrop becomes solid before the brush samples it.
+            if (nativeBrush && (state is 2 or 4)) { state = 2; abgr = 0; }
             if (applied.TryGetValue(bar.Handle, out var previous) && previous == (state, abgr)) continue;
             // A previous global Taskbar.SetAccent call may have styled this HWND.
             // Explicitly clear it even when this is our first per-monitor pass.
