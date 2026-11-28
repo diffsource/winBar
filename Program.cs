@@ -80,8 +80,20 @@ static class Taskbar
     static long nextPinnedRefresh;
 
     // Class name carries a version: an older TaskbarTap.dll still loaded in explorer does not know newer messages.
-    static IntPtr TapWindow() => FindWindowEx(new IntPtr(-3), IntPtr.Zero, "TaskbarTweakerTap6", null); // HWND_MESSAGE
+    static IntPtr TapWindow() => FindWindowEx(new IntPtr(-3), IntPtr.Zero, "TaskbarTweakerTap7", null); // HWND_MESSAGE
     public static IntPtr NativeTapWindow => TapWindow();
+    static IntPtr lastBrushWindow;
+    static int lastBrushState = -1, lastBrushColor;
+    public static void SetXamlBrush(int state, int abgr)
+    {
+        var window = TapWindow();
+        if (window == IntPtr.Zero) { lastBrushWindow = IntPtr.Zero; return; }
+        if (window == lastBrushWindow && state == lastBrushState && abgr == lastBrushColor) return;
+        PostMessage(window, 0x8006, (IntPtr)state, (IntPtr)abgr);
+        lastBrushWindow = window;
+        lastBrushState = state;
+        lastBrushColor = abgr;
+    }
     public static bool SupportsMonitorLayouts => Environment.OSVersion.Version.Build >= 22000 && File.Exists(TapDll);
 
     public static void SetPreviewReceiver(IntPtr handle)
@@ -162,7 +174,7 @@ static class Taskbar
     {
         var foreground = GetForegroundWindow();
         if (foreground == IntPtr.Zero || foreground == FindWindow("Shell_TrayWnd", null) || !GetWindowRect(foreground, out var r)) return false;
-        var screen = Screen.FromRectangle(bar).Bounds;
+        var screen = (MonitorTaskbars.ScreenFor(bar) ?? Screen.FromRectangle(bar)).Bounds;
         return r.Left <= screen.Left + 2 && r.Top <= screen.Top + 2 && r.Right >= screen.Right - 2 && r.Bottom >= screen.Bottom - 2;
     }
 
@@ -392,7 +404,7 @@ class MainForm : Form
         var modes = overrideLayout?.NativeVisibilityEnabled == true && overrideLayout.RightModes is { Length: 4 }
             ? overrideLayout.RightModes : s.RightModes!;
         var bar = Taskbar.VisibleBounds().FirstOrDefault(bounds =>
-            string.Equals(Screen.FromRectangle(bounds).DeviceName, screen.DeviceName, StringComparison.OrdinalIgnoreCase));
+            string.Equals(MonitorTaskbars.ScreenFor(bounds)?.DeviceName, screen.DeviceName, StringComparison.OrdinalIgnoreCase));
         var pointer = Cursor.Position;
         bool revealed = AltSettingsButton.AltDown ||
             (bar != Rectangle.Empty && RightAreaModes.HasPeek(modes) && NearRightArea(bar, pointer)) ||
@@ -409,16 +421,13 @@ class MainForm : Form
     {
         var tap = Taskbar.NativeTapWindow;
         if (tap == IntPtr.Zero) return false;
-        if (!HasNativeLayoutOverrides())
-        {
-            MonitorTapProtocol.Send(tap, Array.Empty<MonitorTapEntry>());
-            return false;
-        }
         var bars = MonitorTaskbars.Enumerate();
         if (bars.Count == 0 || bars.Count > 8) return false;
         var foreground = Taskbar.ForegroundWindow;
         var foregroundScreen = foreground == IntPtr.Zero ? null : Screen.FromHandle(foreground);
         bool maximized = Taskbar.ActiveWindowMaximized;
+        int? appTint = s.AppAccent || s.MonitorLayouts.Any(layout => layout.AppAccent)
+            ? AppAccent.ForegroundColor(foreground) : null;
         var entries = new List<MonitorTapEntry>(bars.Count);
         foreach (var bar in bars)
         {
@@ -427,6 +436,7 @@ class MainForm : Form
             bool activeHere = foregroundScreen != null &&
                 string.Equals(foregroundScreen.DeviceName, bar.Screen.DeviceName, StringComparison.OrdinalIgnoreCase);
             int style = visual.ContextStyle && maximized && activeHere ? visual.MaximizedStyle : visual.Style;
+            var (accentState, accentColor) = MonitorAccent.Resolve(visual, activeHere, maximized, appTint);
             var modes = layout?.NativeVisibilityEnabled == true && layout.RightModes is { Length: 4 }
                 ? layout.RightModes : s.RightModes!;
             bool pointerOnBar = bar.Bounds.Contains(pointer);
@@ -447,7 +457,8 @@ class MainForm : Form
             uint keepPinned = (uint)(layout?.NativePinnedEnabled == true ? Math.Clamp(layout.KeepPinnedCount, 0, 5) : s.KeepPinnedCount);
             uint flags = (uint)((style > 0 ? 1 : 0) | (hidePinned ? 2 : 0) | (altDown ? 4 : 0) |
                 (pointerOnBar ? 8 : 0) | (stackCollapseActive ? 16 : 0));
-            entries.Add(new MonitorTapEntry(bar.Handle, spans, trayMask, flags, keepPinned));
+            entries.Add(new MonitorTapEntry(bar.Handle, spans, trayMask, flags, keepPinned,
+                (uint)accentState, unchecked((uint)accentColor)));
         }
         return MonitorTapProtocol.Send(tap, entries);
     }
@@ -575,18 +586,19 @@ class MainForm : Form
         void ShowAlpha() => alphaLbl.Text = Localization.T("Opacity", "Deckkraft");
         void NormalizeAcrylicColor()
         {
-            int color = MonitorAccent.EnsureAcrylicColor(s.Color);
-            if (color == s.Color) return;
-            s.Color = color;
-            alpha.Value = (color >> 24) & 0xFF;
+            if ((s.Color & unchecked((int)0xFF000000)) != 0) return;
+            int rgb = s.Color & 0xFFFFFF;
+            s.Color = unchecked((int)0xA0000000) | (rgb == 0 ? 0x002A405A : rgb);
+            alpha.Value = (s.Color >> 24) & 0xFF;
             ShowColor(); ShowAlpha();
         }
         // Only Farbe/Blur/Acrylic use the color; "transparent" always sends 0.
         void ShowStyle()
         {
             colorBtn.Enabled = colorLbl.Enabled = s.Style >= 2 && !s.AutoContrast && !s.AppAccent;
-            alpha.Enabled = alphaLbl.Enabled = s.Style >= 2;
-            opacityHint.Text = s.Style < 2
+            bool usesTint = s.Style >= 2 || (s.ContextStyle && s.MaximizedStyle >= 2);
+            alpha.Enabled = alphaLbl.Enabled = usesTint;
+            opacityHint.Text = !usesTint
                 ? Localization.T("Choose Tinted color, Blur or Acrylic to adjust opacity.", "Wähle Getönt, Blur oder Acrylic, um die Deckkraft einzustellen.")
                 : Localization.T("Drag anywhere on the bar or use the arrow keys.", "Ziehe an einer beliebigen Stelle oder nutze die Pfeiltasten.");
             ShowColor();
@@ -623,13 +635,13 @@ class MainForm : Form
         var contextStyle = Check("Bei maximierten Fenstern anderen Stil verwenden", s.ContextStyle);
         var maximizedStyle = Combo("Stil bei maximiertem Fenster", ["Standard", "Transparent", "Farbe (getönt)", "Blur", "Acrylic"], s.MaximizedStyle);
         maximizedStyle.Enabled = s.ContextStyle;
-        contextStyle.CheckedChanged += (_, _) => { if (reverting) return; s.ContextStyle = contextStyle.Checked; maximizedStyle.Enabled = s.ContextStyle; s.Save(); RefreshIllustrations(); nextVisualRefresh = 0; };
+        contextStyle.CheckedChanged += (_, _) => { if (reverting) return; s.ContextStyle = contextStyle.Checked; maximizedStyle.Enabled = s.ContextStyle; s.Save(); ShowStyle(); RefreshIllustrations(); nextVisualRefresh = 0; };
         maximizedStyle.SelectedIndexChanged += (_, _) =>
         {
             if (reverting) return;
             s.MaximizedStyle = maximizedStyle.SelectedIndex;
             if (s.MaximizedStyle == 4) NormalizeAcrylicColor();
-            s.Save(); RefreshIllustrations(); nextVisualRefresh = 0;
+            s.Save(); ShowStyle(); RefreshIllustrations(); nextVisualRefresh = 0;
         };
 
         Header("Verhalten");
@@ -1322,9 +1334,15 @@ class MainForm : Form
                 var foregroundScreen = foreground == IntPtr.Zero ? null : Screen.FromHandle(foreground);
                 int? appTint = s.AppAccent || s.MonitorLayouts.Any(layout => layout.AppAccent)
                     ? AppAccent.ForegroundColor(foreground) : null;
+                var primary = Screen.PrimaryScreen!;
+                var globalVisual = MonitorLayouts.Resolve(primary, s, null);
+                bool foregroundOnPrimary = foregroundScreen != null &&
+                    string.Equals(foregroundScreen.DeviceName, primary.DeviceName, StringComparison.OrdinalIgnoreCase);
+                var (globalState, globalColor) = MonitorAccent.Resolve(globalVisual, foregroundOnPrimary, maximized, appTint);
+                Taskbar.SetXamlBrush(globalState, globalColor);
                 MonitorAccent.Apply(MonitorTaskbars.Enumerate(),
                     screen => MonitorLayouts.Resolve(screen, s, s.MonitorLayouts, nativeLayoutReady),
-                    foregroundScreen, maximized, appTint);
+                    foregroundScreen, maximized, appTint, nativeLayoutReady);
                 if (s.HideTaskbar) Taskbar.Show(false);
             }
             if (now >= nextMonitorRefresh)

@@ -4,7 +4,8 @@ using System.Runtime.InteropServices;
 // The Explorer helper accepts a complete snapshot, keyed by actual taskbar HWNDs.
 // A zero-entry snapshot removes all per-taskbar overrides.
 internal readonly record struct MonitorTapEntry(
-    IntPtr TaskbarHwnd, ulong StackRanges, uint TrayMask, uint Flags, uint KeepPinned);
+    IntPtr TaskbarHwnd, ulong StackRanges, uint TrayMask, uint Flags, uint KeepPinned,
+    uint AccentState, uint AccentColor);
 
 internal static class MonitorTapProtocol
 {
@@ -34,21 +35,24 @@ internal static class MonitorTapProtocol
         ArgumentNullException.ThrowIfNull(entries);
         if (tapWindow == IntPtr.Zero || entries.Count > 8) return false;
 
-        var bytes = new byte[8 + 32 * entries.Count];
-        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0, 4), 1);
+        var bytes = new byte[8 + 40 * entries.Count];
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0, 4), 2);
         BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(4, 4), (uint)entries.Count);
         for (int i = 0; i < entries.Count; i++)
         {
             var entry = entries[i];
-            if (entry.TaskbarHwnd == IntPtr.Zero || entry.TrayMask > 31 || entry.Flags > 31 || entry.KeepPinned > 10)
+            if (entry.TaskbarHwnd == IntPtr.Zero || entry.TrayMask > 31 || entry.Flags > 31 ||
+                entry.KeepPinned > 10 || entry.AccentState > 4)
                 return false;
-            var span = bytes.AsSpan(8 + 32 * i, 32);
+            var span = bytes.AsSpan(8 + 40 * i, 40);
             BinaryPrimitives.WriteUInt64LittleEndian(span[..8], unchecked((ulong)entry.TaskbarHwnd.ToInt64()));
             BinaryPrimitives.WriteUInt64LittleEndian(span.Slice(8, 8), entry.StackRanges);
             BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(16, 4), entry.TrayMask);
             BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(20, 4), entry.Flags);
             BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(24, 4), entry.KeepPinned);
-            // Bytes 28..31 are reserved and remain zero.
+            BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(28, 4), entry.AccentState);
+            BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(32, 4), entry.AccentColor);
+            // Bytes 36..39 are reserved and remain zero.
         }
 
         lock (Gate)

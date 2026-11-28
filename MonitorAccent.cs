@@ -22,10 +22,44 @@ internal static class MonitorTaskbars
         {
             if (!GetWindowRect(hwnd, out var rect) || rect.Right <= rect.Left || rect.Bottom <= rect.Top) return;
             var bounds = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
-            var center = new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
-            var screens = Screen.AllScreens.Where(screen => screen.Bounds.Contains(center)).Take(2).ToArray();
-            if (screens.Length == 1) result.Add(new MonitorTaskbar(hwnd, bounds, screens[0]));
+            var screen = ScreenFor(bounds);
+            if (screen != null) result.Add(new MonitorTaskbar(hwnd, bounds, screen));
         }
+    }
+
+    public static Screen? ScreenFor(Rectangle bounds)
+    {
+        var screens = Screen.AllScreens;
+        int index = ScreenIndex(bounds, screens.Select(screen => screen.Bounds).ToArray());
+        return index < 0 ? null : screens[index];
+    }
+
+    // Auto-hidden taskbars sit mostly outside their monitor. Match the screen edge
+    // that the bar rests on, including the one-pixel edge used while hidden.
+    internal static int ScreenIndex(Rectangle bar, IReadOnlyList<Rectangle> screens)
+    {
+        bool horizontal = bar.Width >= bar.Height;
+        int best = -1, bestDistance = int.MaxValue, bestOverlap = 0;
+        for (int i = 0; i < screens.Count; i++)
+        {
+            var screen = screens[i];
+            int overlap = horizontal
+                ? Math.Max(0, Math.Min(bar.Right, screen.Right) - Math.Max(bar.Left, screen.Left))
+                : Math.Max(0, Math.Min(bar.Bottom, screen.Bottom) - Math.Max(bar.Top, screen.Top));
+            if (overlap == 0) continue;
+            int distance = horizontal
+                ? Math.Min(Math.Min(Math.Abs(bar.Top - screen.Top), Math.Abs(bar.Bottom - screen.Bottom)),
+                    Math.Min(Math.Abs(bar.Bottom - screen.Top - 1), Math.Abs(bar.Top - screen.Bottom + 1)))
+                : Math.Min(Math.Min(Math.Abs(bar.Left - screen.Left), Math.Abs(bar.Right - screen.Right)),
+                    Math.Min(Math.Abs(bar.Right - screen.Left - 1), Math.Abs(bar.Left - screen.Right + 1)));
+            if (distance < bestDistance || (distance == bestDistance && overlap > bestOverlap))
+            {
+                best = i;
+                bestDistance = distance;
+                bestOverlap = overlap;
+            }
+        }
+        return best;
     }
 }
 
@@ -40,17 +74,31 @@ internal static class MonitorAccent
     static readonly Dictionary<IntPtr, (int State, int Color)> applied = [];
     static readonly int[] accentFor = [0, 2, 2, 3, 4];
 
-    // Acrylic with a zero-alpha tint does not render reliably. Keep a custom RGB value,
-    // but give it a visible opacity; Clear's RGB=0 receives the Glass preset tint.
+    // Windows treats a zero-alpha acrylic tint inconsistently. One alpha step keeps
+    // the user's 0% opacity effectively transparent without jumping to a dark tint.
     public static int EnsureAcrylicColor(int argb)
     {
         if ((argb & unchecked((int)0xFF000000)) != 0) return argb;
         int rgb = argb & 0x00FFFFFF;
-        return unchecked((int)0xA0000000) | (rgb == 0 ? 0x002A405A : rgb);
+        return 0x01000000 | (rgb == 0 ? 0x002A405A : rgb);
+    }
+
+    public static (int State, int Abgr) Resolve(MonitorVisual visual, bool activeOnThisScreen,
+        bool foregroundMaximized, int? foregroundAppTint)
+    {
+        int style = Math.Clamp(visual.ContextStyle && foregroundMaximized && activeOnThisScreen
+            ? visual.MaximizedStyle : visual.Style, 0, 4);
+        int color = visual.AppAccent && activeOnThisScreen && foregroundAppTint is int tint
+            ? (visual.Color & unchecked((int)0xFF000000)) | tint
+            : visual.AutoContrast ? Taskbar.SystemTint(visual.Color) : visual.Color;
+        int state = accentFor[style];
+        if (state == 3 && Environment.OSVersion.Version.Build >= 22621) state = 4;
+        if (state == 4) color = EnsureAcrylicColor(color);
+        return (state, style == 1 ? 0 : Taskbar.ToAbgr(color));
     }
 
     public static void Apply(IEnumerable<MonitorTaskbar> bars, Func<Screen, MonitorVisual> selectVisual,
-        Screen? foregroundScreen, bool foregroundMaximized, int? foregroundAppTint)
+        Screen? foregroundScreen, bool foregroundMaximized, int? foregroundAppTint, bool nativeAcrylic)
     {
         var current = new HashSet<IntPtr>();
         foreach (var bar in bars)
@@ -59,17 +107,10 @@ internal static class MonitorAccent
             var visual = selectVisual(bar.Screen);
             bool activeOnThisScreen = foregroundScreen != null &&
                 string.Equals(foregroundScreen.DeviceName, bar.Screen.DeviceName, StringComparison.OrdinalIgnoreCase);
-            int style = Math.Clamp(visual.ContextStyle && foregroundMaximized && activeOnThisScreen
-                ? visual.MaximizedStyle : visual.Style, 0, 4);
-            int color = visual.AppAccent && activeOnThisScreen && foregroundAppTint is int tint
-                ? (visual.Color & unchecked((int)0xFF000000)) | tint
-                : visual.AutoContrast ? Taskbar.SystemTint(visual.Color) : visual.Color;
-            int state = accentFor[style];
-            // Native blur stopped blurring on Windows 11 22H2 and newer; acrylic is the
-            // closest built-in material until Windows restores a native blur brush.
-            if (state == 3 && Environment.OSVersion.Version.Build >= 22621) state = 4;
-            if (state == 4) color = EnsureAcrylicColor(color);
-            int abgr = style == 1 ? 0 : Taskbar.ToAbgr(color);
+            var (state, abgr) = Resolve(visual, activeOnThisScreen, foregroundMaximized, foregroundAppTint);
+            // The XAML acrylic brush samples behind the taskbar. A window-level acrylic
+            // tint underneath it would turn that sampled backdrop into a solid color.
+            if (nativeAcrylic && state == 4) { state = 2; abgr = 0; }
             if (applied.TryGetValue(bar.Handle, out var previous) && previous == (state, abgr)) continue;
             // A previous global Taskbar.SetAccent call may have styled this HWND.
             // Explicitly clear it even when this is our first per-monitor pass.

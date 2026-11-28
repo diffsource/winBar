@@ -1,8 +1,8 @@
 // XAML diagnostics TAP that TaskbarTweaker loads into explorer.exe via InitializeXamlDiagnosticsEx.
-// Windows 11 draws the taskbar background in XAML on top of the window, which hides any accent set with
-// SetWindowCompositionAttribute. This DLL fades out that XAML background so the accent shows through.
+// Windows 11 draws the taskbar background in XAML. This DLL can replace its fill
+// with a native AcrylicBrush or fade it out for window-level accent styles.
 // It can also collapse parts of the system tray (clock, quick settings, ...).
-// Control: message-only window "TaskbarTweakerTap6".
+// Control: message-only window "TaskbarTweakerTap7".
 //   WM_APP:     wParam 1 = hide background, 0 = restore. Reply: number of background elements found.
 //   WM_APP + 1: wParam = bit mask of kParts to hide. Reply: number of tray elements found.
 //   WM_APP + 2: wParam bit 0 = hide pinned-only buttons, high bits = first N pinned buttons to keep.
@@ -11,11 +11,13 @@
 //               bit 2 = collapse stacks (clear it to show all members when there is room).
 //               Positions refer to pinned buttons in their visual order; a stack's first icon is its anchor.
 //   WM_APP + 4: wParam = client HWND for stack hover notifications.
+//   WM_APP + 6: wParam = global accent state, lParam = ABGR tint.
 //   Client receives WM_APP + 5: wParam = owning taskbar HWND (0 if unresolved),
 //       lParam = (stack slot 0..3 << 1) | entered bit. Resolve slot within that taskbar's groups.
-//   WM_COPYDATA dwData 'WBM6': uint32 version=1, uint32 count (0..8), then count
-//       packed 32-byte entries: uint64 taskbar HWND, uint64 stack spans,
-//       uint32 tray mask, uint32 flags, uint32 keep pinned, uint32 reserved=0.
+//   WM_COPYDATA dwData 'WBM6': uint32 version=2, uint32 count (0..8), then count
+//       packed 40-byte entries: uint64 taskbar HWND, uint64 stack spans,
+//       uint32 tray mask, uint32 flags, uint32 keep pinned, uint32 accent state,
+//       uint32 ABGR tint, uint32 reserved=0.
 //       Flags: 1 background, 2 pinned, 4 reveal stacks, 8 pointer on this bar,
 //       16 collapse stacks. Count=0 clears all per-taskbar overrides.
 // A reply of 0 means the XAML tree did not match.
@@ -30,6 +32,7 @@
 #include <winrt/Windows.System.h>
 #include <winrt/Windows.UI.Xaml.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
+#include <winrt/Windows.UI.Xaml.Shapes.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
 #include <winrt/Windows.UI.Xaml.Input.h>
 #include <winrt/Windows.UI.Xaml.Automation.Peers.h>
@@ -73,6 +76,11 @@ struct Item
     winrt::Windows::System::DispatcherQueue queue{ nullptr };
     int bit; // 0 = taskbar background, else kParts bit
     void* rootIdentity = nullptr;
+    bool backgroundFill = false;
+    Media::Brush originalFill{ nullptr };
+    Media::Brush appliedFill{ nullptr };
+    uint32_t appliedColor = 0;
+    bool changingFill = false; // UI thread only
 };
 
 struct PinnedItem
@@ -97,10 +105,12 @@ struct MonitorWireEntry
     uint32_t trayMask;
     uint32_t flags; // background, pinned, Alt reveal, pointer, stack collapse
     uint32_t keepPinned;
+    uint32_t accentState;
+    uint32_t accentColor;
     uint32_t reserved;
 };
 #pragma pack(pop)
-static_assert(sizeof(MonitorWireEntry) == 32);
+static_assert(sizeof(MonitorWireEntry) == 40);
 
 struct MonitorConfig
 {
@@ -113,14 +123,18 @@ struct MonitorConfig
     bool pointerOnBar = false;
     bool collapseStacks = false;
     int keepPinned = 0;
+    uint32_t accentState = 0;
+    uint32_t accentColor = 0;
 };
 
 static std::mutex g_lock;
-static std::vector<Item> g_items;
+static std::vector<std::shared_ptr<Item>> g_items;
 static std::vector<std::shared_ptr<PinnedItem>> g_pinnedItems;
 static std::unordered_map<void*, HWND> g_rootOwners;
 static std::vector<MonitorConfig> g_monitorConfigs;
 static bool g_hidden = true;
+static uint32_t g_accentState;
+static uint32_t g_accentColor;
 static int g_mask;
 static bool g_pinnedHidden;
 static int g_keepPinned;
@@ -174,6 +188,8 @@ static MonitorConfig ConfigForRoot(void* root)
 {
     MonitorConfig config;
     config.hideBackground = g_hidden;
+    config.accentState = g_accentState;
+    config.accentColor = g_accentColor;
     config.trayMask = g_mask;
     config.hidePinned = g_pinnedHidden;
     config.keepPinned = g_keepPinned;
@@ -253,12 +269,62 @@ static bool RememberOwner(void* root, HWND owner)
     return true;
 }
 
-// Runs on the element's UI thread.
-// shortcut: un-hiding sets Visible instead of restoring explorer's own value; restart explorer if a part looks wrong.
-static void Apply(UIElement const& e, int bit, bool hidden)
+// Runs on the element's XAML UI thread. Acrylic is a single system brush on the
+// existing background rectangle, with no extra window, timer or image surface.
+static void ApplyItem(std::shared_ptr<Item> const& item)
 {
-    if (bit == 0) e.Opacity(hidden ? 0.0 : 1.0);
-    else e.Visibility(hidden ? Visibility::Collapsed : Visibility::Visible);
+    try
+    {
+        auto element = item->element.get();
+        if (!element) return;
+        MonitorConfig config;
+        { std::lock_guard lock(g_lock); config = ConfigForRoot(item->rootIdentity); }
+        if (item->bit != 0)
+        {
+            element.Visibility((config.trayMask & item->bit) ? Visibility::Collapsed : Visibility::Visible);
+            return;
+        }
+        bool acrylic = config.hideBackground && config.accentState == 4 && item->backgroundFill;
+        if (item->backgroundFill)
+        {
+            if (auto rectangle = element.try_as<Shapes::Rectangle>())
+            {
+                auto current = rectangle.Fill();
+                bool ours = item->appliedFill && current == item->appliedFill;
+                if (acrylic)
+                {
+                    if (!ours) item->originalFill = current;
+                    if (!item->appliedFill || item->appliedColor != config.accentColor)
+                    {
+                        Media::AcrylicBrush brush;
+                        brush.BackgroundSource(Media::AcrylicBackgroundSource::Backdrop);
+                        uint32_t color = config.accentColor;
+                        brush.TintColor(winrt::Windows::UI::Color{
+                            static_cast<uint8_t>(color >> 24), static_cast<uint8_t>(color),
+                            static_cast<uint8_t>(color >> 8), static_cast<uint8_t>(color >> 16) });
+                        item->appliedFill = brush;
+                        item->appliedColor = color;
+                    }
+                    if (current != item->appliedFill)
+                    {
+                        item->changingFill = true;
+                        rectangle.Fill(item->appliedFill);
+                        item->changingFill = false;
+                    }
+                }
+                else if (ours)
+                {
+                    item->changingFill = true;
+                    rectangle.Fill(item->originalFill);
+                    item->changingFill = false;
+                    item->appliedFill = nullptr;
+                }
+            }
+        }
+        double opacity = acrylic ? 1.0 : config.hideBackground ? 0.0 : 1.0;
+        if (element.Opacity() != opacity) element.Opacity(opacity);
+    }
+    catch (...) { item->changingFill = false; }
 }
 
 // The taskbar's RunningIndicatorStates group reports NoRunningIndicator for pinned apps with no
@@ -401,25 +467,17 @@ static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
 
 static void RefreshTracked(void* root = nullptr)
 {
-    std::vector<Item> items;
+    std::vector<std::shared_ptr<Item>> items;
     std::vector<std::shared_ptr<PinnedItem>> pinned;
     {
         std::lock_guard lock(g_lock);
         for (auto const& item : g_items)
-            if (!root || item.rootIdentity == root) items.push_back(item);
+            if (!root || item->rootIdentity == root) items.push_back(item);
         for (auto const& item : g_pinnedItems)
             if (!root || item->rootIdentity == root) pinned.push_back(item);
     }
     for (auto const& item : items)
-        item.queue.TryEnqueue([item]
-        {
-            if (auto element = item.element.get())
-            {
-                bool hidden;
-                { std::lock_guard lock(g_lock); hidden = IsHidden(item.bit, item.rootIdentity); }
-                Apply(element, item.bit, hidden);
-            }
-        });
+        item->queue.TryEnqueue([item] { ApplyItem(item); });
     for (auto const& item : pinned)
         item->queue.TryEnqueue([item] { ApplyPinned(item); });
 }
@@ -434,7 +492,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
         uint32_t version = 0, count = 0;
         std::memcpy(&version, bytes, 4);
         std::memcpy(&count, bytes + 4, 4);
-        if (version != 1 || count > 8 || copy->cbData != 8 + count * sizeof(MonitorWireEntry)) return FALSE;
+        if (version != 2 || count > 8 || copy->cbData != 8 + count * sizeof(MonitorWireEntry)) return FALSE;
         std::vector<MonitorConfig> parsed;
         parsed.reserve(count);
         for (uint32_t i = 0; i < count; i++)
@@ -445,7 +503,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
             wchar_t name[64]{};
             if (!IsWindow(bar) || !GetClassNameW(bar, name, 64) ||
                 (wcscmp(name, L"Shell_TrayWnd") && wcscmp(name, L"Shell_SecondaryTrayWnd")) ||
-                entry.reserved != 0 || (entry.flags & ~31u) != 0 || (entry.trayMask & ~31u) != 0 ||
+                entry.reserved != 0 || entry.accentState > 4 ||
+                (entry.flags & ~31u) != 0 || (entry.trayMask & ~31u) != 0 ||
                 entry.keepPinned > 10) return FALSE;
             for (auto const& existing : parsed) if (existing.taskbar == bar) return FALSE;
             MonitorConfig config;
@@ -458,6 +517,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
             config.pointerOnBar = (entry.flags & 8) != 0;
             config.collapseStacks = (entry.flags & 16) != 0;
             config.keepPinned = static_cast<int>(entry.keepPinned);
+            config.accentState = entry.accentState;
+            config.accentColor = entry.accentColor;
             parsed.push_back(config);
         }
         HWND leaveReceiver = nullptr;
@@ -492,6 +553,17 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
         auto receiver = reinterpret_cast<HWND>(w);
         g_hoverReceiver = IsWindow(receiver) ? receiver : nullptr;
         return g_hoverReceiver ? 1 : 0;
+    }
+    if (msg == WM_APP + 6)
+    {
+        if (w > 4) return 0;
+        {
+            std::lock_guard lock(g_lock);
+            g_accentState = static_cast<uint32_t>(w);
+            g_accentColor = static_cast<uint32_t>(l);
+        }
+        RefreshTracked();
+        return 1;
     }
     if (msg == WM_APP + 2 || msg == WM_APP + 3)
     {
@@ -555,24 +627,16 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
         return items.size();
     }
     if (msg != WM_APP && msg != WM_APP + 1) return DefWindowProcW(h, msg, w, l);
-    std::vector<Item> items;
+    std::vector<std::shared_ptr<Item>> items;
     {
         std::lock_guard lock(g_lock);
         if (msg == WM_APP) g_hidden = w != 0;
         else g_mask = static_cast<int>(w);
         for (auto const& item : g_items)
-            if ((item.bit == 0) == (msg == WM_APP)) items.push_back(item);
+            if ((item->bit == 0) == (msg == WM_APP)) items.push_back(item);
     }
     for (auto const& item : items)
-        item.queue.TryEnqueue([item]
-        {
-            if (auto element = item.element.get())
-            {
-                bool hidden;
-                { std::lock_guard lock(g_lock); hidden = IsHidden(item.bit, item.rootIdentity); }
-                Apply(element, item.bit, hidden);
-            }
-        });
+        item->queue.TryEnqueue([item] { ApplyItem(item); });
     return items.size();
 }
 
@@ -583,7 +647,7 @@ static void CreateControlWindow()
     WNDCLASSW wc{};
     wc.lpfnWndProc = WndProc;
     wc.hInstance = inst;
-    wc.lpszClassName = L"TaskbarTweakerTap6";
+    wc.lpszClassName = L"TaskbarTweakerTap7";
     RegisterClassW(&wc);
     g_wnd = CreateWindowExW(0, wc.lpszClassName, nullptr, 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, inst, nullptr);
 }
@@ -732,10 +796,10 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
                 int leaveStack = -1;
                 {
                     std::lock_guard lock(g_lock);
-                    std::erase_if(g_items, [&](Item const& it)
+                    std::erase_if(g_items, [&](std::shared_ptr<Item> const& it)
                     {
-                        if (it.handle != el.Handle) return false;
-                        affectedRoots.push_back(it.rootIdentity);
+                        if (it->handle != el.Handle) return false;
+                        affectedRoots.push_back(it->rootIdentity);
                         return true;
                     });
                     std::erase_if(g_pinnedItems, [&](auto const& it)
@@ -759,7 +823,7 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
                         if (!root) continue;
                         bool stillTracked = false;
                         for (auto const& item : g_items)
-                            if (item.rootIdentity == root) { stillTracked = true; break; }
+                            if (item->rootIdentity == root) { stillTracked = true; break; }
                         if (!stillTracked)
                             for (auto const& item : g_pinnedItems)
                                 if (item->rootIdentity == root) { stillTracked = true; break; }
@@ -787,27 +851,45 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
 
             void* root = RootIdentity(e);
             auto owner = OwnerFromElement(e);
+            auto item = std::make_shared<Item>();
+            item->handle = el.Handle;
+            item->element = make_weak(e);
+            item->queue = winrt::Windows::System::DispatcherQueue::GetForCurrentThread();
+            item->bit = bit;
+            item->rootIdentity = root;
+            item->backgroundFill = bit == 0 && !wcscmp(name, L"BackgroundFill");
+            if (item->backgroundFill)
+            {
+                if (auto rectangle = e.try_as<Shapes::Rectangle>())
+                {
+                    item->originalFill = rectangle.Fill();
+                    rectangle.RegisterPropertyChangedCallback(Shapes::Shape::FillProperty(),
+                        [item](DependencyObject const&, DependencyProperty const&)
+                    {
+                        if (!item->changingFill) ApplyItem(item);
+                    });
+                }
+                else item->backgroundFill = false;
+            }
 
             // Explorer resets opacity/visibility on theme or state changes; force it back while hidden.
             e.RegisterPropertyChangedCallback(bit == 0 ? UIElement::OpacityProperty() : UIElement::VisibilityProperty(),
-                [bit, root](DependencyObject const& o, DependencyProperty const&)
+                [item](DependencyObject const&, DependencyProperty const&)
             {
                 bool hidden;
-                { std::lock_guard lock(g_lock); hidden = IsHidden(bit, root); }
-                if (!hidden) return;
-                auto u = o.as<UIElement>();
-                if (bit == 0 ? u.Opacity() != 0.0 : u.Visibility() != Visibility::Collapsed) Apply(u, bit, true);
+                { std::lock_guard lock(g_lock); hidden = IsHidden(item->bit, item->rootIdentity); }
+                if (hidden) ApplyItem(item);
             });
 
             bool hidden;
             {
                 std::lock_guard lock(g_lock);
-                g_items.push_back({ el.Handle, make_weak(e), winrt::Windows::System::DispatcherQueue::GetForCurrentThread(), bit, root });
+                g_items.push_back(item);
             }
             if (RememberOwner(root, owner)) RefreshTracked(root);
             { std::lock_guard lock(g_lock); hidden = IsHidden(bit, root); }
             // Tray parts are only touched when hidden, so explorer's own visibility stays as is otherwise.
-            if (bit == 0 || hidden) Apply(e, bit, hidden);
+            if (bit == 0 || hidden) ApplyItem(item);
         }
         catch (...) {}
         return S_OK;

@@ -167,6 +167,7 @@ internal sealed class MonitorLayoutDialog : Form
         appearanceEnabled.CheckedChanged += (_, _) => EnableFields();
         Full(panel, appearanceEnabled, 0);
         Options(style, ["Windows-Standard", "Transparent", "Getönt", "Blur", "Acrylic"]);
+        style.SelectedIndexChanged += (_, _) => { PrepareAcrylicTint(); EnableFields(); };
         Row(panel, 1, "Stil", style);
         colorButton.AutoSize = true;
         colorButton.FlatStyle = FlatStyle.Flat;
@@ -187,15 +188,18 @@ internal sealed class MonitorLayoutDialog : Form
         Row(panel, 3, "Deckkraft", opacity);
         autoContrast.Text = "Windows-Akzent als Tönung";
         autoContrast.AutoSize = true;
+        autoContrast.CheckedChanged += (_, _) => EnableFields();
         Full(panel, autoContrast, 4);
         appAccent.Text = "Farbe der aktiven App";
         appAccent.AutoSize = true;
+        appAccent.CheckedChanged += (_, _) => EnableFields();
         Full(panel, appAccent, 5);
         contextStyle.Text = "Anderer Stil bei maximiertem Fenster";
         contextStyle.AutoSize = true;
-        contextStyle.CheckedChanged += (_, _) => EnableFields();
+        contextStyle.CheckedChanged += (_, _) => { PrepareAcrylicTint(); EnableFields(); };
         Full(panel, contextStyle, 6);
         Options(maximizedStyle, ["Windows-Standard", "Transparent", "Getönt", "Blur", "Acrylic"]);
+        maximizedStyle.SelectedIndexChanged += (_, _) => { PrepareAcrylicTint(); EnableFields(); };
         Row(panel, 7, "Dann", maximizedStyle);
         return tab;
     }
@@ -359,13 +363,26 @@ internal sealed class MonitorLayoutDialog : Form
 
     void EnableFields()
     {
-        style.Enabled = colorButton.Enabled = opacity.Enabled = autoContrast.Enabled = appAccent.Enabled =
-            contextStyle.Enabled = nativeReady && appearanceEnabled.Checked;
-        maximizedStyle.Enabled = nativeReady && appearanceEnabled.Checked && contextStyle.Checked;
+        bool enabled = nativeReady && appearanceEnabled.Checked;
+        bool usesTint = style.SelectedIndex >= 2 || (contextStyle.Checked && maximizedStyle.SelectedIndex >= 2);
+        style.Enabled = autoContrast.Enabled = appAccent.Enabled = contextStyle.Enabled = enabled;
+        colorButton.Enabled = enabled && usesTint && !autoContrast.Checked && !appAccent.Checked;
+        opacity.Enabled = enabled && usesTint;
+        maximizedStyle.Enabled = enabled && contextStyle.Checked;
         clockLayout.Enabled = secondZone.Enabled = clockEnabled.Checked;
         foreach (var box in rightModes) box.Enabled = nativeReady && rightEnabled.Checked;
         hidePinned.Enabled = keepPinned.Enabled = nativeReady && pinnedEnabled.Checked;
         stacks.Enabled = nativeReady && stacksEnabled.Checked;
+    }
+
+    void PrepareAcrylicTint()
+    {
+        if (loading || draft == null || opacity.Value != 0 ||
+            (style.SelectedIndex != 4 && !(contextStyle.Checked && maximizedStyle.SelectedIndex == 4))) return;
+        int rgb = draft.Color & 0xFFFFFF;
+        draft.Color = unchecked((int)0xA0000000) | (rgb == 0 ? 0x002A405A : rgb);
+        opacity.Value = 160;
+        ShowColor();
     }
 
     void ShowColor()

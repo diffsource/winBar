@@ -107,8 +107,9 @@ sealed class DesignClock : IDisposable
     {
         var bars = Taskbar.VisibleBounds()
             .Where(r => r.Width > r.Height * 3 && !Taskbar.CoveredByFullscreenWindow(r))
-            .Select(r => (Raw: r, Screen: Screen.FromRectangle(r)))
-            .Select(item => (Bounds: VisibleBar(item.Raw, item.Screen.Bounds), Clock: selectClock(item.Screen)))
+            .Select(r => (Raw: r, Screen: MonitorTaskbars.ScreenFor(r)))
+            .Where(item => item.Screen != null)
+            .Select(item => (Bounds: VisibleBar(item.Raw, item.Screen!.Bounds), Clock: selectClock(item.Screen!)))
             .Where(item => item.Bounds != Rectangle.Empty)
             .Where(item => item.Clock.Layout is 1 or 2).ToArray();
         for (int i = bars.Length; i < pills.Count; i++) pills[i].HideOverlay();

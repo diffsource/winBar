@@ -48,10 +48,12 @@ sealed class MediaRail : IDisposable
             var position = timeline.Position - timeline.StartTime;
             if (playing) position += DateTimeOffset.Now - timeline.LastUpdatedTime;
             double progress = Math.Clamp(position.TotalSeconds / duration.TotalSeconds, 0, 1);
-            var bar = Taskbar.VisibleBounds().FirstOrDefault(r => Screen.FromRectangle(r).Primary &&
-                r.Width > r.Height * 3 && r.Height >= 32 && !Taskbar.CoveredByFullscreenWindow(r));
+            var bar = Taskbar.VisibleBounds().FirstOrDefault(r =>
+                MonitorTaskbars.ScreenFor(r) is { Primary: true } screen &&
+                r.Width > r.Height * 3 && DesignClock.VisibleBar(r, screen.Bounds) != Rectangle.Empty &&
+                !Taskbar.CoveredByFullscreenWindow(r));
             if (bar == Rectangle.Empty) { rail.Hide(); card.Hide(); return; }
-            var screen = Screen.FromRectangle(bar).Bounds;
+            var screen = MonitorTaskbars.ScreenFor(bar)!.Bounds;
             int width = Math.Min(180, bar.Width / 4);
             int x = bar.Left + (bar.Width - width) / 2;
             int y = bar.Top >= screen.Top + screen.Height / 2 ? bar.Top + 2 : bar.Bottom - 5;
