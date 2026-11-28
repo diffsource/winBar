@@ -94,6 +94,20 @@ static class Taskbar
         lastBrushState = state;
         lastBrushColor = abgr;
     }
+    static IntPtr lastHoverWindow;
+    static int lastHoverMode = -1;
+    public static void SetHoverAnimation(int mode)
+    {
+        var window = TapWindow();
+        if (window == IntPtr.Zero) { lastHoverWindow = IntPtr.Zero; return; }
+        mode = Math.Clamp(mode, 0, 3);
+        if (window == lastHoverWindow && mode == lastHoverMode) return;
+        if (PostMessage(window, 0x8007, (IntPtr)mode, IntPtr.Zero))
+        {
+            lastHoverWindow = window;
+            lastHoverMode = mode;
+        }
+    }
     public static bool SupportsMonitorLayouts => Environment.OSVersion.Version.Build >= 22000 && File.Exists(TapDll);
 
     public static void SetPreviewReceiver(IntPtr handle)
@@ -246,6 +260,7 @@ class Settings
     public bool ShowMediaRail { get; set; }
     public bool HidePinnedUntilAlt { get; set; }
     public bool FocusLens { get; set; }
+    public int HoverAnimation { get; set; }
     public int KeepPinnedCount { get; set; }
     public bool TrayOnDemand { get; set; }
     public int[]? RightModes { get; set; }
@@ -277,6 +292,7 @@ class Settings
             var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new();
             if (s.ShowDesignClock && s.ClockLayout == 0) s.ClockLayout = 2;
             s.ClockLayout = Math.Clamp(s.ClockLayout, 0, 2);
+            s.HoverAnimation = Math.Clamp(s.HoverAnimation, 0, 3);
             s.MaximizedStyle = Math.Clamp(s.MaximizedStyle, 0, 5);
             s.KeepPinnedCount = Math.Clamp(s.KeepPinnedCount, 0, 5);
             s.RightModes = RightAreaModes.Normalize(s.RightModes, s.TrayHide, s.TrayOnDemand);
@@ -322,6 +338,7 @@ class SavedProfile
     public bool ShowMediaRail { get; set; }
     public bool HidePinnedUntilAlt { get; set; }
     public bool FocusLens { get; set; }
+    public int HoverAnimation { get; set; }
     public AppStackConfig? AppStacks { get; set; }
     public int KeepPinnedCount { get; set; }
     public int TrayHide { get; set; }
@@ -709,6 +726,16 @@ class MainForm : Form
         pinned.CheckedChanged += (_, _) => { if (reverting) return; s.HidePinnedUntilAlt = pinned.Checked; favorites.Enabled = pinned.Checked; s.Save(); RefreshIllustrations(); nextVisualRefresh = 0; };
         favorites.SelectedIndexChanged += (_, _) => { if (reverting) return; s.KeepPinnedCount = favorites.SelectedIndex; s.Save(); RefreshIllustrations(); nextVisualRefresh = 0; };
         Add(new Label { Text = "Ordne deine Favoriten in Windows an den Anfang der angehefteten Apps. Laufende Apps bleiben sichtbar. Mit Alt erscheinen die übrigen Symbole, bis die Maus die Taskleiste verlässt.", AutoSize = true, ForeColor = SystemColors.GrayText });
+        Section("Icon hover", "Icon-Hover");
+        var hoverAnimation = Combo("Hover animation", ["Off", "Gentle zoom", "Lift", "Quick pop"], s.HoverAnimation);
+        hoverAnimation.SelectedIndexChanged += (_, _) =>
+        {
+            if (reverting) return;
+            s.HoverAnimation = hoverAnimation.SelectedIndex;
+            s.Save();
+            Taskbar.SetHoverAnimation(s.HoverAnimation);
+        };
+        Add(new Label { Text = "The effect runs only while an app icon is hovered and follows Windows reduced-motion settings.", AutoSize = true, ForeColor = SystemColors.GrayText });
         Section("Focus and privacy", "Fokus und Privatsphäre");
         var focusLens = Check("Fokus-Linse: Nur aktive App und angeheftete Favoriten zeigen", s.FocusLens);
         focusLens.CheckedChanged += (_, _) =>
@@ -942,7 +969,7 @@ class MainForm : Form
             ClockLayout = s.ClockLayout, ClockOnPrimaryOnly = s.ClockOnPrimaryOnly,
             SecondaryTimeZoneId = s.SecondaryTimeZoneId, ShowMediaRail = s.ShowMediaRail,
             HidePinnedUntilAlt = s.HidePinnedUntilAlt, KeepPinnedCount = s.KeepPinnedCount,
-            FocusLens = s.FocusLens, RightModes = [.. s.RightModes!],
+            FocusLens = s.FocusLens, HoverAnimation = s.HoverAnimation, RightModes = [.. s.RightModes!],
             AppStacks = s.AppStacks.Copy(),
             TrayHide = s.TrayHide, TrayOnDemand = s.TrayOnDemand, AutoHide = Taskbar.AutoHide,
             Tweaks = Tweaks.ToDictionary(t => t.Name, t => t.Get()),
@@ -971,6 +998,7 @@ class MainForm : Form
             s.HidePinnedUntilAlt = profile.HidePinnedUntilAlt;
             s.KeepPinnedCount = Math.Clamp(profile.KeepPinnedCount, 0, 5);
             s.FocusLens = profile.FocusLens;
+            s.HoverAnimation = Math.Clamp(profile.HoverAnimation, 0, 3);
             s.AppStacks = (profile.AppStacks ?? new AppStackConfig()).Copy();
             s.RightModes = RightAreaModes.Normalize(profile.RightModes, profile.TrayHide, profile.TrayOnDemand);
             s.TrayHide = profile.TrayHide & 31;
@@ -997,6 +1025,7 @@ class MainForm : Form
                 pinned.Checked = s.HidePinnedUntilAlt;
                 favorites.SelectedIndex = s.KeepPinnedCount;
                 focusLens.Checked = s.FocusLens;
+                hoverAnimation.SelectedIndex = s.HoverAnimation;
                 foreach (var refresh in refreshControls) refresh();
             }
             finally { reverting = false; }
@@ -1348,6 +1377,7 @@ class MainForm : Form
                 int activeStyle = s.ContextStyle && maximized ? s.MaximizedStyle : s.Style;
                 Taskbar.Tap(activeStyle > 0, effectiveTrayMask, pinnedHidden, s.KeepPinnedCount,
                     stackRanges, stackFlags, HasNativeLayoutOverrides());
+                Taskbar.SetHoverAnimation(s.HoverAnimation);
                 var foreground = Taskbar.ForegroundWindow;
                 var foregroundScreen = foreground == IntPtr.Zero ? null : Screen.FromHandle(foreground);
                 int? appTint = s.AppAccent || s.MonitorLayouts.Any(layout => layout.AppAccent)

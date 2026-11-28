@@ -12,6 +12,7 @@
 //               Positions refer to pinned buttons in their visual order; a stack's first icon is its anchor.
 //   WM_APP + 4: wParam = client HWND for stack hover notifications.
 //   WM_APP + 6: wParam = global accent state, lParam = ABGR tint.
+//   WM_APP + 7: wParam = icon hover motion (0 off, 1 zoom, 2 lift, 3 pop).
 //   Client receives WM_APP + 5: wParam = owning taskbar HWND (0 if unresolved),
 //       lParam = (stack slot 0..3 << 1) | entered bit. Resolve slot within that taskbar's groups.
 //   WM_COPYDATA dwData 'WBM6': uint32 version=2, uint32 count (0..8), then count
@@ -35,8 +36,13 @@
 #include <winrt/Windows.UI.Xaml.Shapes.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
 #include <winrt/Windows.UI.Xaml.Input.h>
+#include <winrt/Windows.UI.Xaml.Hosting.h>
+#include <winrt/Windows.UI.Composition.h>
 #include <winrt/Windows.UI.Xaml.Automation.Peers.h>
 #include <winrt/Windows.UI.h>
+#include <winrt/Windows.UI.ViewManagement.h>
+#include <winrt/Windows.Foundation.Numerics.h>
+#include <chrono>
 #include <cstdint>
 #include <cmath>
 #include <cstring>
@@ -80,6 +86,7 @@ struct Item
     Media::Brush originalFill{ nullptr };
     Media::Brush appliedFill{ nullptr };
     uint32_t appliedColor = 0;
+    uint32_t appliedState = 0;
     bool changingFill = false; // UI thread only
 };
 
@@ -95,6 +102,12 @@ struct PinnedItem
     bool hiddenByUs = false; // touched only on the button's UI thread
     int stackIndex = -1; // UI thread: set by ApplyPinned for PointerEntered
     void* rootIdentity = nullptr;
+    bool hovering = false; // UI thread only
+    bool hoverPrepared = false;
+    bool hoverUnavailable = false;
+    int appliedHoverMode = -1;
+    winrt::Windows::Foundation::Numerics::float3 originalScale{ 1, 1, 1 };
+    winrt::Windows::Foundation::Numerics::float3 originalCenter{ 0, 0, 0 };
 };
 
 #pragma pack(push, 1)
@@ -146,6 +159,7 @@ static void* g_hoveredParent;
 static void* g_hoveredRoot;
 static HWND g_hoverReceiver;
 static HWND g_wnd;
+static int g_hoverMode;
 
 static HWND const kAmbiguousOwner = reinterpret_cast<HWND>(static_cast<intptr_t>(-1));
 
@@ -285,7 +299,7 @@ static void ApplyItem(std::shared_ptr<Item> const& item)
             return;
         }
         bool customFill = config.hideBackground && item->backgroundFill &&
-            (config.accentState == 2 || config.accentState == 4);
+            (config.accentState == 2 || config.accentState == 3 || config.accentState == 4);
         if (item->backgroundFill)
         {
             if (auto rectangle = element.try_as<Shapes::Rectangle>())
@@ -300,7 +314,7 @@ static void ApplyItem(std::shared_ptr<Item> const& item)
                         255, static_cast<uint8_t>(color),
                         static_cast<uint8_t>(color >> 8), static_cast<uint8_t>(color >> 16) };
                     double opacity = static_cast<uint8_t>(color >> 24) / 255.0;
-                    if (config.accentState == 4)
+                    if (config.accentState == 3 || config.accentState == 4)
                     {
                         auto brush = item->appliedFill.try_as<Media::AcrylicBrush>();
                         bool created = !brush;
@@ -310,11 +324,20 @@ static void ApplyItem(std::shared_ptr<Item> const& item)
                             brush.BackgroundSource(Media::AcrylicBackgroundSource::Backdrop);
                             item->appliedFill = brush;
                         }
-                        if (created || item->appliedColor != color || !ours)
+                        if (created || item->appliedColor != color || item->appliedState != config.accentState || !ours)
                         {
+                            auto fallback = tint;
+                            if (config.accentState == 3)
+                            {
+                                // Keep Blur visibly softer when Windows replaces acrylic
+                                // with its fallback color (battery saver or compositor policy).
+                                fallback.R = static_cast<uint8_t>((tint.R * 55 + 170 * 45) / 100);
+                                fallback.G = static_cast<uint8_t>((tint.G * 55 + 188 * 45) / 100);
+                                fallback.B = static_cast<uint8_t>((tint.B * 55 + 208 * 45) / 100);
+                            }
                             brush.TintColor(tint);
-                            brush.FallbackColor(tint);
-                            brush.TintOpacity(0.65);
+                            brush.FallbackColor(fallback);
+                            brush.TintOpacity(config.accentState == 3 ? 0.12 : 0.65);
                             brush.Opacity(opacity);
                         }
                     }
@@ -334,6 +357,7 @@ static void ApplyItem(std::shared_ptr<Item> const& item)
                         }
                     }
                     item->appliedColor = color;
+                    item->appliedState = config.accentState;
                     if (current != item->appliedFill)
                     {
                         item->changingFill = true;
@@ -354,6 +378,56 @@ static void ApplyItem(std::shared_ptr<Item> const& item)
         if (element.Opacity() != opacity) element.Opacity(opacity);
     }
     catch (...) { item->changingFill = false; }
+}
+
+// Animate only the icon's composition visual; Explorer owns the surrounding
+// button layout and can continue its own pointer and running-state transitions.
+static void ApplyHoverEffect(std::shared_ptr<PinnedItem> const& item, bool hovering)
+{
+    item->hovering = hovering;
+    if (item->hoverUnavailable) return;
+    auto panel = item->iconPanel.get();
+    if (!panel) return;
+    int mode;
+    { std::lock_guard lock(g_lock); mode = g_hoverMode; }
+    if (mode != 0 && !hovering && !item->hoverPrepared) return;
+    try
+    {
+        if (mode != 0 && !winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled()) mode = 0;
+        auto visual = Hosting::ElementCompositionPreview::GetElementVisual(panel);
+        if (!visual) return;
+        if (mode == 0)
+        {
+            if (!item->hoverPrepared) return;
+            visual.StopAnimation(L"Scale");
+            visual.Scale(item->originalScale);
+            visual.CenterPoint(item->originalCenter);
+            item->hoverPrepared = false;
+            item->appliedHoverMode = 0;
+            return;
+        }
+        if (!item->hoverPrepared)
+        {
+            item->originalScale = visual.Scale();
+            item->originalCenter = visual.CenterPoint();
+            item->hoverPrepared = true;
+        }
+        float width = static_cast<float>(panel.ActualWidth());
+        float height = static_cast<float>(panel.ActualHeight());
+        visual.CenterPoint({ width / 2, mode == 2 ? height : height / 2, 0 });
+        float scale = !hovering ? 1.0f : mode == 1 ? 1.07f : mode == 2 ? 1.09f : 1.14f;
+        auto target = winrt::Windows::Foundation::Numerics::float3{
+            item->originalScale.x * scale, item->originalScale.y * scale, item->originalScale.z };
+        auto animation = visual.Compositor().CreateVector3KeyFrameAnimation();
+        animation.InsertKeyFrame(1.0f, target);
+        animation.Duration(std::chrono::milliseconds(mode == 3 ? 120 : 180));
+        visual.StartAnimation(L"Scale", animation);
+        item->appliedHoverMode = mode;
+    }
+    catch (...)
+    {
+        item->hoverUnavailable = true; // An unfamiliar Explorer template keeps its native behavior.
+    }
 }
 
 // The taskbar's RunningIndicatorStates group reports NoRunningIndicator for pinned apps with no
@@ -484,6 +558,7 @@ static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
     }
     if (shouldHide && !item->hiddenByUs && button.Visibility() == Visibility::Visible)
     {
+        ApplyHoverEffect(item, false);
         item->hiddenByUs = true;
         button.Visibility(Visibility::Collapsed);
     }
@@ -592,6 +667,19 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
             g_accentColor = static_cast<uint32_t>(l);
         }
         RefreshTracked();
+        return 1;
+    }
+    if (msg == WM_APP + 7)
+    {
+        if (w > 3) return 0;
+        std::vector<std::shared_ptr<PinnedItem>> items;
+        {
+            std::lock_guard lock(g_lock);
+            g_hoverMode = static_cast<int>(w);
+            items = g_pinnedItems;
+        }
+        for (auto const& item : items)
+            item->queue.TryEnqueue([item] { ApplyHoverEffect(item, item->hovering); });
         return 1;
     }
     if (msg == WM_APP + 2 || msg == WM_APP + 3)
@@ -742,7 +830,9 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
             button.PointerEntered([weak](IInspectable const&, Input::PointerRoutedEventArgs const&)
             {
                 auto current = weak.lock();
-                if (!current || current->stackIndex < 0) return;
+                if (!current) return;
+                ApplyHoverEffect(current, true);
+                if (current->stackIndex < 0) return;
                 std::vector<std::shared_ptr<PinnedItem>> items;
                 HWND receiver = nullptr;
                 HWND previousReceiver = nullptr;
@@ -773,7 +863,9 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
             button.PointerExited([weak](IInspectable const&, Input::PointerRoutedEventArgs const&)
             {
                 auto current = weak.lock();
-                if (!current || current->stackIndex < 0) return;
+                if (!current) return;
+                ApplyHoverEffect(current, false);
+                if (current->stackIndex < 0) return;
                 HWND receiver = nullptr;
                 HWND taskbar = nullptr;
                 {

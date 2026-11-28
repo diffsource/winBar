@@ -22,6 +22,7 @@ internal sealed class SceneSnapshot
     public bool TrayOnDemand { get; set; }
     public int[]? RightModes { get; set; } // clock, quick settings, tray icons, language: 0 always, 1 hover/Alt, 2 off, 3 Alt only
     public bool FocusLens { get; set; }
+    public int HoverAnimation { get; set; }
     public bool AutoHide { get; set; }
     public List<string> HiddenPrograms { get; set; } = [];
     public List<string>? VisibleStackIds { get; set; }
@@ -52,6 +53,7 @@ internal sealed class SceneSnapshot
             TrayOnDemand = settings.TrayOnDemand,
             RightModes = NormalizeModes(rightModes),
             FocusLens = focusLens,
+            HoverAnimation = settings.HoverAnimation,
             AutoHide = Taskbar.AutoHide,
             HiddenPrograms = [.. (settings.HiddenPrograms ?? []).Where(Path.IsPathFullyQualified)],
             VisibleStackIds = [.. (visibleStackIds ?? []).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase)],
@@ -80,6 +82,7 @@ internal sealed class SceneSnapshot
         settings.HiddenPrograms = (HiddenPrograms ?? []).Where(p => !string.IsNullOrWhiteSpace(p) && Path.IsPathFullyQualified(p))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         settings.CleanBackup = null;
+        settings.HoverAnimation = Math.Clamp(HoverAnimation, 0, 3);
         return new SceneOptions(NormalizeModes(RightModes), FocusLens, SecondaryTimeZoneId,
             VisibleStackIds?.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
             AppStacksEnabled, AutoHide, MonitorLayouts?.Select(layout => layout.Copy()).ToList());

@@ -111,7 +111,7 @@ internal static class MonitorAccent
             var (state, abgr) = Resolve(bar.Screen, visual, activeOnThisScreen, foregroundMaximized, foregroundAppTint);
             // The XAML fill owns tint and opacity. Keep the window transparent beneath
             // it, otherwise its backdrop becomes solid before the brush samples it.
-            if (nativeBrush && (state is 2 or 4)) { state = 2; abgr = 0; }
+            if (nativeBrush && (state is 2 or 3 or 4)) { state = 2; abgr = 0; }
             if (applied.TryGetValue(bar.Handle, out var previous) && previous == (state, abgr)) continue;
             // A previous global Taskbar.SetAccent call may have styled this HWND.
             // Explicitly clear it even when this is our first per-monitor pass.
