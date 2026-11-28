@@ -20,7 +20,7 @@ internal sealed class SceneSnapshot
     public int KeepPinnedCount { get; set; }
     public int TrayHide { get; set; }
     public bool TrayOnDemand { get; set; }
-    public int[]? RightModes { get; set; } // clock, quick settings, tray icons, language: 0 always, 1 peek, 2 off
+    public int[]? RightModes { get; set; } // clock, quick settings, tray icons, language: 0 always, 1 hover/Alt, 2 off, 3 Alt only
     public bool FocusLens { get; set; }
     public bool AutoHide { get; set; }
     public List<string> HiddenPrograms { get; set; } = [];
@@ -63,12 +63,12 @@ internal sealed class SceneSnapshot
     public SceneOptions ApplyTo(Settings settings)
     {
         if (Version != 1) throw new InvalidDataException(Localization.T("Unknown scene version.", "Unbekannte Szenen-Version."));
-        settings.Style = Math.Clamp(Style, 0, 4);
+        settings.Style = Math.Clamp(Style, 0, 5);
         settings.Color = Color;
         settings.AutoContrast = AutoContrast;
         settings.AppAccent = AppAccent;
         settings.ContextStyle = ContextStyle;
-        settings.MaximizedStyle = Math.Clamp(MaximizedStyle, 0, 4);
+        settings.MaximizedStyle = Math.Clamp(MaximizedStyle, 0, 5);
         settings.ClockLayout = Math.Clamp(ClockLayout, 0, 2);
         settings.ShowMediaRail = ShowMediaRail;
         settings.ShowDesignClock = settings.ClockLayout != 0;
@@ -97,7 +97,7 @@ internal sealed class SceneSnapshot
     }
 
     public static int[]? NormalizeModes(int[]? modes) =>
-        modes is { Length: 4 } ? modes.Select(value => Math.Clamp(value, 0, 2)).ToArray() : null;
+        modes is { Length: 4 } ? modes.Select(value => Math.Clamp(value, 0, 3)).ToArray() : null;
 }
 
 internal sealed record SceneOptions(int[]? RightModes, bool FocusLens, string? SecondaryTimeZoneId,

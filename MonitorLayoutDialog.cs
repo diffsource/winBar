@@ -153,6 +153,8 @@ internal sealed class MonitorLayoutDialog : Form
         Localization.Register("Language", "Sprache");
         Localization.Register("Always", "Immer");
         Localization.Register("With Alt or hover", "Bei Alt oder Mausnähe");
+        Localization.Register("Only with Alt", "Nur mit Alt");
+        Localization.Register("Contrast clear", "Kontrast-Transparent");
         Localization.Register("Configure pinned apps separately", "Angeheftete Apps getrennt einstellen");
         Localization.Register("Show only with Alt", "Erst mit Alt zeigen");
         Localization.Register("Always visible", "Immer sichtbar");
@@ -166,7 +168,7 @@ internal sealed class MonitorLayoutDialog : Form
         appearanceEnabled.AutoSize = true;
         appearanceEnabled.CheckedChanged += (_, _) => EnableFields();
         Full(panel, appearanceEnabled, 0);
-        Options(style, ["Windows-Standard", "Transparent", "Getönt", "Blur", "Acrylic"]);
+        Options(style, ["Windows-Standard", "Transparent", "Getönt", "Blur", "Acrylic", "Kontrast-Transparent"]);
         style.SelectedIndexChanged += (_, _) => { PrepareAcrylicTint(); EnableFields(); };
         Row(panel, 1, "Stil", style);
         colorButton.AutoSize = true;
@@ -198,7 +200,7 @@ internal sealed class MonitorLayoutDialog : Form
         contextStyle.AutoSize = true;
         contextStyle.CheckedChanged += (_, _) => { PrepareAcrylicTint(); EnableFields(); };
         Full(panel, contextStyle, 6);
-        Options(maximizedStyle, ["Windows-Standard", "Transparent", "Getönt", "Blur", "Acrylic"]);
+        Options(maximizedStyle, ["Windows-Standard", "Transparent", "Getönt", "Blur", "Acrylic", "Kontrast-Transparent"]);
         maximizedStyle.SelectedIndexChanged += (_, _) => { PrepareAcrylicTint(); EnableFields(); };
         Row(panel, 7, "Dann", maximizedStyle);
         return tab;
@@ -235,7 +237,7 @@ internal sealed class MonitorLayoutDialog : Form
         string[] labels = ["Uhr / Mitteilungen", "WLAN / Lautstärke / Akku", "Tray-Icons", "Sprache"];
         for (int i = 0; i < rightModes.Length; i++)
         {
-            Options(rightModes[i], ["Immer", "Bei Alt oder Mausnähe", "Aus"]);
+            Options(rightModes[i], ["Immer", "Bei Alt oder Mausnähe", "Nur mit Alt", "Aus"]);
             Row(panel, i + 1, labels[i], rightModes[i]);
         }
         pinnedEnabled.Text = "Angeheftete Apps getrennt einstellen";
@@ -308,18 +310,18 @@ internal sealed class MonitorLayoutDialog : Form
         try
         {
             appearanceEnabled.Checked = draft.AppearanceEnabled;
-            style.SelectedIndex = Math.Clamp(draft.Style, 0, 4);
+            style.SelectedIndex = Math.Clamp(draft.Style, 0, 5);
             opacity.Value = (draft.Color >> 24) & 0xFF;
             autoContrast.Checked = draft.AutoContrast;
             appAccent.Checked = draft.AppAccent;
             contextStyle.Checked = draft.ContextStyle;
-            maximizedStyle.SelectedIndex = Math.Clamp(draft.MaximizedStyle, 0, 4);
+            maximizedStyle.SelectedIndex = Math.Clamp(draft.MaximizedStyle, 0, 5);
             clockEnabled.Checked = draft.ClockEnabled;
             clockLayout.SelectedIndex = Math.Clamp(draft.ClockLayout, 0, 2);
             secondZone.SelectedIndex = Math.Max(0, timeZones.FindIndex(zone => zone.Id == draft.SecondaryTimeZoneId) + 1);
             rightEnabled.Checked = draft.NativeVisibilityEnabled;
             var modes = SceneSnapshot.NormalizeModes(draft.RightModes) ?? [0, 0, 0, 0];
-            for (int i = 0; i < rightModes.Length; i++) rightModes[i].SelectedIndex = modes[i];
+            for (int i = 0; i < rightModes.Length; i++) rightModes[i].SelectedIndex = RightAreaModes.ToUiIndex(modes[i]);
             pinnedEnabled.Checked = draft.NativePinnedEnabled;
             hidePinned.Checked = draft.HidePinnedUntilAlt;
             keepPinned.Value = Math.Clamp(draft.KeepPinnedCount, 0, 5);
@@ -346,7 +348,7 @@ internal sealed class MonitorLayoutDialog : Form
             draft.ContextStyle = contextStyle.Checked;
             draft.MaximizedStyle = maximizedStyle.SelectedIndex;
             draft.NativeVisibilityEnabled = rightEnabled.Checked;
-            draft.RightModes = rightModes.Select(box => box.SelectedIndex).ToArray();
+            draft.RightModes = rightModes.Select(box => RightAreaModes.FromUiIndex(box.SelectedIndex)).ToArray();
             draft.NativePinnedEnabled = pinnedEnabled.Checked;
             draft.HidePinnedUntilAlt = hidePinned.Checked;
             draft.KeepPinnedCount = (int)keepPinned.Value;
@@ -364,7 +366,8 @@ internal sealed class MonitorLayoutDialog : Form
     void EnableFields()
     {
         bool enabled = nativeReady && appearanceEnabled.Checked;
-        bool usesTint = style.SelectedIndex >= 2 || (contextStyle.Checked && maximizedStyle.SelectedIndex >= 2);
+        bool usesTint = MonitorAccent.UsesManualTint(style.SelectedIndex) ||
+            (contextStyle.Checked && MonitorAccent.UsesManualTint(maximizedStyle.SelectedIndex));
         style.Enabled = autoContrast.Enabled = appAccent.Enabled = contextStyle.Enabled = enabled;
         colorButton.Enabled = enabled && usesTint && !autoContrast.Checked && !appAccent.Checked;
         opacity.Enabled = enabled && usesTint;

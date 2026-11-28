@@ -277,7 +277,7 @@ class Settings
             var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new();
             if (s.ShowDesignClock && s.ClockLayout == 0) s.ClockLayout = 2;
             s.ClockLayout = Math.Clamp(s.ClockLayout, 0, 2);
-            s.MaximizedStyle = Math.Clamp(s.MaximizedStyle, 0, 4);
+            s.MaximizedStyle = Math.Clamp(s.MaximizedStyle, 0, 5);
             s.KeepPinnedCount = Math.Clamp(s.KeepPinnedCount, 0, 5);
             s.RightModes = RightAreaModes.Normalize(s.RightModes, s.TrayHide, s.TrayOnDemand);
             s.AppStacks ??= new();
@@ -407,11 +407,9 @@ class MainForm : Form
         var bar = Taskbar.VisibleBounds().FirstOrDefault(bounds =>
             string.Equals(MonitorTaskbars.ScreenFor(bounds)?.DeviceName, screen.DeviceName, StringComparison.OrdinalIgnoreCase));
         var pointer = Cursor.Position;
-        bool revealed = AltSettingsButton.AltDown ||
-            (bar != Rectangle.Empty && RightAreaModes.HasPeek(modes) && NearRightArea(bar, pointer)) ||
-            (rightRevealed && bar != Rectangle.Empty && InRightFlyoutArea(bar, pointer));
+        bool pointerRevealed = bar != Rectangle.Empty && RightAreaModes.HasMousePeek(modes) && NearRightArea(bar, pointer);
         var layout = !s.HideTaskbar && !presentationMode && visual.ClockAllowed &&
-            RightAreaModes.ClockVisible(modes, revealed) ? visual.ClockLayout : 0;
+            RightAreaModes.ClockVisible(modes, rightRevealed || AltSettingsButton.AltDown, pointerRevealed) ? visual.ClockLayout : 0;
         return new MonitorClock(layout, visual.SecondaryTimeZoneId);
     });
 
@@ -437,13 +435,13 @@ class MainForm : Form
             bool activeHere = foregroundScreen != null &&
                 string.Equals(foregroundScreen.DeviceName, bar.Screen.DeviceName, StringComparison.OrdinalIgnoreCase);
             int style = visual.ContextStyle && maximized && activeHere ? visual.MaximizedStyle : visual.Style;
-            var (accentState, accentColor) = MonitorAccent.Resolve(visual, activeHere, maximized, appTint);
+            var (accentState, accentColor) = MonitorAccent.Resolve(bar.Screen, visual, activeHere, maximized, appTint);
             var modes = layout?.NativeVisibilityEnabled == true && layout.RightModes is { Length: 4 }
                 ? layout.RightModes : s.RightModes!;
             bool pointerOnBar = bar.Bounds.Contains(pointer);
-            bool revealRight = altDown || (RightAreaModes.HasPeek(modes) && NearRightArea(bar.Bounds, pointer)) ||
-                (rightRevealed && InRightFlyoutArea(bar.Bounds, pointer));
-            uint trayMask = (uint)(presentationMode ? 31 : RightAreaModes.HiddenMask(modes, revealRight));
+            bool pointerRevealed = RightAreaModes.HasMousePeek(modes) && NearRightArea(bar.Bounds, pointer);
+            uint trayMask = (uint)(presentationMode ? 31 : RightAreaModes.HiddenMask(modes,
+                altDown || rightRevealed, pointerRevealed));
             var stacks = s.AppStacks.Copy();
             if (layout?.NativeStacksEnabled == true)
             {
@@ -544,7 +542,7 @@ class MainForm : Form
         Add(themeActions);
         Section("Fine-tune your look", "Design anpassen");
         Guide(SettingsIllustrationKind.Appearance);
-        var style = Combo("Stil", ["Standard", "Komplett transparent", "Farbe (getönt)", "Blur", "Acrylic"], s.Style);
+        var style = Combo("Stil", ["Standard", "Komplett transparent", "Farbe (getönt)", "Blur", "Acrylic", "Kontrast-Transparent"], s.Style);
         var colorBtn = new ModernButton { FlatStyle = FlatStyle.Flat, AutoSize = true };
         colorBtn.Click += (_, _) =>
         {
@@ -578,12 +576,14 @@ class MainForm : Form
         void ShowColor()
         {
             var c = Color.FromArgb(s.Color | unchecked((int)0xFF000000));
-            bool usesTint = s.Style >= 2 || (s.ContextStyle && s.MaximizedStyle >= 2);
+            bool usesTint = MonitorAccent.UsesManualTint(s.Style) ||
+                (s.ContextStyle && MonitorAccent.UsesManualTint(s.MaximizedStyle));
             bool canChoose = usesTint && !s.AutoContrast && !s.AppAccent;
             colorBtn.BackColor = canChoose ? c : Color.FromArgb(239, 243, 249);
             colorBtn.ForeColor = canChoose && c.GetBrightness() <= 0.5f ? Color.White : Color.FromArgb(39, 58, 83);
             colorBtn.Text = canChoose ? $"#{c.R:X2}{c.G:X2}{c.B:X2}  –  {Localization.T("change…", "ändern…")}" :
-                !usesTint ? Localization.T("Choose a tinted style", "Getönten Stil wählen") :
+                !usesTint ? s.Style == 5 ? Localization.T("Color adapts automatically", "Farbe passt sich automatisch an") :
+                    Localization.T("Choose a tinted style", "Getönten Stil wählen") :
                 s.AutoContrast ? Localization.T("Color follows Windows", "Farbe folgt Windows") :
                 Localization.T("Color follows the active app", "Farbe folgt der aktiven App");
         }
@@ -599,10 +599,14 @@ class MainForm : Form
         // Only Farbe/Blur/Acrylic use the color; "transparent" always sends 0.
         void ShowStyle()
         {
-            bool usesTint = s.Style >= 2 || (s.ContextStyle && s.MaximizedStyle >= 2);
+            bool usesTint = MonitorAccent.UsesManualTint(s.Style) ||
+                (s.ContextStyle && MonitorAccent.UsesManualTint(s.MaximizedStyle));
             colorBtn.Enabled = colorLbl.Enabled = usesTint && !s.AutoContrast && !s.AppAccent;
             alpha.Enabled = alphaLbl.Enabled = usesTint;
-            opacityHint.Text = !usesTint
+            opacityHint.Text = !usesTint && (s.Style == 5 || (s.ContextStyle && s.MaximizedStyle == 5))
+                ? Localization.T("Contrast clear stays subtle on dark backgrounds and adds a dark tint on bright ones.",
+                    "Kontrast-Transparent bleibt auf dunklem Hintergrund dezent und tönt auf hellem dunkler.")
+                : !usesTint
                 ? Localization.T("Choose Tinted color, Blur or Acrylic to adjust opacity.", "Wähle Getönt, Blur oder Acrylic, um die Deckkraft einzustellen.")
                 : Localization.T("Drag anywhere on the bar or use the arrow keys.", "Ziehe an einer beliebigen Stelle oder nutze die Pfeiltasten.");
             ShowColor();
@@ -637,7 +641,7 @@ class MainForm : Form
         }
         Add(looks, Caption("Schnell-Looks"));
         var contextStyle = Check("Bei maximierten Fenstern anderen Stil verwenden", s.ContextStyle);
-        var maximizedStyle = Combo("Stil bei maximiertem Fenster", ["Standard", "Transparent", "Farbe (getönt)", "Blur", "Acrylic"], s.MaximizedStyle);
+        var maximizedStyle = Combo("Stil bei maximiertem Fenster", ["Standard", "Transparent", "Farbe (getönt)", "Blur", "Acrylic", "Kontrast-Transparent"], s.MaximizedStyle);
         maximizedStyle.Enabled = s.ContextStyle;
         contextStyle.CheckedChanged += (_, _) => { if (reverting) return; s.ContextStyle = contextStyle.Checked; maximizedStyle.Enabled = s.ContextStyle; s.Save(); ShowStyle(); RefreshIllustrations(); nextVisualRefresh = 0; };
         maximizedStyle.SelectedIndexChanged += (_, _) =>
@@ -842,21 +846,22 @@ class MainForm : Form
         for (int i = 0; i < trayParts.Length; i++)
         {
             int index = i;
-            var c = Combo(trayParts[i].Label, ["Immer sichtbar", "Bei Alt oder Mausnähe", "Aus"], s.RightModes![i]);
+            var c = Combo(trayParts[i].Label, ["Immer sichtbar", "Bei Alt oder Mausnähe", "Nur mit Alt", "Aus"],
+                RightAreaModes.ToUiIndex(s.RightModes![i]));
             rightModeControls[i] = c;
             c.SelectedIndexChanged += (_, _) =>
             {
                 if (reverting) return;
-                s.RightModes![index] = c.SelectedIndex;
+                s.RightModes![index] = RightAreaModes.FromUiIndex(c.SelectedIndex);
                 s.Save();
                 RefreshIllustrations();
                 nextVisualRefresh = nextClockRefresh = 0;
             };
             resets.Add(() => c.SelectedIndex = RightAreaModes.Always);
-            refreshControls.Add(() => c.SelectedIndex = s.RightModes![index]);
+            refreshControls.Add(() => c.SelectedIndex = RightAreaModes.ToUiIndex(s.RightModes![index]));
             if (i is 2 or 3) cleanControls.Add(c);
         }
-        Add(new Label { Text = "Wichtige Symbole können sichtbar bleiben. Elemente auf Abruf erscheinen mit Alt oder am rechten Taskleistenrand und bleiben während der Bedienung offen.", AutoSize = true, MaximumSize = new Size(LogicalToDeviceUnits(520), 0), ForeColor = SystemColors.GrayText });
+        Add(new Label { Text = "Wähle pro Bereich Alt, Mausnähe oder beides. Nach dem Verlassen der Taskleiste blendet winBar die Symbole zügig wieder aus.", AutoSize = true, MaximumSize = new Size(LogicalToDeviceUnits(520), 0), ForeColor = SystemColors.GrayText });
         UpdateCleanUi();
         void UpdateCleanUi()
         {
@@ -952,12 +957,12 @@ class MainForm : Form
         }
         void AssignProfile(SavedProfile profile)
         {
-            s.Style = Math.Clamp(profile.Style, 0, 4);
+            s.Style = Math.Clamp(profile.Style, 0, 5);
             s.Color = profile.Color;
             s.AutoContrast = profile.AutoContrast;
             s.AppAccent = profile.AppAccent;
             s.ContextStyle = profile.ContextStyle;
-            s.MaximizedStyle = Math.Clamp(profile.MaximizedStyle, 0, 4);
+            s.MaximizedStyle = Math.Clamp(profile.MaximizedStyle, 0, 5);
             s.ClockLayout = Math.Clamp(profile.ClockLayout, 0, 2);
             s.ShowDesignClock = s.ClockLayout != 0;
             s.ClockOnPrimaryOnly = profile.ClockOnPrimaryOnly;
@@ -1226,6 +1231,7 @@ class MainForm : Form
         };
 
         var menu = new ContextMenuStrip();
+        TrayMenuStyle.Apply(menu);
         menu.Items.Add("Öffnen", null, (_, _) => OpenWindow());
         menu.Items.Add("Ordnerstapel", null, (_, _) => OpenFolderStack());
         presentationMenu = new ToolStripMenuItem("Bildschirmfreigabe-Modus", null, (_, _) => SetPresentationMode(!presentationMode));
@@ -1255,6 +1261,7 @@ class MainForm : Form
             }
             workspaceMenu.Enabled = workspaceMenu.DropDownItems.Count > 0;
             Localization.Apply(menu);
+            TrayMenuStyle.Refresh(menu);
         };
         menu.Items.Add("Beenden", null, (_, _) => ExitApp());
         tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "winBar", Visible = true, ContextMenuStrip = menu };
@@ -1298,19 +1305,18 @@ class MainForm : Form
             altButton.Update(!s.HideTaskbar);
             bool altDown = AltSettingsButton.AltDown;
             ulong stackRanges = s.AppStacks.PackRanges();
-            var bars = (pinnedRevealed || s.HidePinnedUntilAlt || stackRanges != 0 || RightAreaModes.HasPeek(s.RightModes!)) ? Taskbar.VisibleBounds().ToArray() : [];
+            bool anyRightPeek = RightAreaModes.HasPeek(s.RightModes!) ||
+                s.MonitorLayouts.Any(layout => layout.NativeVisibilityEnabled && layout.RightModes is { Length: 4 } modes && RightAreaModes.HasPeek(modes));
+            var bars = (pinnedRevealed || s.HidePinnedUntilAlt || stackRanges != 0 || anyRightPeek) ? Taskbar.VisibleBounds().ToArray() : [];
             var pointer = Cursor.Position;
             if (altDown) pinnedRevealed = true;
             else if (pinnedRevealed && !bars.Any(r => r.Contains(pointer))) pinnedRevealed = false;
             bool pinnedHidden = stackRanges == 0 && s.HidePinnedUntilAlt && !pinnedRevealed;
-            bool nearRight = RightAreaModes.HasPeek(s.RightModes!) && bars.Any(r => NearRightArea(r, pointer));
-            if (altDown || nearRight || (rightRevealed && bars.Any(r => InRightFlyoutArea(r, pointer))))
-            {
-                rightRevealed = true;
-                rightRevealUntil = now + 1100;
-            }
-            else if (now >= rightRevealUntil) rightRevealed = false;
-            int effectiveTrayMask = presentationMode ? 31 : RightAreaModes.HiddenMask(s.RightModes!, rightRevealed);
+            bool nearRight = RightAreaModes.HasMousePeek(s.RightModes!) && bars.Any(r => NearRightArea(r, pointer));
+            bool overRevealedTray = bars.Any(r => NearRightArea(r, pointer));
+            RightAreaModes.UpdateAltReveal(ref rightRevealed, ref rightRevealUntil,
+                altDown, overRevealedTray, now);
+            int effectiveTrayMask = presentationMode ? 31 : RightAreaModes.HiddenMask(s.RightModes!, rightRevealed, nearRight);
             programHider.SetFocusLens(s.FocusLens, altDown, Taskbar.ForegroundWindow);
             if (stackRanges != 0 && now >= nextStackDensity)
             {
@@ -1350,7 +1356,7 @@ class MainForm : Form
                 var globalVisual = MonitorLayouts.Resolve(primary, s, null);
                 bool foregroundOnPrimary = foregroundScreen != null &&
                     string.Equals(foregroundScreen.DeviceName, primary.DeviceName, StringComparison.OrdinalIgnoreCase);
-                var (globalState, globalColor) = MonitorAccent.Resolve(globalVisual, foregroundOnPrimary, maximized, appTint);
+                var (globalState, globalColor) = MonitorAccent.Resolve(primary, globalVisual, foregroundOnPrimary, maximized, appTint);
                 Taskbar.SetXamlBrush(globalState, globalColor);
                 MonitorAccent.Apply(MonitorTaskbars.Enumerate(),
                     screen => MonitorLayouts.Resolve(screen, s, s.MonitorLayouts, nativeLayoutReady),
@@ -1400,6 +1406,7 @@ class MainForm : Form
     {
         base.OnHandleCreated(e);
         Ui.TitleBar(Handle, Ui.Sidebar, Color.White);
+        SettingsBackdrop.Apply(Handle);
     }
 
     protected override void OnShown(EventArgs e)
@@ -1592,27 +1599,6 @@ class MainForm : Form
         var result = await AppStackLauncher.LaunchAllAsync(group);
         if (result.Failed.Count > 0)
             MessageBox.Show($"{result.Failed.Count} Apps konnten nicht gestartet werden. Prüfe die Pfade im App-Stapel.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-    }
-
-    static bool InRightFlyoutArea(Rectangle bar, Point pointer)
-    {
-        var screen = Screen.FromRectangle(bar).Bounds;
-        Rectangle area;
-        if (bar.Width > bar.Height * 3)
-        {
-            int x = bar.Right - Math.Min(440, bar.Width);
-            area = bar.Top > screen.Top + screen.Height / 2
-                ? Rectangle.FromLTRB(x, Math.Max(screen.Top, bar.Top - 680), bar.Right, bar.Bottom)
-                : Rectangle.FromLTRB(x, bar.Top, bar.Right, Math.Min(screen.Bottom, bar.Bottom + 680));
-        }
-        else
-        {
-            int y = bar.Bottom - Math.Min(440, bar.Height);
-            area = bar.Left > screen.Left + screen.Width / 2
-                ? Rectangle.FromLTRB(Math.Max(screen.Left, bar.Left - 680), y, bar.Right, bar.Bottom)
-                : Rectangle.FromLTRB(bar.Left, y, Math.Min(screen.Right, bar.Right + 680), bar.Bottom);
-        }
-        return area.Contains(pointer);
     }
 
     // Without a caption the control spans both columns; with one, caption left and control stretched right.

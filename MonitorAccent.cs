@@ -72,7 +72,8 @@ internal static class MonitorAccent
     static extern bool SetWindowCompositionAttribute(IntPtr handle, ref WinCompAttrData data);
 
     static readonly Dictionary<IntPtr, (int State, int Color)> applied = [];
-    static readonly int[] accentFor = [0, 2, 2, 3, 4];
+    static readonly int[] accentFor = [0, 2, 2, 3, 4, 2];
+    public static bool UsesManualTint(int style) => style is 2 or 3 or 4;
 
     // Windows treats a zero-alpha acrylic tint inconsistently. One alpha step keeps
     // the user's 0% opacity effectively transparent without jumping to a dark tint.
@@ -83,12 +84,13 @@ internal static class MonitorAccent
         return 0x01000000 | (rgb == 0 ? 0x002A405A : rgb);
     }
 
-    public static (int State, int Abgr) Resolve(MonitorVisual visual, bool activeOnThisScreen,
+    public static (int State, int Abgr) Resolve(Screen screen, MonitorVisual visual, bool activeOnThisScreen,
         bool foregroundMaximized, int? foregroundAppTint)
     {
         int style = Math.Clamp(visual.ContextStyle && foregroundMaximized && activeOnThisScreen
-            ? visual.MaximizedStyle : visual.Style, 0, 4);
-        int color = visual.AppAccent && activeOnThisScreen && foregroundAppTint is int tint
+            ? visual.MaximizedStyle : visual.Style, 0, 5);
+        int color = style == 5 ? ContrastClear.TintFor(screen) :
+            visual.AppAccent && activeOnThisScreen && foregroundAppTint is int tint
             ? (visual.Color & unchecked((int)0xFF000000)) | tint
             : visual.AutoContrast ? Taskbar.SystemTint(visual.Color) : visual.Color;
         int state = accentFor[style];
@@ -107,7 +109,7 @@ internal static class MonitorAccent
             var visual = selectVisual(bar.Screen);
             bool activeOnThisScreen = foregroundScreen != null &&
                 string.Equals(foregroundScreen.DeviceName, bar.Screen.DeviceName, StringComparison.OrdinalIgnoreCase);
-            var (state, abgr) = Resolve(visual, activeOnThisScreen, foregroundMaximized, foregroundAppTint);
+            var (state, abgr) = Resolve(bar.Screen, visual, activeOnThisScreen, foregroundMaximized, foregroundAppTint);
             // The XAML fill owns tint and opacity. Keep the window transparent beneath
             // it, otherwise its backdrop becomes solid before the brush samples it.
             if (nativeBrush && (state is 2 or 4)) { state = 2; abgr = 0; }

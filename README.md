@@ -2,11 +2,11 @@
 
 [![Build](https://github.com/diffsource/winBar/actions/workflows/build.yml/badge.svg)](https://github.com/diffsource/winBar/actions/workflows/build.yml) [![Latest release](https://img.shields.io/github/v/release/diffsource/winBar?label=release)](https://github.com/diffsource/winBar/releases/latest)
 
-**Make the Windows 11 taskbar feel quieter.** winBar is a lightweight taskbar customizer with glass themes, live app-stack previews, one-click window workspaces, per-monitor layouts, a focus lens, an on-demand system tray, and a styled clock. Keep the Windows taskbar familiar while making room for the things you actually use. It runs locally, with no account or telemetry.
+**Make the Windows 11 taskbar feel quieter.** winBar is a lightweight taskbar customizer with glass themes, live app-stack previews, one-click window workspaces, per-monitor layouts, a focus lens, an on-demand system tray, and a styled clock. The Clarity theme stays legible over bright windows without giving up a clear look on dark backgrounds. It runs locally, with no account or telemetry.
 
 [Download the latest release](https://github.com/diffsource/winBar/releases/latest/download/TaskbarTweaker.zip) · [See all releases](https://github.com/diffsource/winBar/releases) · [Report an issue](https://github.com/diffsource/winBar/issues)
 
-![winBar glass taskbar themes for Windows 11: Glass, Glacier, Ink, and Adaptive](docs/themes.png)
+![Four winBar glass taskbar themes for Windows 11: Glass, Glacier, Ink, and Adaptive](docs/themes.png)
 
 ## Get started
 
@@ -28,12 +28,12 @@ Each page has a small visual explanation: compare the normal and maximized taskb
 
 | Feature | What it does |
 | --- | --- |
-| **Glass themes** | Choose Glass, Glacier, Ink, or Adaptive. Fine-tune color and opacity, sample a subtle tint from the active app icon, or share a visual-only theme as JSON. |
+| **Glass themes** | Choose Glass, Glacier, Ink, Adaptive, or Clarity. Clarity automatically adds a dark, readable tint over bright content and becomes much clearer over dark content. Fine-tune the other themes' color and opacity, sample a subtle tint from the active app icon, or share a visual-only theme as JSON. |
 | **App stacks** | Collapse up to four groups of adjacent pinned apps into their first icon. Hover to expand and see live previews of the selected apps' open windows; running apps stay visible. Optionally compact only when space is tight, and launch a selected set together from the tray menu. |
 | **Window workspaces** | Save selected apps and their visible window positions. Restore the arrangement on demand from Settings or the tray menu, including across connected monitors. |
 | **Per-monitor layouts** | Give each connected display its own appearance, clock, right-side visibility, pinned-app behavior, and selection of app stacks. |
 | **Focus lens** | Keep the active app prominent and reveal other running app buttons with Alt. Pinned favorites remain within reach. |
-| **Right side on demand** | Set clock, Quick Settings, tray icons, and language indicator independently to **Always**, **On demand**, or **Off**. On-demand items appear with Alt or when you approach the right edge. |
+| **Right side on demand** | Set clock, Quick Settings, tray icons, and language indicator independently to **Always**, **Alt or nearby pointer**, **Only with Alt**, or **Off**. Alt-only items hide again about half a second after you leave the tray, even if the taskbar returns later. |
 | **Clean preset** | Hide Search, Widgets, Task View, badges, and tray clutter together. Click again to restore the previous values. |
 | **Clock and media** | Show a styled time display, reveal a second time zone on hover, and optionally show a slim media progress line with controls on hover. |
 | **Folder shelf** | Open up to 20 selected folders from a compact popup with **Ctrl + Alt + O**, the tray menu, or your own pinned taskbar button. |
@@ -65,7 +65,8 @@ Choose a contiguous range of Windows pins. The first pin stays as a small anchor
 ## A few practical details
 
 - **Windows 11 x64** is the target. The Explorer helper uses Windows 11 XAML internals, so a Windows update may temporarily break some effects. If a new version changes the helper, restart Explorer when convenient to load the new DLL.
-- **Acrylic and blur:** Choose **Glass** or select **Acrylic** under Appearance for the normal taskbar. The separate maximized-window style applies only while an app is maximized. Switching from a fully transparent color to Acrylic starts with a visible tint; dragging opacity to 0% keeps the effect nearly transparent. On recent Windows 11 builds, Blur uses the available acrylic material.
+- **Acrylic and blur:** Choose **Glass** or select **Acrylic** under Appearance for the normal taskbar. The separate maximized-window style applies only while an app is maximized. Switching from a fully transparent color to Acrylic starts with a visible tint; dragging opacity to 0% keeps the effect nearly transparent. On recent Windows 11 builds, Blur uses the available acrylic material. The Settings window requests Windows 11 Desktop Acrylic for its frame; the controls use a matching lightweight painted surface.
+- **Clarity theme:** Its contrast decision samples five screen pixels just above each taskbar at most once every two seconds. It does not scan the whole screen, and it needs no background service. The automatic tint is intentional; select another theme for manual color and opacity.
 - Settings, the welcome tour, and built-in dialogs support English and German. The **System** language option uses English as a fallback for other Windows UI languages. Names you create for stacks, scenes, and workspaces stay as you wrote them.
 - **App stacks and on-demand pinned apps** use Windows 11 XAML internals and are experimental. A stack covers adjacent pin positions in the current Windows order; it does not freely regroup arbitrary pins. The first pin is its anchor. Stack groups take precedence over the older pinned-app reveal option.
 - **Live stack previews** show windows matching the EXE or shortcut paths explicitly selected for that stack in the editor. Up to six DWM thumbnails exist only while the popup is open. A stack without selected paths shows a setup hint.

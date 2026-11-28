@@ -34,7 +34,7 @@ internal sealed class ThemePackage
         ThemePackage package;
         try { package = JsonSerializer.Deserialize<ThemePackage>(json) ?? throw new InvalidDataException(Localization.T("Empty theme file.", "Leere Design-Datei.")); }
         catch (JsonException ex) { throw new InvalidDataException(Localization.T("Invalid theme format.", "Ungültiges Design-Format."), ex); }
-        if (package.Version != 1 || package.Style is < 0 or > 4 || package.MaximizedStyle is < 0 or > 4)
+        if (package.Version != 1 || package.Style is < 0 or > 5 || package.MaximizedStyle is < 0 or > 5)
             throw new InvalidDataException(Localization.T("Unsupported theme values.", "Nicht unterstützte Design-Werte."));
         var name = package.Name?.Trim() ?? "";
         var description = package.Description?.Trim() ?? "";

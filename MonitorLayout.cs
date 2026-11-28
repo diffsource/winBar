@@ -88,12 +88,12 @@ internal static class MonitorLayouts
         var layout = ForScreen(screen, layouts);
         bool appearance = nativePerMonitorReady && layout?.AppearanceEnabled == true;
         return new MonitorVisual(
-            appearance ? Math.Clamp(layout!.Style, 0, 4) : settings.Style,
+            appearance ? Math.Clamp(layout!.Style, 0, 5) : settings.Style,
             appearance ? layout!.Color : settings.Color,
             appearance ? layout!.AutoContrast : settings.AutoContrast,
             appearance ? layout!.AppAccent : settings.AppAccent,
             appearance ? layout!.ContextStyle : settings.ContextStyle,
-            appearance ? Math.Clamp(layout!.MaximizedStyle, 0, 4) : settings.MaximizedStyle,
+            appearance ? Math.Clamp(layout!.MaximizedStyle, 0, 5) : settings.MaximizedStyle,
             layout?.ClockEnabled == true ? Math.Clamp(layout.ClockLayout, 0, 2) : settings.ClockLayout,
             layout?.ClockEnabled == true ? layout.SecondaryTimeZoneId : settings.SecondaryTimeZoneId,
             layout?.ClockEnabled == true || (!settings.ClockOnPrimaryOnly || screen.Primary));

@@ -53,6 +53,7 @@ internal sealed class ThemePicker : UserControl
         "glacier" => Localization.T("Soft frosted glass", "Weiches Milchglas"),
         "ink" => Localization.T("Dark, crisp gray", "Dunkles, klares Grau"),
         "adaptive" => Localization.T("Adapts to Windows", "Passt sich Windows an"),
+        "clarity" => Localization.T("Clear on dark, readable on bright", "Auf Dunklem klar, auf Hellem lesbar"),
         _ => theme.Description // Names and descriptions of imported themes belong to their author.
     };
 

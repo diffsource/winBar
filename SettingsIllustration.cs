@@ -103,7 +103,7 @@ internal sealed class SettingsIllustration : Control
         for (int i = 0; i < 4; i++)
         {
             bool shown = i >= modes.Length || modes[i] == RightAreaModes.Always ||
-                alt && modes[i] == RightAreaModes.Peek;
+                (alt && (modes[i] is RightAreaModes.Peek or RightAreaModes.AltOnly));
             int x = start + i * slotWidth;
             using var pill = Rounded(new Rectangle(x + 2, box.Bottom - 37, slotWidth - 5, 25), 7);
             using var fill = new SolidBrush(shown ? Color.FromArgb(172, 193, 222) : Color.FromArgb(46, 64, 90));
@@ -147,6 +147,7 @@ internal sealed class SettingsIllustration : Control
             0 => Color.FromArgb(219, 225, 235, 246),
             1 => Color.FromArgb(63, 213, 228, 245),
             2 => Color.FromArgb(Math.Max(115, (int)tint.A), tint.R, tint.G, tint.B),
+            5 => Color.FromArgb(165, 28, 48, 71),
             _ => Color.FromArgb(Math.Max(146, (int)tint.A), tint.R, tint.G, tint.B)
         };
         using var bar = Rounded(new Rectangle(box.X + 8, top, box.Width - 16, 23), 7);

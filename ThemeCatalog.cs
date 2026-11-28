@@ -26,6 +26,8 @@ internal static class ThemeCatalog
             Color.FromArgb(26, 35, 49), Color.FromArgb(55, 72, 95), Color.FromArgb(176, 204, 239)),
         new("adaptive", "Adaptive", "Adapts to Windows", 3, unchecked((int)0xA02A405A), true, true, 2,
             Color.FromArgb(42, 58, 83), Color.FromArgb(91, 124, 169), Color.FromArgb(183, 214, 255)),
+        new("clarity", "Clarity", "Clear on dark, readable on bright", 5, 0x241C3047, false, false, 2,
+            Color.FromArgb(220, 231, 243), Color.FromArgb(38, 61, 86), Color.FromArgb(207, 229, 252)),
     ];
 
     public static IReadOnlyList<ThemeDefinition> All => themes;
