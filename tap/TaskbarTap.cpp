@@ -304,10 +304,13 @@ static void ApplyItem(std::shared_ptr<Item> const& item)
                         Media::AcrylicBrush brush;
                         brush.BackgroundSource(Media::AcrylicBackgroundSource::Backdrop);
                         uint32_t color = config.accentColor;
-                        brush.TintColor(winrt::Windows::UI::Color{
+                        winrt::Windows::UI::Color tint{
                             255, static_cast<uint8_t>(color),
-                            static_cast<uint8_t>(color >> 8), static_cast<uint8_t>(color >> 16) });
-                        brush.TintOpacity(static_cast<uint8_t>(color >> 24) / 255.0);
+                            static_cast<uint8_t>(color >> 8), static_cast<uint8_t>(color >> 16) };
+                        brush.TintColor(tint);
+                        brush.FallbackColor(tint);
+                        brush.TintOpacity(0.65);
+                        brush.Opacity(static_cast<uint8_t>(color >> 24) / 255.0);
                         item->appliedFill = brush;
                         item->appliedColor = color;
                         g_acrylicStep = 3;
