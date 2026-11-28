@@ -94,7 +94,6 @@ internal static class MonitorAccent
             ? (visual.Color & unchecked((int)0xFF000000)) | tint
             : visual.AutoContrast ? Taskbar.SystemTint(visual.Color) : visual.Color;
         int state = accentFor[style];
-        if (state == 3 && Environment.OSVersion.Version.Build >= 22621) state = 4;
         if (state == 4) color = EnsureAcrylicColor(color);
         return (state, style == 1 ? 0 : Taskbar.ToAbgr(color));
     }
