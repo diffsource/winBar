@@ -85,7 +85,7 @@ internal static class MainSettingsTranslations
             ("Unpin all taskbar apps (with backup)…", "Alle angehefteten Apps lösen (mit Backup)…"),
             ("Reset everything…", "Alles zurücksetzen…"),
             ("Show quick guide", "Kurzanleitung anzeigen"),
-            ("Download new releases automatically in the background", "Neue Releases automatisch im Hintergrund laden"),
+            ("Install updates automatically", "Updates automatisch installieren"),
             ("Check for updates now", "Jetzt nach Updates suchen"),
             ("Automatic updates disabled.", "Automatische Updates ausgeschaltet."),
             ("Open", "Öffnen"),

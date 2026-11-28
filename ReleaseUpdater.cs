@@ -19,13 +19,16 @@ sealed class ReleaseUpdater
     readonly CancellationTokenSource stop = new();
     readonly Action<string> report;
     readonly Func<bool> enabled;
+    readonly Action staged;
 
     sealed record ReadyUpdate(string Version, string Folder);
 
-    public ReleaseUpdater(Action<string> report, Func<bool> enabled)
+    // staged runs on a worker thread once a verified update waits in the staging folder.
+    public ReleaseUpdater(Action<string> report, Func<bool> enabled, Action staged)
     {
         this.report = report;
         this.enabled = enabled;
+        this.staged = staged;
     }
 
     static HttpClient CreateClient()
@@ -128,7 +131,8 @@ sealed class ReleaseUpdater
             if (ready != null && TryVersion(ready.Version, out var stagedVersion) && stagedVersion >= version &&
                 File.Exists(Path.Combine(Root, ready.Folder, "TaskbarTweaker.exe")))
             {
-                report(Localization.T($"Update {ready.Version} is ready for the next start.", $"Update {ready.Version} ist beim nächsten Start bereit."));
+                report(Localization.T($"Update {ready.Version} is ready.", $"Update {ready.Version} ist bereit."));
+                staged();
                 return;
             }
             var asset = root.GetProperty("assets").EnumerateArray()
@@ -186,8 +190,9 @@ sealed class ReleaseUpdater
             File.WriteAllText(marker, JsonSerializer.Serialize(new ReadyUpdate($"v{version.Major}.{version.Minor}.{version.Build}", folder)));
             File.Move(marker, ReadyFile, true);
             stagedSuccessfully = true;
-            report(Localization.T($"Update v{version.Major}.{version.Minor}.{version.Build} is ready for the next start.",
-                $"Update v{version.Major}.{version.Minor}.{version.Build} ist beim nächsten Start bereit."));
+            report(Localization.T($"Update v{version.Major}.{version.Minor}.{version.Build} is ready.",
+                $"Update v{version.Major}.{version.Minor}.{version.Build} ist bereit."));
+            staged();
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or JsonException or UnauthorizedAccessException or TaskCanceledException or FormatException or KeyNotFoundException)

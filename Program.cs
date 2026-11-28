@@ -377,6 +377,7 @@ class MainForm : Form
     readonly CancellationTokenSource workspaceStop = new();
     readonly ProgramHider programHider = new();
     ReleaseUpdater? updater;
+    bool updateReady;
     readonly NotifyIcon tray;
     readonly SettingsShell settingsShell;
     readonly HashSet<string> builtPages = new(StringComparer.Ordinal);
@@ -1194,21 +1195,27 @@ class MainForm : Form
         Add(buttons);
 
         Header("Updates");
-        var autoUpdates = Check("Neue Releases automatisch im Hintergrund laden", s.AutoUpdates);
+        var autoUpdates = Check("Updates automatisch installieren", s.AutoUpdates);
         var updateStatus = new Label
         {
-            Text = Localization.T($"Version {typeof(Program).Assembly.GetName().Version?.ToString(3)} · New versions start the next time you open winBar.",
-                $"Version {typeof(Program).Assembly.GetName().Version?.ToString(3)} · Neue Versionen starten beim nächsten Öffnen."),
+            Text = Localization.T($"Version {typeof(Program).Assembly.GetName().Version?.ToString(3)} · Updates install while this window is closed; winBar restarts in a second.",
+                $"Version {typeof(Program).Assembly.GetName().Version?.ToString(3)} · Updates werden installiert, wenn dieses Fenster geschlossen ist; winBar startet kurz neu."),
             AutoSize = true, MaximumSize = new Size(LogicalToDeviceUnits(520), 0), ForeColor = SystemColors.GrayText
         };
         Add(updateStatus);
         var checkUpdates = new ModernButton { Text = "Jetzt nach Updates suchen", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         checkUpdates.Click += async (_, _) => { if (updater != null) await updater.CheckNowAsync(true); };
         Add(checkUpdates);
+        var installUpdate = new ModernButton { Text = Localization.T("Restart and update now", "Jetzt neu starten und aktualisieren"), AutoSize = true, Primary = true, Visible = false };
+        installUpdate.Click += (_, _) => InstallUpdate();
+        Add(installUpdate);
         updater = new ReleaseUpdater(message =>
         {
             if (!IsDisposed && IsHandleCreated) BeginInvoke(() => updateStatus.Text = message);
-        }, () => s.AutoUpdates);
+        }, () => s.AutoUpdates, () =>
+        {
+            if (!IsDisposed && IsHandleCreated) BeginInvoke(() => { updateReady = true; installUpdate.Visible = true; });
+        });
         autoUpdates.CheckedChanged += (_, _) =>
         {
             if (reverting) return;
@@ -1284,6 +1291,8 @@ class MainForm : Form
         {
             Taskbar.SetPreviewReceiver(Handle);
             if (!updaterStarted) { updaterStarted = true; updater?.Start(); }
+            // Restart only while winBar sits in the tray, so nobody loses an open settings page.
+            if (updateReady && s.AutoUpdates && !Visible && !exiting) InstallUpdate();
             long now = Environment.TickCount64;
             if (now >= nextSceneCheck) EvaluateAutomaticScenes();
             altButton.Update(!s.HideTaskbar);
@@ -1494,6 +1503,13 @@ class MainForm : Form
         if (presentationMenu != null) presentationMenu.Checked = enabled;
         programHider.Update(CurrentHiddenPrograms);
         nextVisualRefresh = nextClockRefresh = 0;
+    }
+
+    // The staged copy starts first; this instance only exits once that launch succeeded.
+    void InstallUpdate()
+    {
+        updateReady = false;
+        if (ReleaseUpdater.LaunchStagedUpdate(Visible ? [] : ["--tray"])) ExitApp();
     }
 
     void ExitApp()
