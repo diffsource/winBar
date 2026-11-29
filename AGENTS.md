@@ -1,0 +1,94 @@
+# Driving winBar from an AI agent
+
+winBar (TaskbarTweaker.exe) is a Windows 11 taskbar customizer. It has no API: it reads
+`%AppData%\TaskbarTweaker\settings.json` once at startup and rewrites it whenever its Settings UI changes.
+To change what the user asks for, stop winBar, edit the JSON, start it again.
+
+## Change a setting
+
+```powershell
+$exe  = "$PWD\publish\TaskbarTweaker.exe"          # build first if missing, see below
+$file = "$env:APPDATA\TaskbarTweaker\settings.json"
+& $exe --exit | Out-Null                            # clean stop: restores the taskbar, waits up to 5 s
+Copy-Item $file "$file.bak" -ErrorAction SilentlyContinue
+$s = Get-Content $file -Raw | ConvertFrom-Json      # file may not exist yet: then start/exit once to create it, or write a new object
+$s.Style = 4                                        # ...edit fields...
+$s | ConvertTo-Json -Depth 20 | Set-Content $file -Encoding utf8
+Start-Process $exe -ArgumentList --tray             # --tray = start hidden in the tray
+```
+
+Rules:
+- Always run `--exit` before editing. A running instance overwrites the file on its next save.
+- `--exit` only stops builds that include it (this repo). If `Get-Process TaskbarTweaker` still shows a process
+  afterwards (e.g. an older release from Downloads), ask the user before `Stop-Process`: killing it skips the
+  taskbar restore.
+- Keep fields you do not touch. Out-of-range values are clamped on load; invalid JSON resets everything to defaults.
+- Tell the user what you changed. Keep `settings.json.bak` so they can undo.
+
+## Build
+
+```powershell
+dotnet publish -c Release -o publish -p:PublishSingleFile=true --self-contained false
+```
+Needs the .NET 10 SDK and MSVC x64 (for `tap\TaskbarTap.dll`). Keep both output files together.
+
+## settings.json fields
+
+Integers unless noted. Defaults in brackets.
+
+| Field | Meaning |
+| --- | --- |
+| `Style` [0] | Normal taskbar look: 0 Windows default, 1 fully transparent, 2 tinted color, 3 Blur, 4 Acrylic, 5 contrast-adaptive (Clarity) |
+| `Color` [0x40000000] | Tint as a signed 32-bit ARGB int; the alpha byte is the opacity. Used by styles 2, 3, 4. Example `0xA02A405A` is `-1607843750` |
+| `ContextStyle` (bool) [false] | Use `MaximizedStyle` while a window is maximized |
+| `MaximizedStyle` [2] | Same values as `Style` |
+| `AutoContrast` (bool) | Adapt the tint to the Windows accent / wallpaper |
+| `AppAccent` (bool) | Sample a subtle tint from the active app icon |
+| `HideTaskbar` (bool) | Hide the taskbar completely |
+| `ClockLayout` [0] | Styled clock: 0 off, 1 time, 2 time and date |
+| `ClockOnPrimaryOnly` (bool) | Styled clock only on the primary monitor |
+| `SecondaryTimeZoneId` (string/null) | Windows time zone id shown on clock hover, e.g. `"Pacific Standard Time"` |
+| `ShowMediaRail` (bool) | Slim media progress line with controls on hover |
+| `RightModes` (int[4]) | Clock, Quick Settings, tray icons, language indicator. Each: 0 always, 1 Alt or nearby pointer, 2 off, 3 only with Alt |
+| `HidePinnedUntilAlt` (bool) | Hide pinned apps until Alt is held |
+| `KeepPinnedCount` [0] | 0-5 pinned favorites that stay visible when the above is on |
+| `FocusLens` (bool) | Show only the active app; reveal other running apps with Alt |
+| `HoverAnimation` [0] | Icon hover: 0 off, 1 gentle zoom, 2 lift, 3 quick pop |
+| `EntranceAnimation` [0] | Auto-hide reveal: 0 Windows default, 1 rise, 2 fade, 3 glide and fade |
+| `HiddenPrograms` (string[]) | Full EXE paths whose taskbar buttons are hidden |
+| `PresentationHiddenPrograms` (string[]) | Full EXE paths hidden only in presentation mode (Ctrl+Alt+P) |
+| `FolderStackPaths` (string[]) | Up to 20 folders for the folder shelf (Ctrl+Alt+O) |
+| `AutoUpdates` (bool) [true] | Background updates from GitHub releases |
+| `Language` (string) | `"English"`, `"Deutsch"` or `"System"` |
+| `WelcomeSeen` (bool) | Set true to skip the welcome tour |
+
+Ready-made themes set `Style`, `Color`, `AutoContrast`, `ContextStyle`, `MaximizedStyle` together. Also set `AppAccent` to false.
+
+| Theme | Style | Color (hex / int) | AutoContrast | ContextStyle | MaximizedStyle |
+| --- | --- | --- | --- | --- | --- |
+| Glass | 4 | `A02A405A` / -1607843750 | false | true | 2 |
+| Glacier | 3 | `B05D7895` / -1336051563 | false | true | 2 |
+| Ink | 2 | `E8172435` / -401136587 | false | false | 2 |
+| Adaptive | 3 | `A02A405A` / -1607843750 | true | true | 2 |
+| Clarity | 5 | `241C3047` / 605827143 | false | false | 2 |
+
+Complex objects: for `AppStacks`, `Scenes`, `SceneRules`, `Workspaces`, `MonitorLayouts` and `Profiles`, read the class
+in `AppStackConfig.cs`, `SceneSnapshot.cs`, `SceneRule.cs`, `WorkspaceScenes.cs`, `MonitorLayout.cs` and `Program.cs`
+(`SavedProfile`) before editing. For things like window positions, prefer to let the user capture them in the UI.
+
+## Windows taskbar options (registry, not settings.json)
+
+winBar's Taskbar page writes these HKCU DWORDs directly. `Adv` = `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`.
+
+| Value | Key | Meaning |
+| --- | --- | --- |
+| `TaskbarAl` | Adv | Alignment: 0 left, 1 center |
+| `SearchboxTaskbarMode` | `HKCU\Software\Microsoft\Windows\CurrentVersion\Search` | 0 hidden, 1 icon, 2 box, 3 button |
+| `TaskbarGlomLevel` | Adv | 0 always combine, 1 when full, 2 never |
+| `ShowTaskViewButton`, `TaskbarDa` (Widgets), `ShowCopilotButton`, `TaskbarMn` (Chat), `TaskbarBadges`, `TaskbarFlashing`, `ShowSecondsInSystemClock`, `TaskbarSd` (show-desktop corner), `MMTaskbarEnabled` (all monitors) | Adv | 0 off, 1 on |
+| `TaskbarEndTask` | Adv`\TaskbarDeveloperSettings` | "End task" in the right-click menu: 0/1 |
+
+```powershell
+reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v TaskbarAl /t REG_DWORD /d 0 /f
+```
+Some values need an Explorer restart to show. Ask the user before restarting Explorer: it closes all File Explorer windows.

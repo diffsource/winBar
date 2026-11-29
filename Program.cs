@@ -12,7 +12,21 @@ static class Program
         Debug.Assert(Taskbar.ToAbgr(unchecked((int)0x80112233)) == unchecked((int)0x80332211));
         ApplicationConfiguration.Initialize();
         if (args.Contains("--folders")) { FolderStackTaskbarLauncher.RunPopup(); return; }
+        if (args.Contains("--exit")) { ExitRunning(); return; }
         Application.Run(new MainForm(args.Contains("--tray")));
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessage(string name);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    public static readonly uint ExitMessage = RegisterWindowMessage("winBar.Exit");
+
+    // Lets scripts and agents stop the tray instance cleanly (taskbar restored), e.g. before editing settings.json.
+    static void ExitRunning()
+    {
+        var others = Process.GetProcessesByName(Process.GetCurrentProcess().ProcessName)
+            .Where(p => p.Id != Environment.ProcessId).ToList();
+        PostMessage(new IntPtr(0xFFFF), ExitMessage, IntPtr.Zero, IntPtr.Zero); // HWND_BROADCAST
+        foreach (var p in others) p.WaitForExit(5000);
     }
 }
 
@@ -1525,6 +1539,7 @@ class MainForm : Form
 
     protected override void WndProc(ref Message message)
     {
+        if ((uint)message.Msg == Program.ExitMessage && Program.ExitMessage != 0) { ExitApp(); return; }
         if (message.Msg == 0x8005)
         {
             int payload = message.LParam.ToInt32();
