@@ -2,7 +2,7 @@
 // Windows 11 draws the taskbar background in XAML. This DLL can replace its fill
 // with a native AcrylicBrush or fade it out for window-level accent styles.
 // It can also collapse parts of the system tray (clock, quick settings, ...).
-// Control: message-only window "TaskbarTweakerTap7".
+// Control: message-only window "TaskbarTweakerTap8".
 //   WM_APP:     wParam 1 = hide background, 0 = restore. Reply: number of background elements found.
 //   WM_APP + 1: wParam = bit mask of kParts to hide. Reply: number of tray elements found.
 //   WM_APP + 2: wParam bit 0 = hide pinned-only buttons, high bits = first N pinned buttons to keep.
@@ -13,6 +13,7 @@
 //   WM_APP + 4: wParam = client HWND for stack hover notifications.
 //   WM_APP + 6: wParam = global accent state, lParam = ABGR tint.
 //   WM_APP + 7: wParam = icon hover motion (0 off, 1 zoom, 2 lift, 3 pop).
+//   WM_APP + 8: wParam = taskbar HWND, lParam = entrance motion (1 rise, 2 fade, 3 glide and fade).
 //   Client receives WM_APP + 5: wParam = owning taskbar HWND (0 if unresolved),
 //       lParam = (stack slot 0..3 << 1) | entered bit. Resolve slot within that taskbar's groups.
 //   WM_COPYDATA dwData 'WBM6': uint32 version=2, uint32 count (0..8), then count
@@ -50,6 +51,7 @@
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #pragma comment(linker, "/export:DllGetClassObject,PRIVATE")
@@ -160,6 +162,7 @@ static void* g_hoveredRoot;
 static HWND g_hoverReceiver;
 static HWND g_wnd;
 static int g_hoverMode;
+static std::unordered_map<void*, uint64_t> g_entranceGeneration;
 
 static HWND const kAmbiguousOwner = reinterpret_cast<HWND>(static_cast<intptr_t>(-1));
 
@@ -430,6 +433,82 @@ static void ApplyHoverEffect(std::shared_ptr<PinnedItem> const& item, bool hover
     }
 }
 
+// The shell keeps ownership of the HWND position and hit testing. Animate only
+// its XAML root for a single reveal, then release the visual back to Explorer.
+static void AnimateEntrance(std::shared_ptr<Item> const& item, int mode, uint64_t generation)
+{
+    winrt::Windows::UI::Composition::Visual visual{ nullptr };
+    winrt::Windows::UI::Composition::CompositionScopedBatch batch{ nullptr };
+    bool moveStarted = false, fadeStarted = false;
+    try
+    {
+        if (!winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled()) return;
+        auto element = item->element.get();
+        if (!element) return;
+        auto xamlRoot = element.XamlRoot();
+        if (!xamlRoot) return;
+        auto content = xamlRoot.Content();
+        if (!content) return;
+        visual = Hosting::ElementCompositionPreview::GetElementVisual(content);
+        if (!visual) return;
+        auto compositor = visual.Compositor();
+        auto baseOffset = visual.Offset();
+        float baseOpacity = visual.Opacity();
+        auto easing = compositor.CreateCubicBezierEasingFunction({ 0.16f, 1.0f }, { 0.30f, 1.0f });
+        batch = compositor.CreateScopedBatch(winrt::Windows::UI::Composition::CompositionBatchTypes::Animation);
+        bool move = mode == 1 || mode == 3;
+        bool fade = mode == 2 || mode == 3;
+        batch.Completed([visual, key = item.get(), generation, move, fade](auto const&, auto const&)
+        {
+            bool current;
+            {
+                std::lock_guard lock(g_lock);
+                auto found = g_entranceGeneration.find(key);
+                current = found != g_entranceGeneration.end() && found->second == generation;
+            }
+            if (!current) return;
+            try
+            {
+                if (move) visual.StopAnimation(L"Offset");
+                if (fade) visual.StopAnimation(L"Opacity");
+            }
+            catch (...) {}
+        });
+        if (move)
+        {
+            auto motion = compositor.CreateVector3KeyFrameAnimation();
+            auto start = baseOffset;
+            start.y += mode == 3 ? 28.0f : 18.0f;
+            motion.InsertKeyFrame(0.0f, start);
+            motion.InsertKeyFrame(1.0f, baseOffset, easing);
+            motion.Duration(std::chrono::milliseconds(mode == 3 ? 260 : 190));
+            visual.StartAnimation(L"Offset", motion);
+            moveStarted = true;
+        }
+        if (fade)
+        {
+            auto opacity = compositor.CreateScalarKeyFrameAnimation();
+            opacity.InsertKeyFrame(0.0f, mode == 3 ? baseOpacity * 0.25f : 0.0f);
+            opacity.InsertKeyFrame(1.0f, baseOpacity, easing);
+            opacity.Duration(std::chrono::milliseconds(mode == 3 ? 260 : 170));
+            visual.StartAnimation(L"Opacity", opacity);
+            fadeStarted = true;
+        }
+        batch.End();
+    }
+    catch (...)
+    {
+        // Never leave a half-started effect on Explorer's root visual.
+        try { if (batch && !batch.IsEnded()) batch.End(); } catch (...) {}
+        try
+        {
+            if (visual && moveStarted) visual.StopAnimation(L"Offset");
+            if (visual && fadeStarted) visual.StopAnimation(L"Opacity");
+        }
+        catch (...) {} // An unfamiliar Explorer template keeps its native reveal.
+    }
+}
+
 // The taskbar's RunningIndicatorStates group reports NoRunningIndicator for pinned apps with no
 // running window. Unknown states stay visible so a Windows update cannot hide running apps by default.
 static int StackForPosition(int position, uint64_t spans, int* anchor = nullptr, int* size = nullptr)
@@ -682,6 +761,37 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
             item->queue.TryEnqueue([item] { ApplyHoverEffect(item, item->hovering); });
         return 1;
     }
+    if (msg == WM_APP + 8)
+    {
+        auto taskbar = reinterpret_cast<HWND>(w);
+        if (l < 1 || l > 3 || !IsWindow(taskbar)) return 0;
+        std::vector<std::pair<std::shared_ptr<Item>, uint64_t>> targets;
+        std::unordered_set<void*> seen;
+        bool singleTaskbar = !FindWindowExW(nullptr, nullptr, L"Shell_SecondaryTrayWnd", nullptr);
+        {
+            std::lock_guard lock(g_lock);
+            for (auto const& item : g_items)
+            {
+                if (!item->backgroundFill) continue;
+                auto knownOwner = OwnerForRoot(item->rootIdentity);
+                if (knownOwner && knownOwner != taskbar) continue;
+                void* identity = item->rootIdentity ? item->rootIdentity : item.get();
+                if (!seen.insert(identity).second) continue;
+                targets.emplace_back(item, ++g_entranceGeneration[item.get()]);
+            }
+        }
+        for (auto const& [item, generation] : targets)
+            item->queue.TryEnqueue([item, taskbar, singleTaskbar, mode = static_cast<int>(l), generation]
+            {
+                auto element = item->element.get();
+                if (!element) return;
+                auto owner = OwnerFromElement(element);
+                if (owner && owner != taskbar) return;
+                if (!owner && !singleTaskbar) return;
+                AnimateEntrance(item, mode, generation);
+            });
+        return static_cast<LRESULT>(targets.size());
+    }
     if (msg == WM_APP + 2 || msg == WM_APP + 3)
     {
         std::vector<std::shared_ptr<PinnedItem>> items;
@@ -764,7 +874,7 @@ static void CreateControlWindow()
     WNDCLASSW wc{};
     wc.lpfnWndProc = WndProc;
     wc.hInstance = inst;
-    wc.lpszClassName = L"TaskbarTweakerTap7";
+    wc.lpszClassName = L"TaskbarTweakerTap8";
     RegisterClassW(&wc);
     g_wnd = CreateWindowExW(0, wc.lpszClassName, nullptr, 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, inst, nullptr);
 }
@@ -921,6 +1031,7 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
                     {
                         if (it->handle != el.Handle) return false;
                         affectedRoots.push_back(it->rootIdentity);
+                        g_entranceGeneration.erase(it.get());
                         return true;
                     });
                     std::erase_if(g_pinnedItems, [&](auto const& it)
@@ -948,7 +1059,10 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
                         if (!stillTracked)
                             for (auto const& item : g_pinnedItems)
                                 if (item->rootIdentity == root) { stillTracked = true; break; }
-                        if (!stillTracked) g_rootOwners.erase(root);
+                        if (!stillTracked)
+                        {
+                            g_rootOwners.erase(root);
+                        }
                     }
                 }
                 PostStackHover(leaveReceiver, leaveTaskbar, leaveStack, false);

@@ -80,7 +80,7 @@ static class Taskbar
     static long nextPinnedRefresh;
 
     // Class name carries a version: an older TaskbarTap.dll still loaded in explorer does not know newer messages.
-    static IntPtr TapWindow() => FindWindowEx(new IntPtr(-3), IntPtr.Zero, "TaskbarTweakerTap7", null); // HWND_MESSAGE
+    static IntPtr TapWindow() => FindWindowEx(new IntPtr(-3), IntPtr.Zero, "TaskbarTweakerTap8", null); // HWND_MESSAGE
     public static IntPtr NativeTapWindow => TapWindow();
     static IntPtr lastBrushWindow;
     static int lastBrushState = -1, lastBrushColor;
@@ -106,6 +106,53 @@ static class Taskbar
         {
             lastHoverWindow = window;
             lastHoverMode = mode;
+        }
+    }
+    static readonly Dictionary<IntPtr, bool> entranceWasHidden = [];
+    static long nextAutoHideCheck;
+    static bool cachedAutoHide;
+    public static void PollEntrance(int mode, bool enabled)
+    {
+        if (mode == 0 || !enabled)
+        {
+            entranceWasHidden.Clear();
+            return;
+        }
+        if (Environment.TickCount64 >= nextAutoHideCheck)
+        {
+            cachedAutoHide = AutoHide;
+            nextAutoHideCheck = Environment.TickCount64 + 1000;
+        }
+        if (!cachedAutoHide) { entranceWasHidden.Clear(); return; }
+        var tap = TapWindow();
+        var handles = Handles().ToArray();
+        foreach (var stale in entranceWasHidden.Keys.Except(handles).ToArray()) entranceWasHidden.Remove(stale);
+        foreach (var h in handles)
+        {
+            if (!IsWindowVisible(h) || !GetWindowRect(h, out var rect)) continue;
+            var bar = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+            var visible = Rectangle.Intersect(bar, Screen.FromHandle(h).Bounds);
+            bool hidden = visible.Height <= 2 || visible.Width <= 2;
+            bool shown = visible.Height >= Math.Max(10, bar.Height / 2) && visible.Width > 2;
+            if (!entranceWasHidden.TryGetValue(h, out bool wasHidden) || hidden)
+                entranceWasHidden[h] = hidden;
+            else if (shown && wasHidden)
+            {
+                entranceWasHidden[h] = false;
+                if (tap != IntPtr.Zero) PostMessage(tap, 0x8008, h, (IntPtr)Math.Clamp(mode, 1, 3));
+            }
+        }
+    }
+    public static void PreviewEntrance(int mode)
+    {
+        var tap = TapWindow();
+        if (tap == IntPtr.Zero || mode is < 1 or > 3) return;
+        foreach (var h in Handles())
+        {
+            if (!IsWindowVisible(h) || !GetWindowRect(h, out var rect)) continue;
+            var bar = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+            if (Rectangle.Intersect(bar, Screen.FromHandle(h).Bounds).Height >= Math.Max(10, bar.Height / 2))
+                PostMessage(tap, 0x8008, h, (IntPtr)mode);
         }
     }
     public static bool SupportsMonitorLayouts => Environment.OSVersion.Version.Build >= 22000 && File.Exists(TapDll);
@@ -261,6 +308,7 @@ class Settings
     public bool HidePinnedUntilAlt { get; set; }
     public bool FocusLens { get; set; }
     public int HoverAnimation { get; set; }
+    public int EntranceAnimation { get; set; }
     public int KeepPinnedCount { get; set; }
     public bool TrayOnDemand { get; set; }
     public int[]? RightModes { get; set; }
@@ -293,6 +341,7 @@ class Settings
             if (s.ShowDesignClock && s.ClockLayout == 0) s.ClockLayout = 2;
             s.ClockLayout = Math.Clamp(s.ClockLayout, 0, 2);
             s.HoverAnimation = Math.Clamp(s.HoverAnimation, 0, 3);
+            s.EntranceAnimation = Math.Clamp(s.EntranceAnimation, 0, 3);
             s.MaximizedStyle = Math.Clamp(s.MaximizedStyle, 0, 5);
             s.KeepPinnedCount = Math.Clamp(s.KeepPinnedCount, 0, 5);
             s.RightModes = RightAreaModes.Normalize(s.RightModes, s.TrayHide, s.TrayOnDemand);
@@ -339,6 +388,7 @@ class SavedProfile
     public bool HidePinnedUntilAlt { get; set; }
     public bool FocusLens { get; set; }
     public int HoverAnimation { get; set; }
+    public int EntranceAnimation { get; set; }
     public AppStackConfig? AppStacks { get; set; }
     public int KeepPinnedCount { get; set; }
     public int TrayHide { get; set; }
@@ -676,6 +726,23 @@ class MainForm : Form
         autoHide.CheckedChanged += (_, _) => { if (!reverting) Taskbar.AutoHide = autoHide.Checked; };
         var hide = Check("Taskleiste komplett verstecken (solange App läuft)", s.HideTaskbar);
         hide.CheckedChanged += (_, _) => { if (reverting) return; s.HideTaskbar = hide.Checked; if (!hide.Checked) Taskbar.Show(true); s.Save(); };
+        Section("Taskbar entrance", "Taskleisten-Einblendung");
+        var previewEntrance = new ModernButton { Text = "Preview entrance", AutoSize = true, Enabled = s.EntranceAnimation != 0 };
+        var entranceAnimation = Combo("Entrance animation", ["Windows default", "Rise", "Fade", "Glide and fade"], s.EntranceAnimation);
+        entranceAnimation.SelectedIndexChanged += (_, _) =>
+        {
+            if (reverting) return;
+            s.EntranceAnimation = entranceAnimation.SelectedIndex;
+            previewEntrance.Enabled = s.EntranceAnimation != 0;
+            s.Save();
+            Taskbar.PollEntrance(s.EntranceAnimation, !s.HideTaskbar);
+            nextVisualRefresh = 0;
+        };
+        var entrancePreview = new EntranceMotionPreview();
+        Add(entrancePreview);
+        Add(new Label { Text = "Plays when an auto-hidden taskbar appears. Off when Windows reduces motion; no animation runs while the bar stays visible.", AutoSize = true, ForeColor = SystemColors.GrayText });
+        previewEntrance.Click += (_, _) => { entrancePreview.Play(s.EntranceAnimation); Taskbar.PreviewEntrance(s.EntranceAnimation); };
+        Add(previewEntrance);
         var auto = Check("Mit Windows starten (im Tray)", Autostart);
         auto.CheckedChanged += (_, _) => Autostart = auto.Checked;
         Section("One-click cleanup", "Aufräumen mit einem Klick");
@@ -969,7 +1036,7 @@ class MainForm : Form
             ClockLayout = s.ClockLayout, ClockOnPrimaryOnly = s.ClockOnPrimaryOnly,
             SecondaryTimeZoneId = s.SecondaryTimeZoneId, ShowMediaRail = s.ShowMediaRail,
             HidePinnedUntilAlt = s.HidePinnedUntilAlt, KeepPinnedCount = s.KeepPinnedCount,
-            FocusLens = s.FocusLens, HoverAnimation = s.HoverAnimation, RightModes = [.. s.RightModes!],
+            FocusLens = s.FocusLens, HoverAnimation = s.HoverAnimation, EntranceAnimation = s.EntranceAnimation, RightModes = [.. s.RightModes!],
             AppStacks = s.AppStacks.Copy(),
             TrayHide = s.TrayHide, TrayOnDemand = s.TrayOnDemand, AutoHide = Taskbar.AutoHide,
             Tweaks = Tweaks.ToDictionary(t => t.Name, t => t.Get()),
@@ -999,6 +1066,7 @@ class MainForm : Form
             s.KeepPinnedCount = Math.Clamp(profile.KeepPinnedCount, 0, 5);
             s.FocusLens = profile.FocusLens;
             s.HoverAnimation = Math.Clamp(profile.HoverAnimation, 0, 3);
+            s.EntranceAnimation = Math.Clamp(profile.EntranceAnimation, 0, 3);
             s.AppStacks = (profile.AppStacks ?? new AppStackConfig()).Copy();
             s.RightModes = RightAreaModes.Normalize(profile.RightModes, profile.TrayHide, profile.TrayOnDemand);
             s.TrayHide = profile.TrayHide & 31;
@@ -1026,6 +1094,7 @@ class MainForm : Form
                 favorites.SelectedIndex = s.KeepPinnedCount;
                 focusLens.Checked = s.FocusLens;
                 hoverAnimation.SelectedIndex = s.HoverAnimation;
+                entranceAnimation.SelectedIndex = s.EntranceAnimation;
                 foreach (var refresh in refreshControls) refresh();
             }
             finally { reverting = false; }
@@ -1376,7 +1445,7 @@ class MainForm : Form
                 appliedStackFlags = stackFlags;
                 int activeStyle = s.ContextStyle && maximized ? s.MaximizedStyle : s.Style;
                 Taskbar.Tap(activeStyle > 0, effectiveTrayMask, pinnedHidden, s.KeepPinnedCount,
-                    stackRanges, stackFlags, HasNativeLayoutOverrides());
+                    stackRanges, stackFlags, HasNativeLayoutOverrides() || s.HoverAnimation != 0 || s.EntranceAnimation != 0);
                 Taskbar.SetHoverAnimation(s.HoverAnimation);
                 var foreground = Taskbar.ForegroundWindow;
                 var foregroundScreen = foreground == IntPtr.Zero ? null : Screen.FromHandle(foreground);
@@ -1393,6 +1462,7 @@ class MainForm : Form
                     foregroundScreen, maximized, appTint, nativeLayoutReady);
                 if (s.HideTaskbar) Taskbar.Show(false);
             }
+            Taskbar.PollEntrance(s.EntranceAnimation, !s.HideTaskbar);
             if (now >= nextMonitorRefresh)
             {
                 bool ready = SendMonitorLayouts(altDown, pointer);
