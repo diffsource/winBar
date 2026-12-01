@@ -77,6 +77,7 @@ internal sealed class SettingsShell : UserControl
     {
         "appearance" => "",
         "taskbar" => "",
+        "motion" => "",
         "clock" => "",
         "apps" => "",
         "right" => "",

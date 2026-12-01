@@ -734,12 +734,26 @@ class MainForm : Form
         };
 
         Header("Verhalten");
-        Guide(SettingsIllustrationKind.Taskbar);
         Section("Visibility", "Sichtbarkeit");
         var autoHide = Check("Automatisch ausblenden", Taskbar.AutoHide);
         autoHide.CheckedChanged += (_, _) => { if (!reverting) Taskbar.AutoHide = autoHide.Checked; };
+        var animationLink = new ModernButton { Text = "Entrance and icon animations…", AutoSize = true };
+        animationLink.Click += (_, _) => settingsShell.ShowPage("motion");
+        Add(animationLink);
         var hide = Check("Taskleiste komplett verstecken (solange App läuft)", s.HideTaskbar);
         hide.CheckedChanged += (_, _) => { if (reverting) return; s.HideTaskbar = hide.Checked; if (!hide.Checked) Taskbar.Show(true); s.Save(); };
+        Guide(SettingsIllustrationKind.Taskbar);
+        var auto = Check("Mit Windows starten (im Tray)", Autostart);
+        auto.CheckedChanged += (_, _) => Autostart = auto.Checked;
+        Section("One-click cleanup", "Aufräumen mit einem Klick");
+        var cleanControls = new List<Control>();
+        var refreshControls = new List<Action>();
+        var cleanButton = new ModernButton { AutoSize = true, Primary = true };
+        cleanButton.Click += (_, _) => ToggleClean();
+        Add(cleanButton, Caption("Clean-Profil"));
+        Add(new Label { Text = "Blendet Suche, Widgets, Aufgabenansicht, Badges und Tray-Symbole gemeinsam aus. Ein zweiter Klick stellt deine vorherigen Werte wieder her.", AutoSize = true, ForeColor = SystemColors.GrayText });
+
+        Header("Animationen");
         Section("Taskbar entrance", "Taskleisten-Einblendung");
         var previewEntrance = new ModernButton { Text = "Preview entrance", AutoSize = true, Enabled = s.EntranceAnimation != 0 };
         var entranceAnimation = Combo("Entrance animation", ["Windows default", "Rise", "Fade", "Glide and fade"], s.EntranceAnimation);
@@ -757,15 +771,16 @@ class MainForm : Form
         Add(new Label { Text = "Plays when an auto-hidden taskbar appears. Off when Windows reduces motion; no animation runs while the bar stays visible.", AutoSize = true, ForeColor = SystemColors.GrayText });
         previewEntrance.Click += (_, _) => { entrancePreview.Play(s.EntranceAnimation); Taskbar.PreviewEntrance(s.EntranceAnimation); };
         Add(previewEntrance);
-        var auto = Check("Mit Windows starten (im Tray)", Autostart);
-        auto.CheckedChanged += (_, _) => Autostart = auto.Checked;
-        Section("One-click cleanup", "Aufräumen mit einem Klick");
-        var cleanControls = new List<Control>();
-        var refreshControls = new List<Action>();
-        var cleanButton = new ModernButton { AutoSize = true, Primary = true };
-        cleanButton.Click += (_, _) => ToggleClean();
-        Add(cleanButton, Caption("Clean-Profil"));
-        Add(new Label { Text = "Blendet Suche, Widgets, Aufgabenansicht, Badges und Tray-Symbole gemeinsam aus. Ein zweiter Klick stellt deine vorherigen Werte wieder her.", AutoSize = true, ForeColor = SystemColors.GrayText });
+        Section("Icon hover", "Icon-Hover");
+        var hoverAnimation = Combo("Hover animation", ["Off", "Gentle zoom", "Lift", "Quick pop"], s.HoverAnimation);
+        hoverAnimation.SelectedIndexChanged += (_, _) =>
+        {
+            if (reverting) return;
+            s.HoverAnimation = hoverAnimation.SelectedIndex;
+            s.Save();
+            Taskbar.SetHoverAnimation(s.HoverAnimation);
+        };
+        Add(new Label { Text = "The effect runs only while an app icon is hovered and follows Windows reduced-motion settings.", AutoSize = true, ForeColor = SystemColors.GrayText });
 
         Header("Uhr und Medien");
         Guide(SettingsIllustrationKind.Clock);
@@ -807,16 +822,6 @@ class MainForm : Form
         pinned.CheckedChanged += (_, _) => { if (reverting) return; s.HidePinnedUntilAlt = pinned.Checked; favorites.Enabled = pinned.Checked; s.Save(); RefreshIllustrations(); nextVisualRefresh = 0; };
         favorites.SelectedIndexChanged += (_, _) => { if (reverting) return; s.KeepPinnedCount = favorites.SelectedIndex; s.Save(); RefreshIllustrations(); nextVisualRefresh = 0; };
         Add(new Label { Text = "Ordne deine Favoriten in Windows an den Anfang der angehefteten Apps. Laufende Apps bleiben sichtbar. Mit Alt erscheinen die übrigen Symbole, bis die Maus die Taskleiste verlässt.", AutoSize = true, ForeColor = SystemColors.GrayText });
-        Section("Icon hover", "Icon-Hover");
-        var hoverAnimation = Combo("Hover animation", ["Off", "Gentle zoom", "Lift", "Quick pop"], s.HoverAnimation);
-        hoverAnimation.SelectedIndexChanged += (_, _) =>
-        {
-            if (reverting) return;
-            s.HoverAnimation = hoverAnimation.SelectedIndex;
-            s.Save();
-            Taskbar.SetHoverAnimation(s.HoverAnimation);
-        };
-        Add(new Label { Text = "The effect runs only while an app icon is hovered and follows Windows reduced-motion settings.", AutoSize = true, ForeColor = SystemColors.GrayText });
         Section("Focus and privacy", "Fokus und Privatsphäre");
         var focusLens = Check("Fokus-Linse: Nur aktive App und angeheftete Favoriten zeigen", s.FocusLens);
         focusLens.CheckedChanged += (_, _) =>
@@ -1774,6 +1779,7 @@ class MainForm : Form
         {
             "Aussehen" => ("appearance", "Appearance", "Aussehen", "Themes, color and glass effects", "Designs, Farben und Glaseffekte", "Appearance"),
             "Verhalten" => ("taskbar", "Taskbar", "Taskleiste", "Visibility and Windows controls", "Sichtbarkeit und Windows-Elemente", "Behavior"),
+            "Animationen" => ("motion", "Animations", "Animationen", "Taskbar entrance and icon hover", "Taskleisten-Einblendung und Icon-Hover", "Animations"),
             "Elemente" => ("taskbar", "Taskbar", "Taskleiste", "Visibility and Windows controls", "Sichtbarkeit und Windows-Elemente", "Windows elements"),
             "Uhr und Medien" => ("clock", "Clock and media", "Uhr und Medien", "Time, time zones and playback", "Uhrzeit, Zeitzonen und Wiedergabe", "Clock and media"),
             "Apps" => ("apps", "Apps and focus", "Apps und Fokus", "Pins, stacks, privacy and focus", "Pins, Stapel, Privatsphäre und Fokus", "Apps and focus"),

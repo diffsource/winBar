@@ -24,6 +24,7 @@ internal static class MainSettingsTranslations
             ("Style for maximized windows", "Stil bei maximiertem Fenster"),
             ("Transparent", "Transparent"),
             ("Auto-hide taskbar", "Automatisch ausblenden"),
+            ("Entrance and icon animations…", "Einblend- und Icon-Animationen…"),
             ("Entrance animation", "Einblend-Animation"),
             ("Windows default", "Windows-Standard"),
             ("Rise", "Hochgleiten"),

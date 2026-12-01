@@ -30,8 +30,8 @@ Each page has a small visual explanation: compare the normal and maximized taskb
 | --- | --- |
 | **Glass themes** | Choose Glass, Glacier, Ink, Adaptive, or Clarity. Clarity automatically adds a dark, readable tint over bright content and becomes much clearer over dark content. Fine-tune the other themes' color and opacity, sample a subtle tint from the active app icon, or share a visual-only theme as JSON. |
 | **App stacks** | Collapse up to four groups of adjacent pinned apps into their first icon. Hover to expand and see live previews of the selected apps' open windows; running apps stay visible. Optionally compact only when space is tight, and launch a selected set together from the tray menu. |
-| **Icon hover motion** | Pick Off, Gentle zoom, Lift, or Quick pop under Apps. The compositor animates only while you hover an app icon, and follows Windows reduced-motion settings. |
-| **Taskbar entrance** | When using Windows auto-hide, choose the Windows default, Rise, Fade, or Glide and fade. The illustrated preview works even while the bar is hidden. Motion runs only when the taskbar reappears and follows Windows reduced-motion settings. |
+| **Icon hover motion** | Open **Settings → Animations** and pick Off, Gentle zoom, Lift, or Quick pop. The compositor animates only while you hover an app icon, and follows Windows reduced-motion settings. |
+| **Taskbar entrance** | Open **Settings → Animations** and choose the Windows default, Rise, Fade, or Glide and fade. The illustrated preview works even while the bar is hidden. Motion runs only when an auto-hidden taskbar reappears and follows Windows reduced-motion settings. |
 | **Window workspaces** | Save selected apps and their visible window positions. Restore the arrangement on demand from Settings or the tray menu, including across connected monitors. |
 | **Per-monitor layouts** | Give each connected display its own appearance, clock, right-side visibility, pinned-app behavior, and selection of app stacks. |
 | **Focus lens** | Keep the active app prominent and reveal other running app buttons with Alt. Pinned favorites remain within reach. |
