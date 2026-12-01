@@ -103,4 +103,8 @@ winBar uses Windows taskbar settings and `SetWindowCompositionAttribute` for app
 
 Have a bug report or a focused idea for a cleaner taskbar? [Open an issue](https://github.com/diffsource/winBar/issues). If winBar is useful to you, starring the repository helps other Windows users find it.
 
+## License
+
+winBar is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE). You may use, copy, modify and share it for any noncommercial purpose, including personal use and use by charities, schools and public institutions. Selling winBar or modified versions, or using it for commercial purposes, is not permitted without separate permission. Keep the license and the `Required Notice` line from `LICENSE` with any copy you share.
+
 Built by [diffsource](https://github.com/diffsource).
