@@ -12,6 +12,7 @@ internal sealed class EntranceMotionPreview : Control
     readonly System.Windows.Forms.Timer timer = new() { Interval = 16 };
     long startedAt;
     int mode;
+    int durationMs = 200;
 
     public EntranceMotionPreview()
     {
@@ -30,11 +31,12 @@ internal sealed class EntranceMotionPreview : Control
         };
     }
 
-    int Duration => mode == 3 ? 260 : mode == 2 ? 170 : 190;
+    int Duration => durationMs;
 
-    public void Play(int selectedMode)
+    public void Play(int selectedMode, int selectedDurationMs)
     {
         mode = Math.Clamp(selectedMode, 0, 3);
+        durationMs = Math.Clamp(selectedDurationMs, 80, 450);
         if (SystemParametersInfo(0x1042, 0, out bool animationsEnabled, 0) && !animationsEnabled)
             mode = 0;
         timer.Stop();
@@ -65,7 +67,7 @@ internal sealed class EntranceMotionPreview : Control
 
         double progress = timer.Enabled ? Math.Clamp(Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds / Duration, 0, 1) : 1;
         float eased = 1f - MathF.Pow(1f - (float)progress, 3f);
-        float rise = mode == 1 ? 18 : mode == 3 ? 26 : 0;
+        float rise = mode == 1 ? 12 : mode == 3 ? 18 : 0;
         float offset = rise * (1f - eased);
         float opacity = mode == 2 ? eased : mode == 3 ? 0.25f + eased * 0.75f : 1f;
         int alpha = (int)(opacity * 255);

@@ -13,6 +13,9 @@ internal class OpacitySlider : Control
     public event EventHandler? ValueChanged;
     public event EventHandler? DragCompleted;
     public bool IsDragging => dragging;
+    [Browsable(false)]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Func<int, string>? FormatValue { get; set; }
 
     [DefaultValue(0)]
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
@@ -132,7 +135,7 @@ internal class OpacitySlider : Control
         using var thumbBorder = new Pen(Enabled ? Ui.Accent : Color.FromArgb(172, 181, 195), 2);
         e.Graphics.FillEllipse(thumbFill, thumbX - 10, y - 10, 20, 20);
         e.Graphics.DrawEllipse(thumbBorder, thumbX - 10, y - 10, 20, 20);
-        TextRenderer.DrawText(e.Graphics, $"{value * 100 / 255}%", Font,
+        TextRenderer.DrawText(e.Graphics, FormatValue?.Invoke(value) ?? $"{value * 100 / 255}%", Font,
             new Rectangle(right + 10, 0, ClientSize.Width - right - 12, ClientSize.Height),
             Enabled ? Ui.Ink : Color.FromArgb(139, 150, 165),
             TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);

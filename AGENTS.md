@@ -55,6 +55,7 @@ Integers unless noted. Defaults in brackets.
 | `FocusLens` (bool) | Show only the active app; reveal other running apps with Alt |
 | `HoverAnimation` [0] | Icon hover: 0 off, 1 gentle zoom, 2 lift, 3 quick pop |
 | `EntranceAnimation` [0] | Auto-hide reveal: 0 Windows default, 1 rise, 2 fade, 3 glide and fade |
+| `EntranceDurationMs` [200] | Duration of winBar's visual entrance in milliseconds, clamped to 80–450; Windows controls its own auto-hide slide |
 | `HiddenPrograms` (string[]) | Full EXE paths whose taskbar buttons are hidden |
 | `PresentationHiddenPrograms` (string[]) | Full EXE paths hidden only in presentation mode (Ctrl+Alt+P) |
 | `FolderStackPaths` (string[]) | Up to 20 folders for the folder shelf (Ctrl+Alt+O) |

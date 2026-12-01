@@ -2,7 +2,7 @@
 // Windows 11 draws the taskbar background in XAML. This DLL can replace its fill
 // with a native AcrylicBrush or fade it out for window-level accent styles.
 // It can also collapse parts of the system tray (clock, quick settings, ...).
-// Control: message-only window "TaskbarTweakerTap8".
+// Control: message-only window "TaskbarTweakerTap9".
 //   WM_APP:     wParam 1 = hide background, 0 = restore. Reply: number of background elements found.
 //   WM_APP + 1: wParam = bit mask of kParts to hide. Reply: number of tray elements found.
 //   WM_APP + 2: wParam bit 0 = hide pinned-only buttons, high bits = first N pinned buttons to keep.
@@ -13,7 +13,8 @@
 //   WM_APP + 4: wParam = client HWND for stack hover notifications.
 //   WM_APP + 6: wParam = global accent state, lParam = ABGR tint.
 //   WM_APP + 7: wParam = icon hover motion (0 off, 1 zoom, 2 lift, 3 pop).
-//   WM_APP + 8: wParam = taskbar HWND, lParam = entrance motion (1 rise, 2 fade, 3 glide and fade).
+//   WM_APP + 8: wParam = taskbar HWND, lParam low byte = entrance motion (1 rise, 2 fade,
+//               3 glide and fade), high bits = duration in milliseconds (80..450).
 //   Client receives WM_APP + 5: wParam = owning taskbar HWND (0 if unresolved),
 //       lParam = (stack slot 0..3 << 1) | entered bit. Resolve slot within that taskbar's groups.
 //   WM_COPYDATA dwData 'WBM6': uint32 version=2, uint32 count (0..8), then count
@@ -435,7 +436,7 @@ static void ApplyHoverEffect(std::shared_ptr<PinnedItem> const& item, bool hover
 
 // The shell keeps ownership of the HWND position and hit testing. Animate only
 // its XAML root for a single reveal, then release the visual back to Explorer.
-static void AnimateEntrance(std::shared_ptr<Item> const& item, int mode, uint64_t generation)
+static void AnimateEntrance(std::shared_ptr<Item> const& item, int mode, int durationMs, uint64_t generation)
 {
     winrt::Windows::UI::Composition::Visual visual{ nullptr };
     winrt::Windows::UI::Composition::CompositionScopedBatch batch{ nullptr };
@@ -478,10 +479,10 @@ static void AnimateEntrance(std::shared_ptr<Item> const& item, int mode, uint64_
         {
             auto motion = compositor.CreateVector3KeyFrameAnimation();
             auto start = baseOffset;
-            start.y += mode == 3 ? 28.0f : 18.0f;
+            start.y += mode == 3 ? 18.0f : 12.0f;
             motion.InsertKeyFrame(0.0f, start);
             motion.InsertKeyFrame(1.0f, baseOffset, easing);
-            motion.Duration(std::chrono::milliseconds(mode == 3 ? 260 : 190));
+            motion.Duration(std::chrono::milliseconds(durationMs));
             visual.StartAnimation(L"Offset", motion);
             moveStarted = true;
         }
@@ -490,7 +491,7 @@ static void AnimateEntrance(std::shared_ptr<Item> const& item, int mode, uint64_
             auto opacity = compositor.CreateScalarKeyFrameAnimation();
             opacity.InsertKeyFrame(0.0f, mode == 3 ? baseOpacity * 0.25f : 0.0f);
             opacity.InsertKeyFrame(1.0f, baseOpacity, easing);
-            opacity.Duration(std::chrono::milliseconds(mode == 3 ? 260 : 170));
+            opacity.Duration(std::chrono::milliseconds(durationMs));
             visual.StartAnimation(L"Opacity", opacity);
             fadeStarted = true;
         }
@@ -764,7 +765,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
     if (msg == WM_APP + 8)
     {
         auto taskbar = reinterpret_cast<HWND>(w);
-        if (l < 1 || l > 3 || !IsWindow(taskbar)) return 0;
+        int mode = static_cast<int>(l & 0xFF);
+        int durationMs = static_cast<int>(l >> 8);
+        if (mode < 1 || mode > 3 || durationMs < 80 || durationMs > 450 || !IsWindow(taskbar)) return 0;
         std::vector<std::pair<std::shared_ptr<Item>, uint64_t>> targets;
         std::unordered_set<void*> seen;
         bool singleTaskbar = !FindWindowExW(nullptr, nullptr, L"Shell_SecondaryTrayWnd", nullptr);
@@ -781,14 +784,14 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
             }
         }
         for (auto const& [item, generation] : targets)
-            item->queue.TryEnqueue([item, taskbar, singleTaskbar, mode = static_cast<int>(l), generation]
+            item->queue.TryEnqueue([item, taskbar, singleTaskbar, mode, durationMs, generation]
             {
                 auto element = item->element.get();
                 if (!element) return;
                 auto owner = OwnerFromElement(element);
                 if (owner && owner != taskbar) return;
                 if (!owner && !singleTaskbar) return;
-                AnimateEntrance(item, mode, generation);
+                AnimateEntrance(item, mode, durationMs, generation);
             });
         return static_cast<LRESULT>(targets.size());
     }
@@ -874,7 +877,7 @@ static void CreateControlWindow()
     WNDCLASSW wc{};
     wc.lpfnWndProc = WndProc;
     wc.hInstance = inst;
-    wc.lpszClassName = L"TaskbarTweakerTap8";
+    wc.lpszClassName = L"TaskbarTweakerTap9";
     RegisterClassW(&wc);
     g_wnd = CreateWindowExW(0, wc.lpszClassName, nullptr, 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, inst, nullptr);
 }

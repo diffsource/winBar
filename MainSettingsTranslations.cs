@@ -26,6 +26,8 @@ internal static class MainSettingsTranslations
             ("Auto-hide taskbar", "Automatisch ausblenden"),
             ("Entrance and icon animations…", "Einblend- und Icon-Animationen…"),
             ("Entrance animation", "Einblend-Animation"),
+            ("Entrance speed", "Einblendgeschwindigkeit"),
+            ("Drag right for faster motion. This controls winBar's visual entrance; Windows keeps its own auto-hide timing.", "Für eine schnellere Bewegung nach rechts ziehen. Dies steuert winBars visuelle Einblendung; Windows behält seine eigene Auto-Hide-Dauer."),
             ("Windows default", "Windows-Standard"),
             ("Rise", "Hochgleiten"),
             ("Fade", "Einblenden"),

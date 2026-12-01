@@ -24,6 +24,7 @@ internal sealed class SceneSnapshot
     public bool FocusLens { get; set; }
     public int HoverAnimation { get; set; }
     public int EntranceAnimation { get; set; }
+    public int EntranceDurationMs { get; set; } = 200;
     public bool AutoHide { get; set; }
     public List<string> HiddenPrograms { get; set; } = [];
     public List<string>? VisibleStackIds { get; set; }
@@ -56,6 +57,7 @@ internal sealed class SceneSnapshot
             FocusLens = focusLens,
             HoverAnimation = settings.HoverAnimation,
             EntranceAnimation = settings.EntranceAnimation,
+            EntranceDurationMs = settings.EntranceDurationMs,
             AutoHide = Taskbar.AutoHide,
             HiddenPrograms = [.. (settings.HiddenPrograms ?? []).Where(Path.IsPathFullyQualified)],
             VisibleStackIds = [.. (visibleStackIds ?? []).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase)],
@@ -86,6 +88,7 @@ internal sealed class SceneSnapshot
         settings.CleanBackup = null;
         settings.HoverAnimation = Math.Clamp(HoverAnimation, 0, 3);
         settings.EntranceAnimation = Math.Clamp(EntranceAnimation, 0, 3);
+        settings.EntranceDurationMs = Math.Clamp(EntranceDurationMs, 80, 450);
         return new SceneOptions(NormalizeModes(RightModes), FocusLens, SecondaryTimeZoneId,
             VisibleStackIds?.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
             AppStacksEnabled, AutoHide, MonitorLayouts?.Select(layout => layout.Copy()).ToList());
