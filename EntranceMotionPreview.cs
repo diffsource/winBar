@@ -67,9 +67,9 @@ internal sealed class EntranceMotionPreview : Control
 
         double progress = timer.Enabled ? Math.Clamp(Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds / Duration, 0, 1) : 1;
         float eased = 1f - MathF.Pow(1f - (float)progress, 3f);
-        float rise = mode == 1 ? 12 : mode == 3 ? 18 : 0;
+        float rise = mode == 1 ? 24 : mode == 3 ? 30 : 0;
         float offset = rise * (1f - eased);
-        float opacity = mode == 2 ? eased : mode == 3 ? 0.25f + eased * 0.75f : 1f;
+        float opacity = mode == 1 ? 0.45f + eased * 0.55f : mode == 2 ? eased : mode == 3 ? 0.20f + eased * 0.80f : 1f;
         int alpha = (int)(opacity * 255);
         float width = Math.Min(330, Width - 42);
         var bar = new RectangleF((Width - width) / 2f, Height - 45 + offset, width, 34);

@@ -1,0 +1,97 @@
+using System.Buffers.Binary;
+using System.Runtime.InteropServices;
+using System.Text;
+
+// Small, bounded snapshots; sent only when stacks change or Explorer reloads.
+internal static class IdentityStackProtocol
+{
+    const uint WmCopyData = 0x004A;
+    const uint Magic = 0x57425331; // WBS1
+    const uint Flags = 0x0001 | 0x0002; // SMTO_BLOCK | SMTO_ABORTIFHUNG
+    static IntPtr lastWindow;
+    static byte[]? lastPayload;
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct CopyData { public IntPtr DwData; public int CbData; public IntPtr LpData; }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wParam,
+        ref CopyData data, uint flags, uint timeoutMilliseconds, out IntPtr result);
+
+    public static bool Send(IntPtr tapWindow, AppStackConfig config)
+    {
+        if (tapWindow == IntPtr.Zero || config.Groups.Count > 4) return false;
+        using var buffer = new MemoryStream(8192);
+        Span<byte> header = stackalloc byte[8];
+        BinaryPrimitives.WriteUInt32LittleEndian(header[..4], 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[4..], 4);
+        buffer.Write(header);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        Span<byte> length = stackalloc byte[2];
+        for (int slot = 0; slot < 4; slot++)
+        {
+            var members = slot < config.Groups.Count ? config.Groups[slot].Members ?? [] : [];
+            if (members.Count is 1 or > 12) return false;
+            BinaryPrimitives.WriteUInt16LittleEndian(length, (ushort)members.Count);
+            buffer.Write(length);
+            foreach (var member in members)
+            {
+                string id = member.AppId?.Trim() ?? "";
+                if (id.Length is 0 or > 256 || !seen.Add(id) || id.Contains('\0')) return false;
+                BinaryPrimitives.WriteUInt16LittleEndian(length, (ushort)id.Length);
+                buffer.Write(length);
+                buffer.Write(Encoding.Unicode.GetBytes(id));
+            }
+        }
+        byte[] payload = buffer.ToArray();
+        if (payload.Length > 16384) return false;
+        if (tapWindow == lastWindow && lastPayload is not null && payload.AsSpan().SequenceEqual(lastPayload)) return true;
+        IntPtr dataBytes = IntPtr.Zero;
+        try
+        {
+            dataBytes = Marshal.AllocHGlobal(payload.Length);
+            Marshal.Copy(payload, 0, dataBytes, payload.Length);
+            var data = new CopyData { DwData = (IntPtr)Magic, CbData = payload.Length, LpData = dataBytes };
+            bool okay = SendMessageTimeout(tapWindow, WmCopyData, IntPtr.Zero, ref data, Flags, 500, out var result) != IntPtr.Zero &&
+                result != IntPtr.Zero;
+            if (okay) { lastWindow = tapWindow; lastPayload = payload; }
+            return okay;
+        }
+        finally { if (dataBytes != IntPtr.Zero) Marshal.FreeHGlobal(dataBytes); }
+    }
+
+    public static void Invalidate() { lastWindow = IntPtr.Zero; lastPayload = null; }
+
+    // Explorer sends this after a completed same-taskbar drag. Parse before
+    // scheduling any settings mutation, so Explorer's UI thread never waits for it.
+    public static bool TryReadDrop(IntPtr lParam, out IntPtr taskbar, out System.Drawing.Point dropPoint,
+        out string source, out string target)
+    {
+        taskbar = IntPtr.Zero;
+        dropPoint = default;
+        source = target = "";
+        if (lParam == IntPtr.Zero) return false;
+        var data = Marshal.PtrToStructure<CopyData>(lParam);
+        if (data.DwData != (IntPtr)0x57424431 || data.CbData is < 24 or > 2048 || data.LpData == IntPtr.Zero) return false;
+        byte[] bytes = new byte[data.CbData];
+        Marshal.Copy(data.LpData, bytes, 0, bytes.Length);
+        if (BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(0, 4)) != 2) return false;
+        taskbar = (IntPtr)unchecked((long)BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(4, 8)));
+        if (taskbar == IntPtr.Zero) return false;
+        dropPoint = new System.Drawing.Point(BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(12, 4)),
+            BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(16, 4)));
+        int offset = 20;
+        bool ReadId(bool allowEmpty, out string id)
+        {
+            id = "";
+            if (bytes.Length - offset < 2) return false;
+            int chars = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(offset, 2)); offset += 2;
+            int size = chars * 2;
+            if (chars > 256 || (!allowEmpty && chars == 0) || bytes.Length - offset < size) return false;
+            id = Encoding.Unicode.GetString(bytes.AsSpan(offset, size)); offset += size;
+            return !id.Contains('\0');
+        }
+        return ReadId(false, out source) && ReadId(true, out target) && offset == bytes.Length &&
+            (target.Length == 0 || !string.Equals(source, target, StringComparison.OrdinalIgnoreCase));
+    }
+}

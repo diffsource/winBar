@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 // A zero-entry snapshot removes all per-taskbar overrides.
 internal readonly record struct MonitorTapEntry(
     IntPtr TaskbarHwnd, ulong StackRanges, uint TrayMask, uint Flags, uint KeepPinned,
-    uint AccentState, uint AccentColor);
+    uint AccentState, uint AccentColor, uint IdentityMask = 0);
 
 internal static class MonitorTapProtocol
 {
@@ -42,7 +42,7 @@ internal static class MonitorTapProtocol
         {
             var entry = entries[i];
             if (entry.TaskbarHwnd == IntPtr.Zero || entry.TrayMask > 31 || entry.Flags > 31 ||
-                entry.KeepPinned > 10 || entry.AccentState > 4)
+                entry.KeepPinned > 10 || entry.AccentState > 4 || entry.IdentityMask > 15)
                 return false;
             var span = bytes.AsSpan(8 + 40 * i, 40);
             BinaryPrimitives.WriteUInt64LittleEndian(span[..8], unchecked((ulong)entry.TaskbarHwnd.ToInt64()));
@@ -52,7 +52,7 @@ internal static class MonitorTapProtocol
             BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(24, 4), entry.KeepPinned);
             BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(28, 4), entry.AccentState);
             BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(32, 4), entry.AccentColor);
-            // Bytes 36..39 are reserved and remain zero.
+            BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(36, 4), entry.IdentityMask);
         }
 
         lock (Gate)

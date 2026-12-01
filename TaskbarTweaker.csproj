@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>TaskbarTweaker</AssemblyName>
-    <Version>1.8.0</Version>
+    <Version>1.9.0</Version>
     <!-- TaskbarTap.dll is x64 and loads into explorer, so the app must be x64 too. -->
     <PlatformTarget>x64</PlatformTarget>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -15,6 +15,9 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="tap\**" />
+    <!-- Compile-time UI Automation references for the on-demand stack picker.
+         The framework-dependent EXE still uses the same .NET Desktop Runtime. -->
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
     <None Include="tap\TaskbarTap.dll" Condition="'$(SkipTapBuild)' != 'true'" Link="TaskbarTap.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
   <Target Name="BuildTap" BeforeTargets="BeforeBuild" Condition="'$(SkipTapBuild)' != 'true'" Inputs="tap\TaskbarTap.cpp" Outputs="tap\TaskbarTap.dll">

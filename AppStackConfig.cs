@@ -7,6 +7,22 @@ sealed class AppStackConfig
     public int CompactAtPercent { get; set; } = 75;
     public List<AppStackGroup> Groups { get; set; } = [];
 
+    [JsonIgnore]
+    public int IdentityMask
+    {
+        get
+        {
+            if (!Enabled) return 0;
+            int mask = 0;
+            for (int i = 0; i < Math.Min(Groups?.Count ?? 0, 4); i++)
+                if (Groups![i].Enabled && Groups[i].Members is { Count: >= 2 }) mask |= 1 << i;
+            return mask;
+        }
+    }
+
+    [JsonIgnore]
+    public bool HasGroups => PackRanges() != 0 || IdentityMask != 0;
+
     // Four 10-bit slots: 5-bit zero-based start, then 5-bit count.
     // Invalid or overlapping ranges fail closed and are omitted.
     [JsonIgnore]
@@ -15,13 +31,17 @@ sealed class AppStackConfig
     public ulong PackRanges()
     {
         ulong packed = 0;
-        int slot = 0;
-        foreach (var group in ValidPackedGroups())
+        var occupied = new bool[32];
+        for (int slot = 0; slot < Math.Min(Groups?.Count ?? 0, 4); slot++)
         {
+            var group = Groups![slot];
+            if (!group.Enabled || group.Members is { Count: > 0 }) continue;
             int start = group.Start - 1;
             int count = group.Count;
+            if (start < 0 || start >= 32 || count < 2 || count > 31 || start + count > 32 ||
+                Enumerable.Range(start, count).Any(index => occupied[index])) continue;
+            for (int index = start; index < start + count; index++) occupied[index] = true;
             packed |= ((ulong)(uint)start | ((ulong)(uint)count << 5)) << (slot * 10);
-            slot++;
         }
         return packed;
     }
@@ -34,7 +54,7 @@ sealed class AppStackConfig
         foreach (var group in Groups ?? [])
         {
             if (accepted.Count >= 4) break;
-            if (!group.Enabled) continue;
+            if (!group.Enabled || group.Members is { Count: > 0 }) continue;
             int start = group.Start - 1;
             int count = group.Count;
             if (start < 0 || start >= 32 || count < 2 || count > 31 || start + count > 32 ||
@@ -61,9 +81,28 @@ sealed class AppStackConfig
             return false;
         }
         var occupied = new bool[32];
+        var appIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var group in Groups)
         {
             if (!group.Enabled) continue;
+            if (group.Members is { Count: > 0 })
+            {
+                if (group.Members.Count is < 2 or > 12 || group.Members.Any(member =>
+                    string.IsNullOrWhiteSpace(member.AppId) || member.AppId.Length > 256))
+                {
+                    reason = Localization.T($"{group.Name}: choose 2–12 taskbar apps.",
+                        $"{group.Name}: Wähle 2–12 Taskbar-Apps.");
+                    return false;
+                }
+                foreach (var member in group.Members)
+                {
+                    if (appIds.Add(member.AppId)) continue;
+                    reason = Localization.T($"{group.Name}: an app is already in another stack.",
+                        $"{group.Name}: Eine App ist bereits in einem anderen Stapel.");
+                    return false;
+                }
+                continue;
+            }
             int start = group.Start - 1;
             int count = group.Count;
             if (start < 0 || start >= 32 || count < 2 || count > 31 || start + count > 32)
@@ -93,6 +132,7 @@ sealed class AppStackGroup
     public int Start { get; set; } = 1; // 1-based position in Windows pin order
     public int Count { get; set; } = 2;
     public List<string> LaunchPaths { get; set; } = [];
+    public List<StackAppMember> Members { get; set; } = [];
 
     public AppStackGroup Copy() => new()
     {
@@ -101,6 +141,16 @@ sealed class AppStackGroup
         Name = Name,
         Start = Start,
         Count = Count,
-        LaunchPaths = [.. (LaunchPaths ?? [])]
+        LaunchPaths = [.. (LaunchPaths ?? [])],
+        Members = (Members ?? []).Select(member => member.Copy()).ToList()
     };
+}
+
+sealed class StackAppMember
+{
+    public string AppId { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string? LaunchPath { get; set; }
+
+    public StackAppMember Copy() => new() { AppId = AppId, Name = Name, LaunchPath = LaunchPath };
 }

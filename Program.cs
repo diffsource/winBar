@@ -99,7 +99,7 @@ static class Taskbar
     static long nextPinnedRefresh;
 
     // Class name carries a version: an older TaskbarTap.dll still loaded in explorer does not know newer messages.
-    static IntPtr TapWindow() => FindWindowEx(new IntPtr(-3), IntPtr.Zero, "TaskbarTweakerTap9", null); // HWND_MESSAGE
+    static IntPtr TapWindow() => FindWindowEx(new IntPtr(-3), IntPtr.Zero, "TaskbarTweakerTap15", null); // HWND_MESSAGE
     public static IntPtr NativeTapWindow => TapWindow();
     static IntPtr lastBrushWindow;
     static int lastBrushState = -1, lastBrushColor;
@@ -266,7 +266,7 @@ static class Taskbar
             }
             return;
         }
-        if (lastTapWindow != IntPtr.Zero) MonitorTapProtocol.Invalidate();
+        if (lastTapWindow != IntPtr.Zero) { MonitorTapProtocol.Invalidate(); IdentityStackProtocol.Invalidate(); }
         lastTapWindow = IntPtr.Zero;
         lastPreviewRegisteredWindow = IntPtr.Zero;
         if ((!requireHelper && !hideBackground && trayMask == 0 && !hidePinned && stackRanges == 0) ||
@@ -594,12 +594,12 @@ class MainForm : Form
             ulong spans = stacks.PackRanges();
             bool hidePinned = layout?.NativePinnedEnabled == true ? layout.HidePinnedUntilAlt && !altDown :
                 s.HidePinnedUntilAlt && !pinnedRevealed;
-            if (spans != 0) hidePinned = false;
+            if (spans != 0 || stacks.IdentityMask != 0) hidePinned = false;
             uint keepPinned = (uint)(layout?.NativePinnedEnabled == true ? Math.Clamp(layout.KeepPinnedCount, 0, 5) : s.KeepPinnedCount);
             uint flags = (uint)((style > 0 ? 1 : 0) | (hidePinned ? 2 : 0) | (altDown ? 4 : 0) |
                 (pointerOnBar ? 8 : 0) | (stackCollapseActive ? 16 : 0));
             entries.Add(new MonitorTapEntry(bar.Handle, spans, trayMask, flags, keepPinned,
-                (uint)accentState, unchecked((uint)accentColor)));
+                (uint)accentState, unchecked((uint)accentColor), (uint)stacks.IdentityMask));
         }
         return MonitorTapProtocol.Send(tap, entries);
     }
@@ -642,7 +642,7 @@ class MainForm : Form
         var exportTheme = new ModernButton { Text = "Design teilen…", AutoSize = true };
         exportTheme.Click += (_, _) =>
         {
-            using var file = new SaveFileDialog { Filter = "winBar-Design (*.json)|*.json", FileName = "winbar-design.json" };
+            using var file = new System.Windows.Forms.SaveFileDialog { Filter = "winBar-Design (*.json)|*.json", FileName = "winbar-design.json" };
             if (file.ShowDialog(this) != DialogResult.OK) return;
             var name = Path.GetFileNameWithoutExtension(file.FileName);
             if (string.IsNullOrWhiteSpace(name)) name = "Eigenes Design";
@@ -657,7 +657,7 @@ class MainForm : Form
         var importTheme = new ModernButton { Text = "Design laden…", AutoSize = true };
         importTheme.Click += (_, _) =>
         {
-            using var file = new OpenFileDialog { Filter = "winBar-Design (*.json)|*.json", CheckFileExists = true };
+            using var file = new System.Windows.Forms.OpenFileDialog { Filter = "winBar-Design (*.json)|*.json", CheckFileExists = true };
             if (file.ShowDialog(this) != DialogResult.OK) return;
             try
             {
@@ -852,7 +852,7 @@ class MainForm : Form
         previewEntrance.Click += (_, _) => entrancePreview.Play(s.EntranceAnimation, s.EntranceDurationMs);
         Add(previewEntrance);
         Section("Icon hover", "Icon-Hover");
-        var hoverAnimation = Combo("Hover animation", ["Off", "Gentle zoom", "Lift", "Quick pop"], s.HoverAnimation);
+        var hoverAnimation = Combo("Hover animation", ["Off", "Magnify", "Lift", "Quick pop"], s.HoverAnimation);
         hoverAnimation.SelectedIndexChanged += (_, _) =>
         {
             if (reverting) return;
@@ -939,7 +939,8 @@ class MainForm : Form
             nextVisualRefresh = 0;
         };
         Add(stackSettings);
-        Add(new Label { Text = "Bis zu vier Stapel aus benachbarten Windows-Pins. Der erste Pin öffnet den Stapel bei Hover; laufende Apps bleiben sichtbar.", AutoSize = true, ForeColor = SystemColors.GrayText });
+        Add(new Label { Text = Localization.T("Drag one taskbar app onto another to create a stack, or select open apps in the editor. Hover the anchor to reveal members.",
+            "Ziehe eine Taskbar-App auf eine andere oder wähle offene Apps im Editor. Hover zeigt die Mitglieder."), AutoSize = true, ForeColor = SystemColors.GrayText });
         pinned.Enabled = !s.AppStacks.Enabled;
         favorites.Enabled = !s.AppStacks.Enabled && s.HidePinnedUntilAlt;
         Section("Folder shelf", "Ordnerstapel");
@@ -1241,7 +1242,7 @@ class MainForm : Form
         {
             var profile = s.Profiles[profileSlot.SelectedIndex];
             if (profile == null) { MessageBox.Show("Speichere zuerst die aktuelle Ansicht in diesem Profil.", Text); return; }
-            using var pick = new SaveFileDialog { Filter = "winBar-Profil (*.json)|*.json", FileName = profileSlot.SelectedIndex == 0 ? "winbar-arbeit.json" : "winbar-privat.json" };
+            using var pick = new System.Windows.Forms.SaveFileDialog { Filter = "winBar-Profil (*.json)|*.json", FileName = profileSlot.SelectedIndex == 0 ? "winbar-arbeit.json" : "winbar-privat.json" };
             if (pick.ShowDialog(this) != DialogResult.OK) return;
             try { File.WriteAllText(pick.FileName, JsonSerializer.Serialize(profile, new JsonSerializerOptions { WriteIndented = true })); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -1249,7 +1250,7 @@ class MainForm : Form
         };
         importProfile.Click += (_, _) =>
         {
-            using var pick = new OpenFileDialog { Filter = "winBar-Profil (*.json)|*.json", CheckFileExists = true };
+            using var pick = new System.Windows.Forms.OpenFileDialog { Filter = "winBar-Profil (*.json)|*.json", CheckFileExists = true };
             if (pick.ShowDialog(this) != DialogResult.OK) return;
             try
             {
@@ -1507,27 +1508,29 @@ class MainForm : Form
             altButton.Update(!s.HideTaskbar);
             bool altDown = AltSettingsButton.AltDown;
             ulong stackRanges = s.AppStacks.PackRanges();
+            bool hasStacks = s.AppStacks.HasGroups;
             bool anyRightPeek = RightAreaModes.HasPeek(s.RightModes!) ||
                 s.MonitorLayouts.Any(layout => layout.NativeVisibilityEnabled && layout.RightModes is { Length: 4 } modes && RightAreaModes.HasPeek(modes));
-            var bars = (pinnedRevealed || s.HidePinnedUntilAlt || stackRanges != 0 || anyRightPeek) ? Taskbar.VisibleBounds().ToArray() : [];
+            var bars = (pinnedRevealed || s.HidePinnedUntilAlt || hasStacks || anyRightPeek) ? Taskbar.VisibleBounds().ToArray() : [];
             var pointer = Cursor.Position;
             if (altDown) pinnedRevealed = true;
             else if (pinnedRevealed && !bars.Any(r => r.Contains(pointer))) pinnedRevealed = false;
-            bool pinnedHidden = stackRanges == 0 && s.HidePinnedUntilAlt && !pinnedRevealed;
+            bool pinnedHidden = !hasStacks && s.HidePinnedUntilAlt && !pinnedRevealed;
             bool nearRight = RightAreaModes.HasMousePeek(s.RightModes!) && bars.Any(r => NearRightArea(r, pointer));
             bool overRevealedTray = bars.Any(r => NearRightArea(r, pointer));
             RightAreaModes.UpdateAltReveal(ref rightRevealed, ref rightRevealUntil,
                 altDown, overRevealedTray, now);
             int effectiveTrayMask = presentationMode ? 31 : RightAreaModes.HiddenMask(s.RightModes!, rightRevealed, nearRight);
             programHider.SetFocusLens(s.FocusLens, altDown, Taskbar.ForegroundWindow);
-            if (stackRanges != 0 && now >= nextStackDensity)
+            if (hasStacks && now >= nextStackDensity)
             {
                 nextStackDensity = now + 2000;
                 if (!s.AppStacks.AutoCompact) stackCollapseActive = true;
                 else
                 {
                     int width = bars.Where(bar => bar.Width > bar.Height * 3).Select(bar => bar.Width).DefaultIfEmpty(0).Max();
-                    int pins = s.AppStacks.Groups.Where(group => group.Enabled).Select(group => group.Start + group.Count - 1).DefaultIfEmpty(0).Max();
+                    int pins = s.AppStacks.Groups.Where(group => group.Enabled && group.Members.Count == 0)
+                        .Select(group => group.Start + group.Count - 1).DefaultIfEmpty(0).Max();
                     int estimated = pins * 44 + AppWindows.List().Count * 44 + 270;
                     int percent = width > 0 ? estimated * 100 / width : 0;
                     int threshold = Math.Clamp(s.AppStacks.CompactAtPercent, 45, 95);
@@ -1535,8 +1538,9 @@ class MainForm : Form
                     else if (percent <= threshold - 8) stackCollapseActive = false;
                 }
             }
-            int stackFlags = stackRanges == 0 ? 0 :
-                (altDown ? 1 : 0) | (bars.Any(bar => bar.Contains(pointer)) ? 2 : 0) | (stackCollapseActive ? 4 : 0);
+            int stackFlags = !hasStacks ? 0 :
+                (altDown ? 1 : 0) | (bars.Any(bar => bar.Contains(pointer)) ? 2 : 0) |
+                (stackCollapseActive ? 4 : 0) | (s.AppStacks.IdentityMask << 3);
             bool maximized = Taskbar.ActiveWindowMaximized;
             if (now >= nextVisualRefresh || pinnedHidden != lastPinnedHidden || maximized != lastMaximized ||
                 effectiveTrayMask != lastEffectiveTrayMask || stackRanges != appliedStackRanges || stackFlags != appliedStackFlags)
@@ -1549,8 +1553,9 @@ class MainForm : Form
                 appliedStackFlags = stackFlags;
                 int activeStyle = s.ContextStyle && maximized ? s.MaximizedStyle : s.Style;
                 Taskbar.Tap(activeStyle > 0, effectiveTrayMask, pinnedHidden, s.KeepPinnedCount,
-                    stackRanges, stackFlags, HasNativeLayoutOverrides() || s.HoverAnimation != 0 || s.EntranceAnimation != 0);
+                    stackRanges, stackFlags, HasNativeLayoutOverrides() || hasStacks || s.HoverAnimation != 0 || s.EntranceAnimation != 0);
                 Taskbar.SetHoverAnimation(s.HoverAnimation);
+                IdentityStackProtocol.Send(Taskbar.NativeTapWindow, s.AppStacks);
                 var foreground = Taskbar.ForegroundWindow;
                 var foregroundScreen = foreground == IntPtr.Zero ? null : Screen.FromHandle(foreground);
                 int? appTint = s.AppAccent || s.MonitorLayouts.Any(layout => layout.AppAccent)
@@ -1630,6 +1635,13 @@ class MainForm : Form
     protected override void WndProc(ref Message message)
     {
         if ((uint)message.Msg == Program.ExitMessage && Program.ExitMessage != 0) { ExitApp(); return; }
+        if (message.Msg == 0x004A && IdentityStackProtocol.TryReadDrop(message.LParam, out var barHandle,
+            out var dropPoint, out var sourceId, out var targetId))
+        {
+            message.Result = (IntPtr)1;
+            BeginInvoke(new Action(() => CreateStackFromDrag(barHandle, dropPoint, sourceId, targetId)));
+            return;
+        }
         if (message.Msg == 0x8005)
         {
             int payload = message.LParam.ToInt32();
@@ -1643,6 +1655,76 @@ class MainForm : Form
             nextVisualRefresh = 0;
         }
         base.WndProc(ref message);
+    }
+
+    void CreateStackFromDrag(IntPtr barHandle, Point dropPoint, string sourceId, string targetId)
+    {
+        if (exiting || s.HideTaskbar || presentationMode) return;
+        var bar = MonitorTaskbars.Enumerate().FirstOrDefault(candidate => candidate.Handle == barHandle);
+        if (bar == null) return;
+        var candidates = TaskbarAppDiscovery.List(barHandle);
+        if (targetId.Length == 0)
+        {
+            var matches = candidates.Where(app => app.Bounds.Contains(dropPoint) &&
+                !string.Equals(app.AppId, sourceId, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (matches.Count != 1) return;
+            targetId = matches[0].AppId;
+        }
+        if (string.Equals(sourceId, targetId, StringComparison.OrdinalIgnoreCase)) return;
+        var available = candidates.ToDictionary(app => app.AppId, StringComparer.OrdinalIgnoreCase);
+        if (!available.TryGetValue(sourceId, out var source) || !available.TryGetValue(targetId, out var target)) return;
+        var config = s.AppStacks.Copy();
+        var sourceGroup = config.Groups.FirstOrDefault(group => group.Members.Any(member =>
+            string.Equals(member.AppId, sourceId, StringComparison.OrdinalIgnoreCase)));
+        var targetGroup = config.Groups.FirstOrDefault(group => group.Members.Any(member =>
+            string.Equals(member.AppId, targetId, StringComparison.OrdinalIgnoreCase)));
+        if (sourceGroup != null && ReferenceEquals(sourceGroup, targetGroup)) return;
+        StackAppMember Member(TaskbarApp app) => new() { AppId = app.AppId, Name = app.Name, LaunchPath = app.LaunchPath };
+        AppStackGroup stack;
+        if (targetGroup != null)
+        {
+            stack = targetGroup;
+            if (sourceGroup != null)
+            {
+                foreach (var member in sourceGroup.Members)
+                    if (!targetGroup.Members.Any(existing => string.Equals(existing.AppId, member.AppId, StringComparison.OrdinalIgnoreCase)))
+                        targetGroup.Members.Add(member.Copy());
+                config.Groups.Remove(sourceGroup);
+            }
+            else targetGroup.Members.Add(Member(source));
+        }
+        else if (sourceGroup != null)
+        {
+            stack = sourceGroup;
+            sourceGroup.Members.Add(Member(target));
+        }
+        else
+        {
+            if (config.Groups.Count >= 4) return;
+            stack = new AppStackGroup
+            {
+                Name = $"{target.Name} + {source.Name}",
+                Members = [Member(target), Member(source)]
+            };
+            config.Groups.Add(stack);
+        }
+        stack.Enabled = true;
+        config.Enabled = true;
+        foreach (var group in config.Groups)
+            if (group.Members.Count >= 2)
+                group.LaunchPaths = group.Members.Select(member => member.LaunchPath).OfType<string>()
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (!config.IsValid(out _)) return;
+        s.AppStacks = config;
+        var layout = MonitorLayouts.ForScreen(bar.Screen, s.MonitorLayouts);
+        if (layout?.NativeStacksEnabled == true)
+        {
+            layout.VisibleStackIds ??= [];
+            string id = stack.Id.ToString("N");
+            if (!layout.VisibleStackIds.Contains(id, StringComparer.OrdinalIgnoreCase)) layout.VisibleStackIds.Add(id);
+        }
+        s.Save();
+        nextVisualRefresh = nextMonitorRefresh = 0;
     }
 
     void OnStackPreviewHover(IntPtr ownerBar, int slot, bool entered)
@@ -1661,13 +1743,18 @@ class MainForm : Form
             var visible = (layout.VisibleStackIds ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var item in config.Groups) item.Enabled = visible.Contains(item.Id.ToString("N"));
         }
-        var groups = config.ValidPackedGroups();
-        if ((uint)slot >= (uint)groups.Count || !config.Enabled || s.HideTaskbar || presentationMode)
+        if ((uint)slot >= (uint)config.Groups.Count || !config.Enabled || s.HideTaskbar || presentationMode ||
+            !config.Groups[slot].Enabled)
         {
             stackPreview?.ScheduleClose();
             return;
         }
-        var group = groups[slot];
+        var group = config.Groups[slot];
+        if (group.LaunchPaths.Count == 0)
+        {
+            stackPreview?.ScheduleClose();
+            return; // Native hover still expands every member button.
+        }
         if (stackPreview is { IsDisposed: false } && stackPreview.GroupId == group.Id &&
             stackPreviewBar == ownerBar && stackPreviewSlot == slot)
         {

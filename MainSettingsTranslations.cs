@@ -56,7 +56,7 @@ internal static class MainSettingsTranslations
             ("First 5 icons", "Erste 5 Symbole"),
             ("Place favorites first among your Windows pinned apps. Running apps stay visible. Alt reveals the rest until the pointer leaves the taskbar.", "Ordne deine Favoriten in Windows an den Anfang der angehefteten Apps. Laufende Apps bleiben sichtbar. Mit Alt erscheinen die übrigen Symbole, bis die Maus die Taskleiste verlässt."),
             ("Hover animation", "Hover-Animation"),
-            ("Gentle zoom", "Sanft vergrößern"),
+            ("Magnify", "Vergrößern"),
             ("Lift", "Anheben"),
             ("Quick pop", "Kurzer Pop"),
             ("The effect runs only while an app icon is hovered and follows Windows reduced-motion settings.", "Der Effekt läuft nur beim Hover über App-Icons und beachtet die Windows-Einstellung für reduzierte Bewegung."),

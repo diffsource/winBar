@@ -2,7 +2,7 @@
 // Windows 11 draws the taskbar background in XAML. This DLL can replace its fill
 // with a native AcrylicBrush or fade it out for window-level accent styles.
 // It can also collapse parts of the system tray (clock, quick settings, ...).
-// Control: message-only window "TaskbarTweakerTap9".
+// Control: message-only window "TaskbarTweakerTap15".
 //   WM_APP:     wParam 1 = hide background, 0 = restore. Reply: number of background elements found.
 //   WM_APP + 1: wParam = bit mask of kParts to hide. Reply: number of tray elements found.
 //   WM_APP + 2: wParam bit 0 = hide pinned-only buttons, high bits = first N pinned buttons to keep.
@@ -45,12 +45,16 @@
 #include <winrt/Windows.UI.ViewManagement.h>
 #include <winrt/Windows.Foundation.Numerics.h>
 #include <chrono>
+#include <atomic>
+#include <array>
 #include <cstdint>
 #include <cmath>
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <utility>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -105,6 +109,7 @@ struct PinnedItem
     bool hiddenByUs = false; // touched only on the button's UI thread
     int stackIndex = -1; // UI thread: set by ApplyPinned for PointerEntered
     void* rootIdentity = nullptr;
+    std::wstring appId; // TaskListButton AutomationId, stable across reorder and open/close
     bool hovering = false; // UI thread only
     bool hoverPrepared = false;
     bool hoverUnavailable = false;
@@ -123,7 +128,7 @@ struct MonitorWireEntry
     uint32_t keepPinned;
     uint32_t accentState;
     uint32_t accentColor;
-    uint32_t reserved;
+    uint32_t identityMask; // enabled AppId groups, bits 0..3
 };
 #pragma pack(pop)
 static_assert(sizeof(MonitorWireEntry) == 40);
@@ -132,6 +137,7 @@ struct MonitorConfig
 {
     HWND taskbar = nullptr;
     uint64_t stackRanges = 0;
+    uint32_t identityMask = 0;
     int trayMask = 0;
     bool hideBackground = false;
     bool hidePinned = false;
@@ -155,6 +161,8 @@ static int g_mask;
 static bool g_pinnedHidden;
 static int g_keepPinned;
 static uint64_t g_stackSpans;
+static uint32_t g_identityMask;
+static std::array<std::vector<std::wstring>, 4> g_identityGroups;
 static bool g_stackRevealAll;
 static bool g_stackCollapseActive;
 static int g_hoveredStack = -1;
@@ -163,7 +171,22 @@ static void* g_hoveredRoot;
 static HWND g_hoverReceiver;
 static HWND g_wnd;
 static int g_hoverMode;
+struct StackDrag
+{
+    std::wstring sourceId;
+    HWND bar = nullptr;
+    POINT start{};
+    uint64_t started = 0;
+    std::wstring lastTargetId;
+    RECT lastTargetBounds{};
+    bool active = false;
+};
+static StackDrag g_stackDrag;
 static std::unordered_map<void*, uint64_t> g_entranceGeneration;
+static std::atomic<int> g_entranceCalls{ 0 };
+static std::atomic<int> g_entranceStarted{ 0 };
+static std::atomic<int> g_entranceCompleted{ 0 };
+static std::atomic<int> g_entranceErrors{ 0 };
 
 static HWND const kAmbiguousOwner = reinterpret_cast<HWND>(static_cast<intptr_t>(-1));
 
@@ -212,6 +235,7 @@ static MonitorConfig ConfigForRoot(void* root)
     config.hidePinned = g_pinnedHidden;
     config.keepPinned = g_keepPinned;
     config.stackRanges = g_stackSpans;
+    config.identityMask = g_identityMask;
     config.revealStacks = g_stackRevealAll;
     config.collapseStacks = g_stackCollapseActive;
     config.pointerOnBar = true;
@@ -384,8 +408,8 @@ static void ApplyItem(std::shared_ptr<Item> const& item)
     catch (...) { item->changingFill = false; }
 }
 
-// Animate only the icon's composition visual; Explorer owns the surrounding
-// button layout and can continue its own pointer and running-state transitions.
+// Animate the icon panel after XAML layout. Explorer still owns its button
+// position and running-state transitions.
 static void ApplyHoverEffect(std::shared_ptr<PinnedItem> const& item, bool hovering)
 {
     item->hovering = hovering;
@@ -398,12 +422,17 @@ static void ApplyHoverEffect(std::shared_ptr<PinnedItem> const& item, bool hover
     try
     {
         if (mode != 0 && !winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled()) mode = 0;
+        if (mode != 0) Hosting::ElementCompositionPreview::SetIsTranslationEnabled(panel, true);
         auto visual = Hosting::ElementCompositionPreview::GetElementVisual(panel);
         if (!visual) return;
         if (mode == 0)
         {
             if (!item->hoverPrepared) return;
-            visual.StopAnimation(L"Scale");
+            try { visual.StopAnimation(L"Scale"); } catch (...) {}
+            if (item->appliedHoverMode != 0)
+            {
+                try { visual.StopAnimation(L"Translation"); } catch (...) {}
+            }
             visual.Scale(item->originalScale);
             visual.CenterPoint(item->originalCenter);
             item->hoverPrepared = false;
@@ -418,14 +447,30 @@ static void ApplyHoverEffect(std::shared_ptr<PinnedItem> const& item, bool hover
         }
         float width = static_cast<float>(panel.ActualWidth());
         float height = static_cast<float>(panel.ActualHeight());
-        visual.CenterPoint({ width / 2, mode == 2 ? height : height / 2, 0 });
-        float scale = !hovering ? 1.0f : mode == 1 ? 1.07f : mode == 2 ? 1.09f : 1.14f;
+        visual.CenterPoint({ width / 2, height / 2, 0 });
+        float scale = !hovering ? 1.0f : mode == 1 ? 1.24f : mode == 2 ? 1.11f : 1.18f;
         auto target = winrt::Windows::Foundation::Numerics::float3{
             item->originalScale.x * scale, item->originalScale.y * scale, item->originalScale.z };
-        auto animation = visual.Compositor().CreateVector3KeyFrameAnimation();
-        animation.InsertKeyFrame(1.0f, target);
-        animation.Duration(std::chrono::milliseconds(mode == 3 ? 120 : 180));
+        auto compositor = visual.Compositor();
+        auto easing = compositor.CreateCubicBezierEasingFunction({ 0.18f, 0.75f }, { 0.28f, 1.0f });
+        auto animation = compositor.CreateVector3KeyFrameAnimation();
+        if (hovering && mode == 3)
+            animation.InsertKeyFrame(0.55f, { item->originalScale.x * 1.38f,
+                item->originalScale.y * 1.38f, item->originalScale.z }, easing);
+        animation.InsertKeyFrame(1.0f, target, easing);
+        int durationMs = hovering ? (mode == 3 ? 240 : 205) : 160;
+        animation.Duration(std::chrono::milliseconds(durationMs));
         visual.StartAnimation(L"Scale", animation);
+        if (mode != 0 || item->appliedHoverMode != 0)
+        {
+            auto lift = compositor.CreateVector3KeyFrameAnimation();
+            float rise = !hovering ? 0.0f : mode == 1 ? -4.0f : mode == 2 ? -9.0f : -3.0f;
+            if (hovering && mode == 3)
+                lift.InsertKeyFrame(0.55f, { 0, -7.0f, 0 }, easing);
+            lift.InsertKeyFrame(1.0f, { 0, rise, 0 }, easing);
+            lift.Duration(std::chrono::milliseconds(durationMs));
+            visual.StartAnimation(L"Translation", lift);
+        }
         item->appliedHoverMode = mode;
     }
     catch (...)
@@ -434,10 +479,12 @@ static void ApplyHoverEffect(std::shared_ptr<PinnedItem> const& item, bool hover
     }
 }
 
-// The shell keeps ownership of the HWND position and hit testing. Animate only
-// its XAML root for a single reveal, then release the visual back to Explorer.
+// Explorer/XAML owns the root's Offset for layout and native taskbar motion.
+// Translation is a separate post-layout channel, so releasing our animation
+// cannot snap the shell's Offset back after the reveal.
 static void AnimateEntrance(std::shared_ptr<Item> const& item, int mode, int durationMs, uint64_t generation)
 {
+    ++g_entranceCalls;
     winrt::Windows::UI::Composition::Visual visual{ nullptr };
     winrt::Windows::UI::Composition::CompositionScopedBatch batch{ nullptr };
     bool moveStarted = false, fadeStarted = false;
@@ -450,17 +497,18 @@ static void AnimateEntrance(std::shared_ptr<Item> const& item, int mode, int dur
         if (!xamlRoot) return;
         auto content = xamlRoot.Content();
         if (!content) return;
+        bool move = mode == 1 || mode == 3;
+        if (move) Hosting::ElementCompositionPreview::SetIsTranslationEnabled(content, true);
         visual = Hosting::ElementCompositionPreview::GetElementVisual(content);
         if (!visual) return;
         auto compositor = visual.Compositor();
-        auto baseOffset = visual.Offset();
         float baseOpacity = visual.Opacity();
-        auto easing = compositor.CreateCubicBezierEasingFunction({ 0.16f, 1.0f }, { 0.30f, 1.0f });
+        auto easing = compositor.CreateCubicBezierEasingFunction({ 0.18f, 0.72f }, { 0.24f, 1.0f });
         batch = compositor.CreateScopedBatch(winrt::Windows::UI::Composition::CompositionBatchTypes::Animation);
-        bool move = mode == 1 || mode == 3;
-        bool fade = mode == 2 || mode == 3;
+        bool fade = mode >= 1;
         batch.Completed([visual, key = item.get(), generation, move, fade](auto const&, auto const&)
         {
+            ++g_entranceCompleted;
             bool current;
             {
                 std::lock_guard lock(g_lock);
@@ -470,7 +518,7 @@ static void AnimateEntrance(std::shared_ptr<Item> const& item, int mode, int dur
             if (!current) return;
             try
             {
-                if (move) visual.StopAnimation(L"Offset");
+                if (move) visual.StopAnimation(L"Translation");
                 if (fade) visual.StopAnimation(L"Opacity");
             }
             catch (...) {}
@@ -478,32 +526,32 @@ static void AnimateEntrance(std::shared_ptr<Item> const& item, int mode, int dur
         if (move)
         {
             auto motion = compositor.CreateVector3KeyFrameAnimation();
-            auto start = baseOffset;
-            start.y += mode == 3 ? 18.0f : 12.0f;
-            motion.InsertKeyFrame(0.0f, start);
-            motion.InsertKeyFrame(1.0f, baseOffset, easing);
+            motion.InsertKeyFrame(0.0f, { 0, mode == 3 ? 30.0f : 24.0f, 0 });
+            motion.InsertKeyFrame(1.0f, { 0, 0, 0 }, easing);
             motion.Duration(std::chrono::milliseconds(durationMs));
-            visual.StartAnimation(L"Offset", motion);
+            visual.StartAnimation(L"Translation", motion);
             moveStarted = true;
         }
         if (fade)
         {
             auto opacity = compositor.CreateScalarKeyFrameAnimation();
-            opacity.InsertKeyFrame(0.0f, mode == 3 ? baseOpacity * 0.25f : 0.0f);
+            opacity.InsertKeyFrame(0.0f, baseOpacity * (mode == 1 ? 0.45f : mode == 3 ? 0.20f : 0.0f));
             opacity.InsertKeyFrame(1.0f, baseOpacity, easing);
             opacity.Duration(std::chrono::milliseconds(durationMs));
             visual.StartAnimation(L"Opacity", opacity);
             fadeStarted = true;
         }
         batch.End();
+        ++g_entranceStarted;
     }
     catch (...)
     {
+        ++g_entranceErrors;
         // Never leave a half-started effect on Explorer's root visual.
         try { if (batch && !batch.IsEnded()) batch.End(); } catch (...) {}
         try
         {
-            if (visual && moveStarted) visual.StopAnimation(L"Offset");
+            if (visual && moveStarted) visual.StopAnimation(L"Translation");
             if (visual && fadeStarted) visual.StopAnimation(L"Opacity");
         }
         catch (...) {} // An unfamiliar Explorer template keeps its native reveal.
@@ -539,6 +587,8 @@ static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
     bool enabled;
     int keep;
     uint64_t spans;
+    uint32_t identityMask;
+    std::array<std::vector<std::wstring>, 4> identityGroups;
     bool revealAll;
     bool collapseActive;
     bool pointerOnBar;
@@ -551,12 +601,14 @@ static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
         enabled = config.hidePinned;
         keep = config.keepPinned;
         spans = config.stackRanges;
+        identityMask = config.identityMask;
+        if (identityMask) identityGroups = g_identityGroups;
         revealAll = config.revealStacks;
         collapseActive = config.collapseStacks;
         pointerOnBar = config.pointerOnBar;
         hoveredStack = g_hoveredStack;
         hoveredParent = g_hoveredParent;
-        if ((enabled && keep > 0) || spans)
+        if ((enabled && keep > 0) || spans || identityMask)
             for (auto const& other : g_pinnedItems)
                 if (other->parentIdentity == item->parentIdentity) siblings.push_back(other);
     }
@@ -592,12 +644,48 @@ static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
     int anchor = -1;
     int stackSize = 0;
     int stack = collapseActive && positionFound ? StackForPosition(position, spans, &anchor, &stackSize) : -1;
+    bool identityStack = false;
+    bool identityAnchor = false;
+    if (collapseActive && identityMask && !item->appId.empty())
+    {
+        for (int slot = 0; slot < 4; slot++)
+        {
+            if ((identityMask & (1u << slot)) == 0) continue;
+            auto const& members = identityGroups[slot];
+            bool containsItem = false;
+            for (auto const& id : members) if (_wcsicmp(id.c_str(), item->appId.c_str()) == 0) containsItem = true;
+            if (!containsItem) continue;
+            std::wstring firstPresent;
+            int present = 0;
+            bool ambiguous = false;
+            for (auto const& id : members)
+            {
+                int matches = 0;
+                for (auto const& sibling : siblings)
+                    if (sibling->button.get() && _wcsicmp(sibling->appId.c_str(), id.c_str()) == 0) matches++;
+                if (matches > 1) { ambiguous = true; break; }
+                if (matches == 1)
+                {
+                    if (firstPresent.empty()) firstPresent = id;
+                    present++;
+                }
+            }
+            if (!ambiguous && present >= 2)
+            {
+                stack = slot;
+                stackSize = present;
+                identityStack = true;
+                identityAnchor = _wcsicmp(firstPresent.c_str(), item->appId.c_str()) == 0;
+            }
+            break;
+        }
+    }
     item->stackIndex = stack;
     bool stackExpanded = revealAll || (pointerOnBar && stack >= 0 && stack == hoveredStack && item->parentIdentity == hoveredParent);
-    bool stackAnchor = stack >= 0 && position == anchor;
+    bool stackAnchor = stack >= 0 && (identityStack ? identityAnchor : position == anchor);
     // A stack anchor stays visible even when the on-demand pinned-app setting is enabled.
     bool hideOnDemand = enabled && pinnedOnly && pinnedBefore >= keep && !stackAnchor && !stackExpanded;
-    bool hideInStack = stack >= 0 && !stackAnchor && pinnedOnly && !stackExpanded;
+    bool hideInStack = stack >= 0 && !stackAnchor && (identityStack || pinnedOnly) && !stackExpanded;
     bool shouldHide = hideOnDemand || hideInStack;
     // The badge is part of the native icon panel, so it needs no separate window or timer.
     auto badge = item->stackBadge.get();
@@ -636,7 +724,7 @@ static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
         badge.Visibility(stackAnchor && !stackExpanded ? Visibility::Visible : Visibility::Collapsed);
         if (stackAnchor) badge.Child().as<winrt::Windows::UI::Xaml::Controls::TextBlock>().Text(winrt::to_hstring(stackSize));
     }
-    if (shouldHide && !item->hiddenByUs && button.Visibility() == Visibility::Visible)
+    if (shouldHide && button.Visibility() == Visibility::Visible)
     {
         ApplyHoverEffect(item, false);
         item->hiddenByUs = true;
@@ -666,12 +754,143 @@ static void RefreshTracked(void* root = nullptr)
         item->queue.TryEnqueue([item] { ApplyPinned(item); });
 }
 
+// Observe Explorer's existing drag gesture without capturing the pointer or
+// marking its XAML events handled. The drop is accepted only on another button
+// in the same taskbar; no global mouse hook or idle timer is installed.
+static void FinishStackDrag(std::shared_ptr<PinnedItem> const& released)
+{
+    POINT point{};
+    if (!GetCursorPos(&point)) return;
+    StackDrag drag;
+    HWND receiver = nullptr;
+    {
+        std::lock_guard lock(g_lock);
+        if (!g_stackDrag.active) return;
+        drag = g_stackDrag;
+        g_stackDrag.active = false;
+        receiver = g_hoverReceiver;
+    }
+    // Explorer's auto-hide HWND can remain offscreen while its XAML icon is
+    // visually on the display. Compare monitors, then require a real icon hit.
+    if (!IsWindow(drag.bar) || MonitorFromPoint(point, MONITOR_DEFAULTTONULL) !=
+        MonitorFromWindow(drag.bar, MONITOR_DEFAULTTONEAREST))
+        return;
+    int dx = point.x - drag.start.x, dy = point.y - drag.start.y;
+    if (!receiver || !IsWindow(receiver)) return;
+    if (dx * dx + dy * dy < 24 * 24 || GetTickCount64() - drag.started > 5000)
+        return;
+    std::wstring target;
+    if (!released->appId.empty() && _wcsicmp(released->appId.c_str(), drag.sourceId.c_str()) != 0)
+    {
+        try
+        {
+            auto button = released->button.get();
+            if (button && button.Visibility() == Visibility::Visible)
+            {
+                auto peer = winrt::Windows::UI::Xaml::Automation::Peers::FrameworkElementAutomationPeer::CreatePeerForElement(button);
+                if (peer)
+                {
+                    auto box = peer.GetBoundingRectangle();
+                    if (box.Width > 0 && box.Height > 0 && point.x >= box.X && point.y >= box.Y &&
+                        point.x < box.X + box.Width && point.y < box.Y + box.Height) target = released->appId;
+                }
+            }
+        }
+        catch (...) {} // Explorer can rebuild a button while dragging.
+    }
+    if (target.empty() && !drag.lastTargetId.empty())
+    {
+        auto const& box = drag.lastTargetBounds;
+        if (box.right > box.left && box.bottom > box.top && point.x >= box.left - 80 && point.x < box.right + 80 &&
+            point.y >= box.top - 30 && point.y < box.bottom + 30) target = drag.lastTargetId;
+    }
+    // The managed receiver gets one last bounded UIA hit test if needed.
+    std::thread([receiver, bar = drag.bar, point, source = std::move(drag.sourceId), target = std::move(target)]
+    {
+        if (!IsWindow(receiver)) return;
+        if (source.size() > 256 || target.size() > 256) return;
+        std::vector<uint8_t> payload(4 + 8 + 8 + 2 + source.size() * sizeof(wchar_t) + 2 + target.size() * sizeof(wchar_t));
+        auto cursor = payload.data();
+        uint32_t version = 2;
+        uint64_t barValue = reinterpret_cast<uint64_t>(bar);
+        int32_t x = point.x, y = point.y;
+        uint16_t sourceLength = static_cast<uint16_t>(source.size());
+        uint16_t targetLength = static_cast<uint16_t>(target.size());
+        std::memcpy(cursor, &version, 4); cursor += 4;
+        std::memcpy(cursor, &barValue, 8); cursor += 8;
+        std::memcpy(cursor, &x, 4); cursor += 4;
+        std::memcpy(cursor, &y, 4); cursor += 4;
+        std::memcpy(cursor, &sourceLength, 2); cursor += 2;
+        std::memcpy(cursor, source.data(), source.size() * sizeof(wchar_t)); cursor += source.size() * sizeof(wchar_t);
+        std::memcpy(cursor, &targetLength, 2); cursor += 2;
+        std::memcpy(cursor, target.data(), target.size() * sizeof(wchar_t));
+        COPYDATASTRUCT data{ 0x57424431, static_cast<DWORD>(payload.size()), payload.data() }; // WBD1
+        DWORD_PTR reply = 0;
+        SendMessageTimeoutW(receiver, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK, 300, &reply);
+    }).detach();
+}
+
 static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
 {
     if (msg == WM_COPYDATA)
     {
         auto copy = reinterpret_cast<COPYDATASTRUCT const*>(l);
-        if (!copy || copy->dwData != 0x57424D36 || !copy->lpData || copy->cbData < 8) return FALSE;
+        if (!copy || !copy->lpData || copy->cbData < 8) return FALSE;
+        if (copy->dwData == 0x57425331) // WBS1: four length-prefixed AppUserModel ID groups
+        {
+            if (copy->cbData > 16384) return FALSE;
+            auto cursor = static_cast<uint8_t const*>(copy->lpData);
+            auto end = cursor + copy->cbData;
+            uint32_t version = 0, count = 0;
+            std::memcpy(&version, cursor, 4); cursor += 4;
+            std::memcpy(&count, cursor, 4); cursor += 4;
+            if (version != 1 || count != 4) return FALSE;
+            std::array<std::vector<std::wstring>, 4> parsed;
+            std::vector<std::wstring> seen;
+            for (auto& group : parsed)
+            {
+                if (end - cursor < 2) return FALSE;
+                uint16_t members = 0;
+                std::memcpy(&members, cursor, 2); cursor += 2;
+                if (members != 0 && (members < 2 || members > 12)) return FALSE;
+                for (uint16_t i = 0; i < members; i++)
+                {
+                    if (end - cursor < 2) return FALSE;
+                    uint16_t length = 0;
+                    std::memcpy(&length, cursor, 2); cursor += 2;
+                    if (length == 0 || length > 256 || end - cursor < length * sizeof(wchar_t)) return FALSE;
+                    std::wstring id(length, L'\0');
+                    std::memcpy(id.data(), cursor, length * sizeof(wchar_t));
+                    cursor += length * sizeof(wchar_t);
+                    if (id.find(L'\0') != std::wstring::npos) return FALSE;
+                    for (auto const& existing : seen)
+                        if (_wcsicmp(existing.c_str(), id.c_str()) == 0) return FALSE;
+                    seen.push_back(id);
+                    group.push_back(std::move(id));
+                }
+            }
+            if (cursor != end) return FALSE;
+            HWND receiver = nullptr, bar = nullptr;
+            int leave = -1;
+            {
+                std::lock_guard lock(g_lock);
+                g_identityGroups.swap(parsed);
+                if (g_hoveredStack >= 0)
+                {
+                    receiver = g_hoverReceiver;
+                    bar = OwnerForRoot(g_hoveredRoot);
+                    leave = g_hoveredStack;
+                    g_hoveredStack = -1;
+                    g_hoveredParent = nullptr;
+                    g_hoveredRoot = nullptr;
+                }
+            }
+            PostStackHover(receiver, bar, leave, false);
+            RefreshTracked();
+            return TRUE;
+        }
+        if (copy->dwData != 0x57424D36) return FALSE;
         auto bytes = static_cast<uint8_t const*>(copy->lpData);
         uint32_t version = 0, count = 0;
         std::memcpy(&version, bytes, 4);
@@ -687,13 +906,14 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
             wchar_t name[64]{};
             if (!IsWindow(bar) || !GetClassNameW(bar, name, 64) ||
                 (wcscmp(name, L"Shell_TrayWnd") && wcscmp(name, L"Shell_SecondaryTrayWnd")) ||
-                entry.reserved != 0 || entry.accentState > 4 ||
+                (entry.identityMask & ~15u) != 0 || entry.accentState > 4 ||
                 (entry.flags & ~31u) != 0 || (entry.trayMask & ~31u) != 0 ||
                 entry.keepPinned > 10) return FALSE;
             for (auto const& existing : parsed) if (existing.taskbar == bar) return FALSE;
             MonitorConfig config;
             config.taskbar = bar;
             config.stackRanges = SanitizeSpans(entry.stackRanges);
+            config.identityMask = entry.identityMask;
             config.trayMask = static_cast<int>(entry.trayMask);
             config.hideBackground = (entry.flags & 1) != 0;
             config.hidePinned = (entry.flags & 2) != 0;
@@ -716,7 +936,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
             {
                 auto effective = ConfigForRoot(g_hoveredRoot);
                 if (count == 0 || !effective.pointerOnBar || !effective.collapseStacks ||
-                    !effective.stackRanges || effective.stackRanges != previous.stackRanges)
+                    (!effective.stackRanges && !effective.identityMask) ||
+                    effective.stackRanges != previous.stackRanges ||
+                    effective.identityMask != previous.identityMask)
                 {
                     leaveReceiver = g_hoverReceiver;
                     leaveTaskbar = OwnerForRoot(g_hoveredRoot);
@@ -795,6 +1017,17 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
             });
         return static_cast<LRESULT>(targets.size());
     }
+    if (msg == WM_APP + 10)
+    {
+        switch (w)
+        {
+        case 0: return g_entranceCalls.load();
+        case 1: return g_entranceStarted.load();
+        case 2: return g_entranceCompleted.load();
+        case 3: return g_entranceErrors.load();
+        default: return -1;
+        }
+    }
     if (msg == WM_APP + 2 || msg == WM_APP + 3)
     {
         std::vector<std::shared_ptr<PinnedItem>> items;
@@ -829,6 +1062,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
                 }
                 bool collapseActive = (l & 4) != 0;
                 g_stackSpans = accepted;
+                g_identityMask = (static_cast<uint32_t>(l) >> 3) & 15u;
                 g_stackRevealAll = (l & 1) != 0;
                 g_stackCollapseActive = collapseActive;
                 auto effective = ConfigForRoot(g_hoveredRoot);
@@ -838,6 +1072,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
                     if (config.taskbar == owner) { usesGlobal = false; break; }
                 if (g_hoveredStack >= 0 &&
                     (effective.stackRanges != previous.stackRanges ||
+                     effective.identityMask != previous.identityMask ||
                      effective.collapseStacks != previous.collapseStacks ||
                      (usesGlobal && (l & 2) == 0)))
                 {
@@ -877,7 +1112,7 @@ static void CreateControlWindow()
     WNDCLASSW wc{};
     wc.lpfnWndProc = WndProc;
     wc.hInstance = inst;
-    wc.lpszClassName = L"TaskbarTweakerTap9";
+    wc.lpszClassName = L"TaskbarTweakerTap15";
     RegisterClassW(&wc);
     g_wnd = CreateWindowExW(0, wc.lpszClassName, nullptr, 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, inst, nullptr);
 }
@@ -928,6 +1163,17 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
             item->parentIdentity = get_abi(Media::VisualTreeHelper::GetParent(button));
             item->queue = winrt::Windows::System::DispatcherQueue::GetForCurrentThread();
             item->rootIdentity = RootIdentity(button);
+            try
+            {
+                auto peer = winrt::Windows::UI::Xaml::Automation::Peers::FrameworkElementAutomationPeer::CreatePeerForElement(button);
+                if (peer)
+                {
+                    auto automationId = peer.GetAutomationId();
+                    if (automationId.size() > 7 && wcsncmp(automationId.c_str(), L"Appid: ", 7) == 0)
+                        item->appId.assign(automationId.c_str() + 7, automationId.size() - 7);
+                }
+            }
+            catch (...) {} // Unknown Explorer templates remain ungrouped.
             auto owner = OwnerFromElement(button);
             {
                 std::lock_guard lock(g_lock);
@@ -940,10 +1186,71 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
             {
                 if (auto current = weak.lock()) ApplyPinned(current);
             });
+            button.PointerPressed([weak](IInspectable const&, Input::PointerRoutedEventArgs const&)
+            {
+                auto current = weak.lock();
+                if (!current || current->appId.empty() || (GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) return;
+                POINT point{};
+                if (!GetCursorPos(&point)) return;
+                HWND bar = nullptr;
+                {
+                    std::lock_guard lock(g_lock);
+                    bar = OwnerForRoot(current->rootIdentity);
+                }
+                // A button can be tracked before the auto-hide taskbar has a
+                // visible bounding box. Resolve its owner again at press time.
+                if (!bar) bar = OwnerFromElement(current->button.get());
+                if (!bar)
+                {
+                    auto match = [&](HWND candidate)
+                    {
+                        RECT bounds{};
+                        if (candidate && GetWindowRect(candidate, &bounds) && PtInRect(&bounds, point))
+                            bar = bar ? kAmbiguousOwner : candidate;
+                    };
+                    match(FindWindowW(L"Shell_TrayWnd", nullptr));
+                    HWND secondary = nullptr;
+                    while ((secondary = FindWindowExW(nullptr, secondary, L"Shell_SecondaryTrayWnd", nullptr)) != nullptr)
+                        match(secondary);
+                }
+                if (!bar || bar == kAmbiguousOwner) return;
+                {
+                    std::lock_guard lock(g_lock);
+                    g_stackDrag = StackDrag{ current->appId, bar, point, GetTickCount64(), L"", RECT{}, true };
+                }
+            });
+            button.PointerReleased([weak](IInspectable const&, Input::PointerRoutedEventArgs const&)
+            {
+                if (auto current = weak.lock()) FinishStackDrag(current);
+            });
             button.PointerEntered([weak](IInspectable const&, Input::PointerRoutedEventArgs const&)
             {
                 auto current = weak.lock();
                 if (!current) return;
+                if (!current->appId.empty() && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0)
+                {
+                    try
+                    {
+                        auto peer = winrt::Windows::UI::Xaml::Automation::Peers::FrameworkElementAutomationPeer::CreatePeerForElement(current->button.get());
+                        if (peer)
+                        {
+                            auto box = peer.GetBoundingRectangle();
+                            RECT targetBounds{ static_cast<LONG>(box.X), static_cast<LONG>(box.Y),
+                                static_cast<LONG>(box.X + box.Width), static_cast<LONG>(box.Y + box.Height) };
+                            POINT center{ (targetBounds.left + targetBounds.right) / 2,
+                                (targetBounds.top + targetBounds.bottom) / 2 };
+                            std::lock_guard lock(g_lock);
+                            if (g_stackDrag.active && _wcsicmp(g_stackDrag.sourceId.c_str(), current->appId.c_str()) != 0 &&
+                                IsWindow(g_stackDrag.bar) && MonitorFromPoint(center, MONITOR_DEFAULTTONULL) ==
+                                MonitorFromWindow(g_stackDrag.bar, MONITOR_DEFAULTTONEAREST))
+                            {
+                                g_stackDrag.lastTargetId = current->appId;
+                                g_stackDrag.lastTargetBounds = targetBounds;
+                            }
+                        }
+                    }
+                    catch (...) {}
+                }
                 ApplyHoverEffect(current, true);
                 if (current->stackIndex < 0) return;
                 std::vector<std::shared_ptr<PinnedItem>> items;

@@ -8,6 +8,7 @@ sealed class StackSettingsDialog : Form
     readonly Button add;
     readonly Button save;
     readonly Label status;
+    readonly CheckBox enabledToggle;
 
     public AppStackConfig Config { get; private set; }
 
@@ -49,9 +50,9 @@ sealed class StackSettingsDialog : Form
 
         var options = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(242, 246, 251) };
         layout.Controls.Add(options, 0, 1);
-        var enabled = new CheckBox { Text = Localization.T("Use app stacks", "App-Stapel verwenden"), Checked = draft.Enabled, AutoSize = true, Location = new Point(25, 14) };
-        enabled.CheckedChanged += (_, _) => { draft.Enabled = enabled.Checked; preview.Invalidate(); ValidateDraft(); };
-        options.Controls.Add(enabled);
+        enabledToggle = new CheckBox { Text = Localization.T("Use app stacks", "App-Stapel verwenden"), Checked = draft.Enabled, AutoSize = true, Location = new Point(25, 14) };
+        enabledToggle.CheckedChanged += (_, _) => { draft.Enabled = enabledToggle.Checked; preview.Invalidate(); ValidateDraft(); };
+        options.Controls.Add(enabledToggle);
         var auto = new CheckBox { Text = Localization.T("Compact when the taskbar fills up", "Bei voller Taskleiste kompakt"), Checked = draft.AutoCompact, AutoSize = true, Location = new Point(25, 47) };
         options.Controls.Add(auto);
         var thresholdLabel = new Label { Text = Localization.T("At", "Ab"), AutoSize = true, Location = new Point(368, 49) };
@@ -67,8 +68,8 @@ sealed class StackSettingsDialog : Form
         threshold.ValueChanged += (_, _) => draft.CompactAtPercent = (int)threshold.Value;
         options.Controls.Add(new Label
         {
-            Text = Localization.T("Position 1 is the first pinned app. The first pin stays visible.\nAlt or hover reveals the others; running apps stay visible.",
-                "Position 1 ist die erste angeheftete App. Der erste Pin bleibt sichtbar.\nAlt oder Hover zeigt die übrigen; laufende Apps bleiben sichtbar."),
+            Text = Localization.T("Drag one taskbar icon onto another to make a stack, or select apps below.\nHover the stack to reveal its members; Alt reveals them too.",
+                "Ziehe ein Taskbar-Icon auf ein anderes oder wähle unten Apps aus.\nHover zeigt die Mitglieder des Stapels; Alt zeigt sie ebenfalls."),
             ForeColor = Color.FromArgb(80, 97, 122), Location = new Point(28, 76), Size = new Size(650, 72),
             Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top
         });
@@ -124,10 +125,17 @@ sealed class StackSettingsDialog : Form
     void AddGroup()
     {
         if (draft.Groups.Count >= 4) return;
-        int start = 1;
-        while (start <= 31 && draft.Groups.Any(group => start <= group.Start + group.Count - 1 && start + 1 >= group.Start)) start++;
-        if (start > 31) { status.Text = Localization.T("No free range for two apps.", "Kein freier Bereich für zwei Apps."); return; }
-        draft.Groups.Add(new AppStackGroup { Name = $"{Localization.T("Stack", "Stapel")} {draft.Groups.Count + 1}", Start = start });
+        using var picker = new RunningAppPickerDialog([]);
+        if (picker.ShowDialog(this) != DialogResult.OK) return;
+        enabledToggle.Checked = true;
+        var members = picker.SelectedMembers;
+        draft.Groups.Add(new AppStackGroup
+        {
+            Name = $"{Localization.T("Stack", "Stapel")} {draft.Groups.Count + 1}",
+            Members = members,
+            LaunchPaths = members.Select(member => member.LaunchPath).OfType<string>()
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList()
+        });
         RenderCards();
     }
 
@@ -169,49 +177,42 @@ sealed class StackSettingsDialog : Form
         card.Controls.Add(remove);
 
         card.Controls.Add(Caption("Name", 18, 43));
-        card.Controls.Add(Caption(Localization.T("Start position", "Startposition"), 247, 43));
-        card.Controls.Add(Caption(Localization.T("Count", "Anzahl"), 371, 43));
+        card.Controls.Add(Caption(Localization.T("Apps in stack", "Apps im Stapel"), 247, 43));
         var name = new TextBox { Text = group.Name, Location = new Point(18, 65), Width = 210 };
         name.TextChanged += (_, _) => { group.Name = name.Text; preview.Invalidate(); ValidateDraft(); };
         card.Controls.Add(name);
-        var start = new NumericUpDown { Minimum = 1, Maximum = 32, Value = Math.Clamp(group.Start, 1, 32), Location = new Point(247, 65), Width = 92 };
-        start.ValueChanged += (_, _) => { group.Start = (int)start.Value; preview.Invalidate(); ValidateDraft(); };
-        card.Controls.Add(start);
-        var count = new NumericUpDown { Minimum = 2, Maximum = 31, Value = Math.Clamp(group.Count, 2, 31), Location = new Point(371, 65), Width = 92 };
-        count.ValueChanged += (_, _) => { group.Count = (int)count.Value; preview.Invalidate(); ValidateDraft(); };
-        card.Controls.Add(count);
-
+        group.Members ??= [];
         group.LaunchPaths ??= [];
-        var paths = new Label { ForeColor = Color.FromArgb(70, 92, 122), Location = new Point(18, 108), Width = 270, Height = 24 };
-        void UpdatePaths() => paths.Text = Localization.T($"Launch all · {group.LaunchPaths.Count} files", $"Alle starten · {group.LaunchPaths.Count} Dateien");
+        var paths = new Label { ForeColor = Color.FromArgb(70, 92, 122), Location = new Point(247, 65), Width = 280, Height = 30,
+            AutoEllipsis = true };
+        void UpdatePaths()
+        {
+            if (group.Members.Count >= 2)
+                paths.Text = string.Join(" · ", group.Members.Select(member => member.Name));
+            else
+                paths.Text = Localization.T($"Legacy pinned positions {group.Start}–{group.Start + group.Count - 1}",
+                    $"Bisherige Pin-Positionen {group.Start}–{group.Start + group.Count - 1}");
+        }
         UpdatePaths();
         card.Controls.Add(paths);
-        var choose = new ModernButton { Text = Localization.T("Choose…", "Wählen…"), Location = new Point(292, 103), Size = new Size(145, 34), FlatStyle = FlatStyle.Flat };
+        var choose = new ModernButton { Text = Localization.T("Choose taskbar apps…", "Taskbar-Apps wählen…"), Location = new Point(18, 105), Size = new Size(190, 34), FlatStyle = FlatStyle.Flat };
         choose.FlatAppearance.BorderColor = Color.FromArgb(167, 190, 221);
         choose.Click += (_, _) =>
         {
-            using var picker = new OpenFileDialog
-            {
-                Title = Localization.T("Choose programs for Launch all", "Programme für Alle starten auswählen"),
-                Filter = Localization.T("Programs or shortcuts (*.exe;*.lnk)|*.exe;*.lnk", "Programme oder Verknüpfungen (*.exe;*.lnk)|*.exe;*.lnk"),
-                Multiselect = true, CheckFileExists = true
-            };
+            using var picker = new RunningAppPickerDialog(group.Members);
             if (picker.ShowDialog(this) != DialogResult.OK) return;
-            group.LaunchPaths = picker.FileNames
-                .Where(path => Path.IsPathFullyQualified(path) && File.Exists(path) &&
-                    (Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
-                     Path.GetExtension(path).Equals(".lnk", StringComparison.OrdinalIgnoreCase)))
+            group.Members = picker.SelectedMembers;
+            group.LaunchPaths = group.Members.Select(member => member.LaunchPath).OfType<string>()
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             UpdatePaths();
+            preview.Invalidate();
+            ValidateDraft();
         };
         card.Controls.Add(choose);
-        var clear = new ModernButton { Text = Localization.T("Clear", "Leeren"), Location = new Point(443, 103), Size = new Size(85, 34), FlatStyle = FlatStyle.Flat };
-        clear.FlatAppearance.BorderSize = 0;
-        clear.Click += (_, _) => { group.LaunchPaths.Clear(); UpdatePaths(); };
-        card.Controls.Add(clear);
         card.Controls.Add(new Label
         {
-            Text = Localization.T("Only selected files are launched together.", "Nur ausgewählte Dateien werden zusammen gestartet."),
+            Text = Localization.T("The first app stays visible. Hover or hold Alt for the others.",
+                "Die erste App bleibt sichtbar. Hover oder Alt zeigt die übrigen."),
             ForeColor = Color.FromArgb(107, 122, 142), Location = new Point(18, 143), Size = new Size(500, 23)
         });
         card.Resize += (_, _) => remove.Left = card.Width - remove.Width - 10;
@@ -296,7 +297,7 @@ sealed class StackSettingsDialog : Form
                     TextRenderer.DrawText(e.Graphics, initial, font, new Rectangle(x + 5, 13, 29, 27), Color.White,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
                     using var count = new Font("Segoe UI", 9, FontStyle.Bold);
-                    TextRenderer.DrawText(e.Graphics, Math.Clamp(group.Count, 2, 31).ToString(), count,
+                    TextRenderer.DrawText(e.Graphics, (group.Members is { Count: >= 2 } ? group.Members.Count : Math.Clamp(group.Count, 2, 31)).ToString(), count,
                         new Rectangle(x + 36, 16, 19, 22), Color.FromArgb(195, 221, 255),
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
                     x += 72;

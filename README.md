@@ -29,8 +29,8 @@ Each page has a small visual explanation: compare the normal and maximized taskb
 | Feature | What it does |
 | --- | --- |
 | **Glass themes** | Choose Glass, Glacier, Ink, Adaptive, or Clarity. Clarity automatically adds a dark, readable tint over bright content and becomes much clearer over dark content. Fine-tune the other themes' color and opacity, sample a subtle tint from the active app icon, or share a visual-only theme as JSON. |
-| **App stacks** | Collapse up to four groups of adjacent pinned apps into their first icon. Hover to expand and see live previews of the selected apps' open windows; running apps stay visible. Optionally compact only when space is tight, and launch a selected set together from the tray menu. |
-| **Icon hover motion** | Open **Settings → Animations** and pick Off, Gentle zoom, Lift, or Quick pop. The compositor animates only while you hover an app icon, and follows Windows reduced-motion settings. |
+| **App stacks** | Drag one visible taskbar app onto another to create a stack, or select apps already on your taskbar in the editor. The first icon stays visible; hover or Alt reveals the members. Grouping follows app IDs, so opening or closing other apps does not shift a stack onto the wrong icon. Up to four stacks are supported. |
+| **Icon hover motion** | Open **Settings → Animations** and pick Off, Magnify, Lift, or Quick pop. The compositor animates only while you hover an app icon, and follows Windows reduced-motion settings. |
 | **Taskbar entrance** | Open **Settings → Animations** and choose Windows default, Rise, Fade, or Glide and fade. Drag the speed control and preview it even while the bar is hidden. winBar starts its visual effect with Windows' auto-hide reveal, so the two movements no longer play one after the other. The slider changes winBar's effect duration; Windows controls its own slide. Reduced-motion settings are respected. |
 | **Window workspaces** | Save selected apps and their visible window positions. Restore the arrangement on demand from Settings or the tray menu, including across connected monitors. |
 | **Per-monitor layouts** | Give each connected display its own appearance, clock, right-side visibility, pinned-app behavior, and selection of app stacks. |
@@ -49,9 +49,7 @@ You can also set taskbar alignment, grouping, auto-hide, Search, Widgets, Copilo
 
 ### App stacks in action
 
-Choose a contiguous range of Windows pins. The first pin stays as a small anchor; hovering it reveals the group. The editor previews the result before you apply it.
-
-<img src="docs/app-stacks.png" alt="winBar App Stacks editor with a compact glass taskbar preview and four pinned apps grouped together" width="560">
+Drag one taskbar icon onto another, or open **Settings → Apps → App stacks** and choose running or pinned apps. No installation path or pin position is needed. The icon you drop onto becomes the anchor; hover it or hold Alt to reach every member. When winBar can match an app to an open window, the stack also shows a live DWM preview.
 
 ### Useful shortcuts
 
@@ -70,13 +68,13 @@ Choose a contiguous range of Windows pins. The first pin stays as a small anchor
 - **Acrylic and blur:** Choose **Glass** or select **Acrylic** under Appearance for the normal taskbar. **Blur** uses a lightly tinted backdrop; **Acrylic** uses a stronger frosted tint. Both respond to the opacity slider on Windows 11 through the Explorer helper. The separate maximized-window style applies only while an app is maximized. Switching from a fully transparent color to Acrylic starts with a visible tint; dragging opacity to 0% keeps the effect nearly transparent. The Settings window requests Windows 11 Desktop Acrylic for its frame; the controls use a matching lightweight painted surface.
 - **Clarity theme:** Its contrast decision samples five screen pixels just above each taskbar at most once every two seconds. It does not scan the whole screen, and it needs no background service. The automatic tint is intentional; select another theme for manual color and opacity.
 - Settings, the welcome tour, and built-in dialogs support English and German. The **System** language option uses English as a fallback for other Windows UI languages. Names you create for stacks, scenes, and workspaces stay as you wrote them.
-- **App stacks and on-demand pinned apps** use Windows 11 XAML internals and are experimental. A stack covers adjacent pin positions in the current Windows order; it does not freely regroup arbitrary pins. The first pin is its anchor. Stack groups take precedence over the older pinned-app reveal option.
+- **App stacks and on-demand pinned apps** use Windows 11 XAML internals and are experimental. New stacks use the taskbar's app IDs, including for running apps. Existing position-based stacks remain readable until you choose apps for them in the editor. Stacks take precedence over the older pinned-app reveal option.
 - **Icon hover motion** also uses the Explorer helper. After updating from an older release, restart Explorer when convenient so it loads the new helper. Off is the default.
-- **Live stack previews** show windows matching the EXE or shortcut paths explicitly selected for that stack in the editor. Up to six DWM thumbnails exist only while the popup is open. A stack without selected paths shows a setup hint.
+- **Live stack previews** show matching open windows when winBar knows a launch path for the app. Up to six DWM thumbnails exist only while the popup is open. Apps without a safe launch path remain reachable through the native hover or Alt expansion. Taskbar app discovery runs when you open the editor or finish a drag; it does not scan in the background.
 - **Window workspaces** launch only apps you select. They save window titles, EXE paths, and positions in local settings, then make a bounded window search after you click Restore. They do not close other windows; apps that block external positioning may need manual adjustment.
 - **Per-monitor layouts** use Windows display device names such as `\\.\DISPLAY1`. A changed dock or display arrangement may require you to choose the display again. If winBar cannot identify an Explorer element's taskbar unambiguously, that element keeps the global setting.
 - **Folder shelf taskbar button:** In Settings, add folders and choose **Create taskbar shortcut**. winBar creates a Start-menu shortcut and shows it in Explorer so you can pin it to the Windows taskbar. Clicking the pinned shortcut opens the folder shelf near that position; its small helper process exits when you close the popup. Windows controls where the pinned button appears.
-- **Auto compact** estimates crowding from taskbar width, configured pins, and running windows. It does not rearrange your Windows pins.
+- **Auto compact** estimates crowding from taskbar width, configured stacks, and running windows. It does not rearrange your Windows pins.
 - **Hiding an app** affects its running taskbar buttons by full EXE path. It does not unpin the app, and some programs manage their own buttons.
 - **Individual tray app icons** still follow Windows Taskbar Settings. winBar controls the clock, Quick Settings cluster, app-icon area, and language indicator as groups; Windows does not expose the Wi-Fi, volume, and battery icons there as separate controls.
 - **The clock** sits over the Windows clock and lets clicks reach Windows. It scales with each monitor's display setting and stays hidden while an auto-hidden taskbar is offscreen or during full-screen use. The second time zone appears only on hover.
