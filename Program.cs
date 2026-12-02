@@ -1295,6 +1295,15 @@ class MainForm : Form
         }
         Hint("Always visible: shown all the time. On Alt or nearby pointer: appears while you hold Alt or move the pointer close. Only with Alt: appears only while you hold Alt. Off: never shown.",
             "Immer sichtbar: wird ständig gezeigt. Bei Alt oder Mausnähe: erscheint, solange du Alt hältst oder die Maus in der Nähe ist. Nur mit Alt: erscheint nur, solange du Alt hältst. Aus: wird nie gezeigt.");
+        // Windows Settings or a script may change these registry values while winBar runs. Show the current
+        // values whenever the window comes up, so a stale choice is never written back by accident.
+        Activated += (_, _) =>
+        {
+            if (reverting) return;
+            reverting = true;
+            try { foreach (var refresh in refreshControls) refresh(); }
+            finally { reverting = false; }
+        };
         UpdateCleanUi();
         void UpdateCleanUi()
         {
