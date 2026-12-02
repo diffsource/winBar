@@ -160,7 +160,7 @@ sealed class StackFolderPopup : Form, IStackPopup
         };
         Controls.Add(items);
         var tileMenu = new ContextMenuStrip();
-        TrayMenuStyle.Apply(tileMenu);
+        TrayMenuStyle.Apply(tileMenu, palette);
         tileMenu.Opening += (_, _) => { menuOpen = true; outsideSince = 0; CancelClose(); };
         tileMenu.Closed += (_, _) => { menuOpen = false; outsideSince = 0; };
         var removeTile = new ToolStripMenuItem(Localization.T("Remove from folder", "Aus Ordner entfernen"));
