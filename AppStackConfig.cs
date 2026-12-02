@@ -109,6 +109,63 @@ sealed class AppStackConfig
         return true;
     }
 
+    // Apply a taskbar icon drop as one transaction. When both icons anchor folders,
+    // the dropped folder joins the target folder; an invalid 12-app overflow leaves
+    // the saved groups untouched.
+    public bool TryApplyDrop(StackAppMember source, StackAppMember target, out Guid affectedGroupId)
+    {
+        affectedGroupId = Guid.Empty;
+        if (string.IsNullOrWhiteSpace(source.AppId) || string.IsNullOrWhiteSpace(target.AppId) ||
+            string.Equals(source.AppId, target.AppId, StringComparison.OrdinalIgnoreCase)) return false;
+        var next = Copy();
+        var sourceGroup = next.Groups.FirstOrDefault(group => group.Members.Any(member =>
+            string.Equals(member.AppId, source.AppId, StringComparison.OrdinalIgnoreCase)));
+        var targetGroup = next.Groups.FirstOrDefault(group => group.Members.Any(member =>
+            string.Equals(member.AppId, target.AppId, StringComparison.OrdinalIgnoreCase)));
+        if (sourceGroup != null && ReferenceEquals(sourceGroup, targetGroup)) return false;
+
+        AppStackGroup changed;
+        if (targetGroup != null)
+        {
+            changed = targetGroup;
+            if (sourceGroup != null)
+            {
+                foreach (var member in sourceGroup.Members)
+                    if (!targetGroup.Members.Any(existing => string.Equals(existing.AppId, member.AppId, StringComparison.OrdinalIgnoreCase)))
+                        targetGroup.Members.Add(member.Copy());
+                next.Groups.Remove(sourceGroup);
+            }
+            else targetGroup.Members.Add(source.Copy());
+        }
+        else if (sourceGroup != null)
+        {
+            changed = sourceGroup;
+            sourceGroup.Members.Add(target.Copy());
+        }
+        else
+        {
+            if (next.Groups.Count >= 4) return false;
+            changed = new AppStackGroup
+            {
+                Name = $"{target.Name} + {source.Name}",
+                ContentMode = 2,
+                Members = [target.Copy(), source.Copy()]
+            };
+            next.Groups.Add(changed);
+        }
+        changed.Enabled = true;
+        next.Enabled = true;
+        foreach (var group in next.Groups)
+            if (group.Members.Count >= 2)
+                group.LaunchPaths = group.Members.Select(member => member.LaunchPath).OfType<string>()
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (!next.IsValid(out _)) return false;
+        Groups = next.Groups;
+        Enabled = true;
+        affectedGroupId = changed.Id;
+        return true;
+    }
+
     public bool IsValid(out string reason)
     {
         if (Groups == null || Groups.Count > 4)

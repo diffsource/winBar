@@ -83,6 +83,50 @@ public sealed class AppStackTests
         Assert.Same(other, config.Groups[0]);
         Assert.Equal(1, config.IdentityMask);
     }
+
+    [Fact]
+    public void Dropping_one_folder_onto_another_merges_into_the_target_and_keeps_its_color()
+    {
+        var source = Apps("a", "b");
+        var target = Apps("c", "d");
+        target.FolderColor = unchecked((int)0xFF31577E);
+        var config = new AppStackConfig { Enabled = true, Groups = [source, target] };
+
+        Assert.True(config.TryApplyDrop(source.Members[0], target.Members[0], out var affected));
+        Assert.Equal(target.Id, affected);
+        Assert.Single(config.Groups);
+        Assert.Equal(["c", "d", "a", "b"], config.Groups[0].Members.Select(member => member.AppId));
+        Assert.Equal(target.FolderColor, config.Groups[0].FolderColor);
+    }
+
+    [Fact]
+    public void Oversized_folder_merge_does_not_change_the_saved_folders()
+    {
+        var source = Apps("a", "b", "c", "d", "e", "f", "g");
+        var target = Apps("h", "i", "j", "k", "l", "m");
+        var config = new AppStackConfig { Enabled = true, Groups = [source, target] };
+
+        Assert.False(config.TryApplyDrop(source.Members[0], target.Members[0], out _));
+        Assert.Equal(2, config.Groups.Count);
+        Assert.Equal(7, config.Groups[0].Members.Count);
+        Assert.Equal(6, config.Groups[1].Members.Count);
+    }
+
+    [Fact]
+    public void Taskbar_drop_creates_a_folder_or_adds_an_app_without_duplicate_members()
+    {
+        var config = new AppStackConfig();
+        StackAppMember Member(string id) => new() { AppId = id, Name = id };
+
+        Assert.True(config.TryApplyDrop(Member("a"), Member("b"), out var created));
+        Assert.True(config.Enabled);
+        Assert.Equal(["b", "a"], config.Groups[0].Members.Select(member => member.AppId));
+        Assert.True(config.TryApplyDrop(Member("c"), Member("b"), out var added));
+        Assert.Equal(created, added);
+        Assert.Equal(["b", "a", "c"], config.Groups[0].Members.Select(member => member.AppId));
+        Assert.False(config.TryApplyDrop(Member("a"), Member("b"), out _));
+        Assert.Equal(3, config.Groups[0].Members.Count);
+    }
 }
 
 public sealed class ThemeTests

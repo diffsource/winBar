@@ -2320,54 +2320,14 @@ class MainForm : Form
         var available = candidates.ToDictionary(app => app.AppId, StringComparer.OrdinalIgnoreCase);
         if (!available.TryGetValue(sourceId, out var source) || !available.TryGetValue(targetId, out var target)) return;
         var config = s.AppStacks.Copy();
-        var sourceGroup = config.Groups.FirstOrDefault(group => group.Members.Any(member =>
-            string.Equals(member.AppId, sourceId, StringComparison.OrdinalIgnoreCase)));
-        var targetGroup = config.Groups.FirstOrDefault(group => group.Members.Any(member =>
-            string.Equals(member.AppId, targetId, StringComparison.OrdinalIgnoreCase)));
-        if (sourceGroup != null && ReferenceEquals(sourceGroup, targetGroup)) return;
         StackAppMember Member(TaskbarApp app) => new() { AppId = app.AppId, Name = app.Name, LaunchPath = app.LaunchPath };
-        AppStackGroup stack;
-        if (targetGroup != null)
-        {
-            stack = targetGroup;
-            if (sourceGroup != null)
-            {
-                foreach (var member in sourceGroup.Members)
-                    if (!targetGroup.Members.Any(existing => string.Equals(existing.AppId, member.AppId, StringComparison.OrdinalIgnoreCase)))
-                        targetGroup.Members.Add(member.Copy());
-                config.Groups.Remove(sourceGroup);
-            }
-            else targetGroup.Members.Add(Member(source));
-        }
-        else if (sourceGroup != null)
-        {
-            stack = sourceGroup;
-            sourceGroup.Members.Add(Member(target));
-        }
-        else
-        {
-            if (config.Groups.Count >= 4) return;
-            stack = new AppStackGroup
-            {
-                Name = $"{target.Name} + {source.Name}",
-                ContentMode = 2,
-                Members = [Member(target), Member(source)]
-            };
-            config.Groups.Add(stack);
-        }
-        stack.Enabled = true;
-        config.Enabled = true;
-        foreach (var group in config.Groups)
-            if (group.Members.Count >= 2)
-                group.LaunchPaths = group.Members.Select(member => member.LaunchPath).OfType<string>()
-                    .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        if (!config.IsValid(out _)) return;
+        if (!config.TryApplyDrop(Member(source), Member(target), out var affectedGroupId)) return;
         s.AppStacks = config;
         var layout = MonitorLayouts.ForScreen(bar.Screen, s.MonitorLayouts);
         if (layout?.NativeStacksEnabled == true)
         {
             layout.VisibleStackIds ??= [];
-            string id = stack.Id.ToString("N");
+            string id = affectedGroupId.ToString("N");
             if (!layout.VisibleStackIds.Contains(id, StringComparer.OrdinalIgnoreCase)) layout.VisibleStackIds.Add(id);
         }
         s.Save();
