@@ -633,19 +633,18 @@ class MainForm : Form
     void UpdateClocks()
     {
         clock.SetWorldZones(s.WorldTimeZoneIds);
-        clock.Update(screen =>
+        var pointer = Cursor.Position;
+        bool altDown = AltSettingsButton.AltDown;
+        clock.Update((screen, bar) =>
         {
         var visual = MonitorLayouts.Resolve(screen, s, s.MonitorLayouts, nativeLayoutReady);
         if (visual.ClockLayout == 0) return new MonitorClock(0, visual.SecondaryTimeZoneId); // nothing to place
         var overrideLayout = nativeLayoutReady ? MonitorLayouts.ForScreen(screen, s.MonitorLayouts) : null;
         var modes = overrideLayout?.NativeVisibilityEnabled == true && overrideLayout.RightModes is { Length: 4 }
             ? overrideLayout.RightModes : s.RightModes!;
-        var bar = Taskbar.VisibleBounds().FirstOrDefault(bounds =>
-            string.Equals(MonitorTaskbars.ScreenFor(bounds)?.DeviceName, screen.DeviceName, StringComparison.OrdinalIgnoreCase));
-        var pointer = Cursor.Position;
         bool pointerRevealed = bar != Rectangle.Empty && RightAreaModes.HasMousePeek(modes) && NearRightArea(bar, pointer);
         var layout = !s.HideTaskbar && !presentationMode && visual.ClockAllowed &&
-            RightAreaModes.ClockVisible(modes, rightRevealed || AltSettingsButton.AltDown, pointerRevealed) ? visual.ClockLayout : 0;
+            RightAreaModes.ClockVisible(modes, rightRevealed || altDown, pointerRevealed) ? visual.ClockLayout : 0;
             return new MonitorClock(layout, visual.SecondaryTimeZoneId);
         });
     }
