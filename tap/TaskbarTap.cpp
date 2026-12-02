@@ -110,7 +110,6 @@ struct PinnedItem
     weak_ref<FrameworkElement> iconPanel;
     weak_ref<winrt::Windows::UI::Xaml::Controls::Border> stackBadge;
     bool folderTile = false;
-    bool folderPressed = false; // a primary press on the badge; click waits until release
     weak_ref<VisualStateGroup> runningStates;
     void* parentIdentity = nullptr; // UI-thread parent identity, used only for sibling ordering
     winrt::Windows::System::DispatcherQueue queue{ nullptr };
@@ -898,7 +897,6 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                         args.Handled(true);
                         auto current = weak.lock();
                         if (!current || current->stackIndex < 0) return;
-                        if (PrimaryButtonDown()) current->folderPressed = false;
                         HWND receiver = nullptr, bar = nullptr;
                         {
                             std::lock_guard lock(g_lock);
@@ -913,7 +911,6 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                         args.Handled(true);
                         auto current = weak.lock();
                         if (!current || current->stackIndex < 0) return;
-                        current->folderPressed = true;
                         BeginStackDrag(current);
                         HWND receiver = nullptr, bar = nullptr;
                         {
@@ -921,23 +918,14 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                             receiver = g_hoverReceiver;
                             bar = OwnerForRoot(current->rootIdentity);
                         }
-                        PostStackHover(receiver, bar, current->stackIndex, false);
+                        PostStackHover(receiver, bar, current->stackIndex, true, true);
                     });
                     badge.PointerReleased([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
                     {
                         args.Handled(true);
                         auto current = weak.lock();
                         if (!current) return;
-                        bool pressed = current->folderPressed;
-                        current->folderPressed = false;
-                        if (FinishStackDrag(current) || !pressed || current->stackIndex < 0) return;
-                        HWND receiver = nullptr, bar = nullptr;
-                        {
-                            std::lock_guard lock(g_lock);
-                            receiver = g_hoverReceiver;
-                            bar = OwnerForRoot(current->rootIdentity);
-                        }
-                        PostStackHover(receiver, bar, current->stackIndex, true, true);
+                        FinishStackDrag(current);
                     });
                     auto canvas = Canvas{};
                     for (int glyph = 0; glyph < 4; glyph++)
