@@ -24,10 +24,10 @@ internal static class TaskbarAppDiscovery
         "StartMenuExperienceHost.exe", "SearchHost.exe", "dllhost.exe"
     };
 
-    public static List<TaskbarApp> List(IntPtr taskbarFilter = default)
+    public static List<TaskbarApp> List(IntPtr taskbarFilter = default, IReadOnlyList<AppWindow>? knownWindows = null)
     {
         var result = new Dictionary<string, TaskbarApp>(StringComparer.OrdinalIgnoreCase);
-        var windows = AppWindows.List();
+        var windows = knownWindows ?? AppWindows.List();
         var bars = new List<IntPtr>();
         var primary = FindWindow("Shell_TrayWnd", null);
         if (primary != IntPtr.Zero) bars.Add(primary);

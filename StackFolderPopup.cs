@@ -35,9 +35,13 @@ sealed class StackFolderPopup : Form, IStackPopup
         if (keyboardOpened) Deactivate += (_, _) => Close();
         // Discover only when the folder opens. No taskbar or process scan runs in the background.
         var saved = (group.Members ?? []).Take(12).ToArray();
-        var runningIds = new HashSet<string>(TaskbarAppDiscovery.List().Where(app => app.Running)
-            .Select(app => app.AppId), StringComparer.OrdinalIgnoreCase);
-        var runningPaths = AppWindows.List().Select(window => window.Path)
+        var openWindows = AppWindows.List();
+        // Packaged apps have no stable EXE launch path. Only these need the slower XAML/UIA lookup.
+        var runningIds = saved.Any(member => string.IsNullOrWhiteSpace(member.LaunchPath))
+            ? TaskbarAppDiscovery.List(knownWindows: openWindows).Where(app => app.Running)
+                .Select(app => app.AppId).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var runningPaths = openWindows.Select(window => window.Path)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         bool IsRunning(StackAppMember member) => runningIds.Contains(member.AppId) ||
             (!string.IsNullOrWhiteSpace(member.LaunchPath) && runningPaths.Contains(member.LaunchPath));
@@ -212,6 +216,7 @@ sealed class StackFolderPopup : Form, IStackPopup
 
         public FolderAppTile(StackAppMember member, StackFolderPalette palette, bool compact, bool running, bool recent)
         {
+            SetStyle(ControlStyles.SupportsTransparentBackColor, true);
             this.member = member;
             this.palette = palette;
             this.compact = compact;
