@@ -36,7 +36,7 @@ This tracks the large set of ideas accepted for winBar. “Shipped” means the 
 | 34 | Automatic light/dark theme | Shipped. |
 | 35 | Wallpaper accent | Shipped; cached 12×12 sample per display. |
 | 36 | Remember an accent per app | Shipped. |
-| 37 | Running indicator styles | Planned. |
+| 37 | Running indicator styles | Partial; each app folder offers dot, pill, halo or no running mark. Native taskbar button indicators still use Windows' style. The folder marks paint only while the folder is open. |
 | 38 | Label modes | Partial; Windows grouping and label setting exists, custom per-app modes remain. |
 | 39 | Custom icons | Planned. |
 | 40 | Shareable theme packs | Existing JSON theme import/export. |

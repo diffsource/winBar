@@ -47,10 +47,21 @@ public sealed class AppStackTests
     {
         var config = new AppStackConfig { Enabled = true, Groups = [Apps("a", "b")] };
         config.Groups[0].AppClickMode = 1;
+        config.Groups[0].RunningMarkStyle = 2;
         var copy = config.Copy();
         copy.Groups[0].Members[0].AppId = "changed";
         Assert.Equal("a", config.Groups[0].Members[0].AppId);
         Assert.Equal(1, copy.Groups[0].AppClickMode);
+        Assert.Equal(2, copy.Groups[0].RunningMarkStyle);
+    }
+
+    [Fact]
+    public void Invalid_running_mark_style_falls_back_to_dot()
+    {
+        var config = new AppStackConfig { Groups = [Apps("a", "b")] };
+        config.Groups[0].RunningMarkStyle = 99;
+        config.Normalize();
+        Assert.Equal(0, config.Groups[0].RunningMarkStyle);
     }
 
     [Fact]

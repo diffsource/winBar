@@ -292,8 +292,22 @@ sealed class StackSettingsDialog : Form
         {
             Text = Localization.T("Closed apps launch as usual.",
                 "Geschlossene Apps starten normal."),
-            ForeColor = Color.FromArgb(107, 122, 142), Location = new Point(247, 301), Size = new Size(290, 42)
+            ForeColor = Color.FromArgb(107, 122, 142), Location = new Point(247, 301), Size = new Size(290, 21)
         });
+        card.Controls.Add(Caption(Localization.T("Running app mark", "Markierung laufender Apps"), 247, 322));
+        var runningMark = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(247, 343), Width = 190
+        };
+        runningMark.Items.AddRange([
+            Localization.T("● Dot", "● Punkt"),
+            Localization.T("▬ Pill", "▬ Kapsel"),
+            Localization.T("◯ Halo", "◯ Ring"),
+            Localization.T("No mark", "Keine Markierung")
+        ]);
+        runningMark.SelectedIndex = Math.Clamp(group.RunningMarkStyle, 0, 3);
+        runningMark.SelectedIndexChanged += (_, _) => group.RunningMarkStyle = runningMark.SelectedIndex;
+        card.Controls.Add(runningMark);
         var openOnClick = new CheckBox
         {
             Text = Localization.T("Open this folder on click", "Diesen Ordner per Klick öffnen"),

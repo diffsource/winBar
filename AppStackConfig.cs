@@ -74,6 +74,7 @@ sealed class AppStackConfig
         {
             group.Name ??= "";
             group.ContentMode = Math.Clamp(group.ContentMode, 0, 2);
+            if (group.RunningMarkStyle is < 0 or > 3) group.RunningMarkStyle = 0;
             if (group.ShortcutFunctionKey is < 0 or > 12) group.ShortcutFunctionKey = 0;
             group.LaunchPaths = (group.LaunchPaths ?? []).Where(TaskbarAppDiscovery.IsSafeLaunchPath).ToList();
             group.Members = (group.Members ?? []).Where(member => member != null && !string.IsNullOrWhiteSpace(member.AppId)).ToList();
@@ -178,6 +179,8 @@ sealed class AppStackGroup
     public int ContentMode { get; set; }
     // 0: switch to the most recent running window; 1: show its window overview.
     public int AppClickMode { get; set; }
+    // 0: dot, 1: short pill, 2: icon halo, 3: no mark. Painted only while the folder is open.
+    public int RunningMarkStyle { get; set; }
     // Hover is the default; click mode avoids opening a folder while merely passing over it.
     public bool OpenOnClick { get; set; }
     // 0 disables the optional Ctrl+Alt+F-key shortcut for this folder.
@@ -196,6 +199,7 @@ sealed class AppStackGroup
         FolderColor = FolderColor,
         ContentMode = ContentMode,
         AppClickMode = AppClickMode,
+        RunningMarkStyle = RunningMarkStyle,
         OpenOnClick = OpenOnClick,
         ShortcutFunctionKey = ShortcutFunctionKey,
         LastUsedAppId = LastUsedAppId,

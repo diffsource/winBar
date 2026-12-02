@@ -185,7 +185,8 @@ sealed class StackFolderPopup : Form, IStackPopup
         foreach (var member in members)
         {
             var tile = new FolderAppTile(member, palette, compact, IsRunning(member),
-                string.Equals(group.LastUsedAppId, member.AppId, StringComparison.OrdinalIgnoreCase))
+                string.Equals(group.LastUsedAppId, member.AppId, StringComparison.OrdinalIgnoreCase),
+                group.RunningMarkStyle)
             {
                 Size = compact ? new Size(compactTileWidth, 70) : new Size(182, 63),
                 Margin = compact ? new Padding(1, 0, 5, 0) : new Padding(1, 0, 7, 8)
@@ -367,13 +368,15 @@ sealed class StackFolderPopup : Form, IStackPopup
         readonly bool compact;
         readonly bool running;
         readonly bool recent;
+        readonly int runningMarkStyle;
         readonly Icon? icon;
         bool hovering;
         public string AppName => member.Name ?? "";
         public string AppId => member.AppId;
         public event EventHandler? Activated;
 
-        public FolderAppTile(StackAppMember member, StackFolderPalette palette, bool compact, bool running, bool recent)
+        public FolderAppTile(StackAppMember member, StackFolderPalette palette, bool compact, bool running, bool recent,
+            int runningMarkStyle)
         {
             SetStyle(ControlStyles.SupportsTransparentBackColor, true);
             this.member = member;
@@ -381,6 +384,7 @@ sealed class StackFolderPopup : Form, IStackPopup
             this.compact = compact;
             this.running = running;
             this.recent = recent;
+            this.runningMarkStyle = Math.Clamp(runningMarkStyle, 0, 3);
             AccessibleName = member.Name;
             AccessibleDescription = CanReceiveFile(member)
                 ? Localization.T("Drop a file here to open it with this app.", "Datei hier ablegen, um sie mit dieser App zu öffnen.")
@@ -437,8 +441,32 @@ sealed class StackFolderPopup : Form, IStackPopup
                 TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | (compact ? TextFormatFlags.HorizontalCenter : TextFormatFlags.Left));
             if (running)
             {
-                using var dot = new SolidBrush(palette.Folder);
-                e.Graphics.FillEllipse(dot, compact ? Width - 13 : Width - 15, compact ? 6 : (Height - 7) / 2, 7, 7);
+                switch (runningMarkStyle)
+                {
+                    case 0:
+                        using (var dot = new SolidBrush(palette.Folder))
+                            e.Graphics.FillEllipse(dot, compact ? Width - 13 : Width - 15,
+                                compact ? 6 : (Height - 7) / 2, 7, 7);
+                        break;
+                    case 1:
+                        using (var pill = new SolidBrush(palette.Folder))
+                        using (var path = new GraphicsPath())
+                        {
+                            path.AddRoundedRectangle(new Rectangle(Width - 26, compact ? 7 : (Height - 6) / 2,
+                                17, 5), new Size(3, 3));
+                            e.Graphics.FillPath(pill, path);
+                        }
+                        break;
+                    case 2:
+                        using (var halo = new Pen(palette.Folder, 2))
+                        using (var path = new GraphicsPath())
+                        {
+                            path.AddRoundedRectangle(new Rectangle(iconX - 3, iconY - 3,
+                                iconSize + 6, iconSize + 6), new Size(10, 10));
+                            e.Graphics.DrawPath(halo, path);
+                        }
+                        break;
+                }
             }
             if (recent)
             {
