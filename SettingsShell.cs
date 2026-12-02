@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 
 // A compact navigation shell for the many taskbar controls. Pages are built once;
 // switching pages does not recreate controls or restart any taskbar integration.
@@ -125,7 +126,7 @@ internal sealed class SettingsShell : UserControl
         });
         page.Controls.Add(header, 0, 0);
 
-        var content = new TableLayoutPanel
+        var content = new BufferedTableLayoutPanel
         {
             Dock = DockStyle.Fill, ColumnCount = 2, AutoScroll = true, Margin = Padding.Empty,
             Padding = new Padding(S(20), S(14), S(20), S(30)), BackColor = Ui.Background, ForeColor = Ui.Ink
@@ -167,16 +168,44 @@ internal sealed class SettingsShell : UserControl
         Flush();
     }
 
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool RedrawWindow(IntPtr window, IntPtr update, IntPtr region, uint flags);
+
     public void ShowPage(string key)
     {
         if (!pages.TryGetValue(key, out var selected)) return;
         selectedKey = key;
-        foreach (var (id, value) in pages)
+        // Freeze drawing while one page hides and the next one lays out, then paint the
+        // finished page once. Without this, each control appears separately and the page flickers.
+        bool freeze = host.IsHandleCreated && host.Visible;
+        if (freeze) SendMessage(host.Handle, 0x000B, IntPtr.Zero, IntPtr.Zero); // WM_SETREDRAW off
+        try
         {
-            value.Page.Visible = id == key;
-            value.Button.Active = id == key;
+            foreach (var (id, value) in pages)
+            {
+                value.Page.Visible = id == key;
+                value.Button.Active = id == key;
+            }
+            selected.Page.BringToFront();
         }
-        selected.Page.BringToFront();
-        selected.Page.Invalidate(true);
+        finally
+        {
+            if (freeze)
+            {
+                SendMessage(host.Handle, 0x000B, (IntPtr)1, IntPtr.Zero); // WM_SETREDRAW on
+                RedrawWindow(host.Handle, IntPtr.Zero, IntPtr.Zero, 0x0001 | 0x0004 | 0x0080 | 0x0100); // INVALIDATE | ERASE | ALLCHILDREN | UPDATENOW
+            }
+            else selected.Page.Invalidate(true);
+        }
+    }
+}
+
+// The settings pages paint their white cards behind the controls. Double buffering keeps
+// those cards from flickering while the page scrolls or the window is resized.
+internal sealed class BufferedTableLayoutPanel : TableLayoutPanel
+{
+    public BufferedTableLayoutPanel()
+    {
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
     }
 }

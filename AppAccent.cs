@@ -1,7 +1,8 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 // Samples the foreground app icon only when its process changes, then caches the result.
+// Runs on the UI timer, so it avoids Process.MainModule (a module walk that throws for elevated apps)
+// and also caches failures instead of retrying them on every app switch.
 static class AppAccent
 {
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
@@ -26,19 +27,22 @@ static class AppAccent
         lastProcess = pid;
         if (pid == 0 || pid == (uint)Environment.ProcessId) return lastColor = null;
         if (cache.TryGetValue(pid, out var color)) return lastColor = color;
+        var file = AppWindows.ProcessPath(pid);
+        color = file != null && overrides != null && overrides.TryGetValue(file, out int remembered)
+            ? remembered & 0xFFFFFF
+            : sampleIcon ? Sample(file) : null;
+        if (cache.Count > 48) cache.Clear();
+        cache[pid] = color;
+        return lastColor = color;
+    }
+
+    static int? Sample(string? file)
+    {
+        if (file == null) return null;
         try
         {
-            using var process = Process.GetProcessById((int)pid);
-            var file = process.MainModule?.FileName;
-            if (file == null) return lastColor = null;
-            if (overrides != null && overrides.TryGetValue(file, out int remembered))
-            {
-                cache[pid] = remembered & 0xFFFFFF;
-                return lastColor = cache[pid];
-            }
-            if (!sampleIcon) { cache[pid] = null; return lastColor = null; }
             using var icon = Icon.ExtractAssociatedIcon(file);
-            if (icon == null) return lastColor = null;
+            if (icon == null) return null;
             using var bitmap = icon.ToBitmap();
             long red = 0, green = 0, blue = 0, weightSum = 0;
             for (int y = 0; y < bitmap.Height; y += Math.Max(1, bitmap.Height / 16))
@@ -53,17 +57,14 @@ static class AppAccent
                     blue += pixel.B * (long)weight;
                     weightSum += weight;
                 }
-            if (weightSum == 0) return lastColor = null;
+            if (weightSum == 0) return null;
             int r = (int)(red / weightSum), g = (int)(green / weightSum), b = (int)(blue / weightSum);
-            int Blend(int channel, int baseChannel) => (channel * 38 + baseChannel * 62) / 100;
-            color = (Blend(r, 28) << 16) | (Blend(g, 39) << 8) | Blend(b, 57);
-            if (cache.Count > 48) cache.Clear();
-            cache[pid] = color;
-            return lastColor = color;
+            static int Blend(int channel, int baseChannel) => (channel * 38 + baseChannel * 62) / 100;
+            return (Blend(r, 28) << 16) | (Blend(g, 39) << 8) | Blend(b, 57);
         }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or UnauthorizedAccessException or IOException)
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or ExternalException)
         {
-            return lastColor = null;
+            return null;
         }
     }
 }

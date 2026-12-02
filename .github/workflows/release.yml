@@ -1,0 +1,70 @@
+name: Release
+
+# Runs on every push to main. When <Version> in TaskbarTweaker.csproj has no GitHub release yet,
+# it builds winBar on Windows, packs TaskbarTweaker.zip exactly as ReleaseUpdater expects and
+# publishes v<version>. Otherwise it does nothing. Published releases reach every user with
+# automatic updates within 12 hours, so bump the version only when main is ready to ship.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-2022
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find new version
+        id: version
+        shell: pwsh
+        run: |
+          [xml]$project = Get-Content TaskbarTweaker.csproj
+          $version = ($project.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "TaskbarTweaker.csproj has no valid Version ('$version')." }
+          gh release view "v$version" *> $null
+          $exists = $LASTEXITCODE -eq 0
+          $global:LASTEXITCODE = 0
+          if ($exists) { Write-Host "v$version is already released; nothing to do." }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "new=$(-not $exists)".ToLower() >> $env:GITHUB_OUTPUT
+
+      - uses: actions/setup-dotnet@v4
+        if: steps.version.outputs.new == 'true'
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Publish winBar
+        if: steps.version.outputs.new == 'true'
+        run: dotnet publish -c Release -o publish -p:PublishSingleFile=true --self-contained false
+
+      - name: Pack TaskbarTweaker.zip
+        if: steps.version.outputs.new == 'true'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $fileVersion = (Get-Item publish\TaskbarTweaker.exe).VersionInfo.FileVersion
+          if ($fileVersion -ne "$env:VERSION.0") { throw "TaskbarTweaker.exe has FileVersion $fileVersion." }
+          if (-not (Test-Path publish\TaskbarTap.dll)) { throw "TaskbarTap.dll is missing." }
+          Compress-Archive -Path publish\TaskbarTweaker.exe, publish\TaskbarTap.dll -DestinationPath TaskbarTweaker.zip
+
+      - name: Create release
+        if: steps.version.outputs.new == 'true'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $arguments = @("v$env:VERSION", 'TaskbarTweaker.zip', '--target', $env:GITHUB_SHA, '--title', "winBar $env:VERSION")
+          $notes = "docs/release-notes/$env:VERSION.md"
+          if (Test-Path $notes) { $arguments += @('--notes-file', $notes) } else { $arguments += '--generate-notes' }
+          gh release create @arguments
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed." }

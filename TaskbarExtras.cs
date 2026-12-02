@@ -543,16 +543,17 @@ static class AppWindows
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr hwnd, StringBuilder text, int maxCount);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr hwnd, [Out] char[] text, int maxCount);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out int value, int size);
     [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint processId);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder path, ref uint size);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, [Out] char[] path, ref uint size);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
 
     public static List<AppWindow> List()
     {
         var windows = new List<AppWindow>();
         var paths = new Dictionary<uint, string?>();
+        var title = new char[512];
         EnumWindows((hwnd, _) =>
         {
             if (!IsWindowVisible(hwnd)) return true;
@@ -564,24 +565,30 @@ static class AppWindows
             if (pid == 0 || pid == (uint)Environment.ProcessId) return true;
             if (!paths.TryGetValue(pid, out var path)) paths[pid] = path = ProcessPath(pid);
             if (path == null || System.IO.Path.GetFileName(path).Equals("explorer.exe", StringComparison.OrdinalIgnoreCase)) return true;
-            var title = new StringBuilder(512);
-            GetWindowTextW(hwnd, title, title.Capacity);
-            if (title.Length == 0) return true;
-            windows.Add(new AppWindow(hwnd, path, title.ToString()));
+            int length = GetWindowTextW(hwnd, title, title.Length);
+            if (length <= 0) return true;
+            windows.Add(new AppWindow(hwnd, path, new string(title, 0, Math.Min(length, title.Length))));
             return true;
         }, IntPtr.Zero);
         return windows;
     }
 
-    static string? ProcessPath(uint pid)
+    // Works for elevated processes too and needs no module walk. Short paths fit the
+    // small buffer; only an unusually long path pays for the 32K-character retry.
+    internal static string? ProcessPath(uint pid)
     {
         var process = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
         if (process == IntPtr.Zero) return null;
         try
         {
-            var buffer = new StringBuilder(32768);
-            uint size = (uint)buffer.Capacity;
-            return QueryFullProcessImageNameW(process, 0, buffer, ref size) ? buffer.ToString() : null;
+            foreach (int capacity in new[] { 520, 32768 })
+            {
+                var buffer = new char[capacity];
+                uint size = (uint)capacity;
+                if (QueryFullProcessImageNameW(process, 0, buffer, ref size)) return new string(buffer, 0, (int)size);
+                if (Marshal.GetLastPInvokeError() != 122) return null; // ERROR_INSUFFICIENT_BUFFER
+            }
+            return null;
         }
         finally { CloseHandle(process); }
     }
