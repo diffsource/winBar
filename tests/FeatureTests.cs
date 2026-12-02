@@ -44,9 +44,11 @@ public sealed class AppStackTests
     public void Copy_is_deep()
     {
         var config = new AppStackConfig { Enabled = true, Groups = [Apps("a", "b")] };
+        config.Groups[0].AppClickMode = 1;
         var copy = config.Copy();
         copy.Groups[0].Members[0].AppId = "changed";
         Assert.Equal("a", config.Groups[0].Members[0].AppId);
+        Assert.Equal(1, copy.Groups[0].AppClickMode);
     }
 }
 

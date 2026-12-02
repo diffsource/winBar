@@ -161,6 +161,8 @@ sealed class AppStackGroup
     public int? FolderColor { get; set; }
     // 0: saved favorites; 1: selected apps only while running; 2: running first, then favorites.
     public int ContentMode { get; set; }
+    // 0: switch to the most recent running window; 1: show its window overview.
+    public int AppClickMode { get; set; }
     // Hover is the default; click mode avoids opening a folder while merely passing over it.
     public bool OpenOnClick { get; set; }
     // 0 disables the optional Ctrl+Alt+F-key shortcut for this folder.
@@ -178,6 +180,7 @@ sealed class AppStackGroup
         Name = Name,
         FolderColor = FolderColor,
         ContentMode = ContentMode,
+        AppClickMode = AppClickMode,
         OpenOnClick = OpenOnClick,
         ShortcutFunctionKey = ShortcutFunctionKey,
         LastUsedAppId = LastUsedAppId,
