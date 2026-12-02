@@ -14,10 +14,7 @@ static class AppStackLauncher
         {
             try
             {
-                var extension = Path.GetExtension(path);
-                if (!Path.IsPathFullyQualified(path) || !File.Exists(path) ||
-                    (!extension.Equals(".exe", StringComparison.OrdinalIgnoreCase) &&
-                     !extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase)))
+                if (!TaskbarAppDiscovery.IsSafeLaunchPath(path) || !File.Exists(path))
                 {
                     failed.Add(path);
                     continue;

@@ -5,9 +5,18 @@ sealed class WindowPairDialog : Form
 {
     [StructLayout(LayoutKind.Sequential)] struct NativeRect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr window);
-    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr window);
-    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out NativeRect bounds);
-    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
+    [StructLayout(LayoutKind.Sequential)] struct NativePoint { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct WindowPlacement
+    {
+        public int Length, Flags, ShowCommand;
+        public NativePoint MinPosition, MaxPosition;
+        public NativeRect NormalPosition;
+    }
+    [DllImport("user32.dll")] static extern bool GetWindowPlacement(IntPtr window, ref WindowPlacement placement);
+    [DllImport("user32.dll")] static extern bool SetWindowPlacement(IntPtr window, ref WindowPlacement placement);
+    // Async variants: a hung target window must not freeze winBar's UI thread.
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr window, int command);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after,
         int x, int y, int width, int height, uint flags);
 
@@ -16,7 +25,8 @@ sealed class WindowPairDialog : Form
     readonly ComboBox display = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     readonly Label status = new();
     List<AppWindow> windows = [];
-    readonly Dictionary<IntPtr, (Rectangle Bounds, bool Maximized)> previous = [];
+    // Placement (not GetWindowRect) also restores minimized and maximized windows correctly.
+    readonly Dictionary<IntPtr, WindowPlacement> previous = [];
 
     public WindowPairDialog()
     {
@@ -26,6 +36,8 @@ sealed class WindowPairDialog : Form
         MaximumSize = new Size(700, 430);
         StartPosition = FormStartPosition.CenterParent;
         Font = new Font("Segoe UI", 10);
+        AutoScaleDimensions = new SizeF(96, 96); // layout below is in 96-DPI pixels
+        AutoScaleMode = AutoScaleMode.Dpi;
         BackColor = Color.FromArgb(245, 248, 252);
         var title = new Label
         {
@@ -130,11 +142,12 @@ sealed class WindowPairDialog : Form
 
     bool RememberAndMove(IntPtr window, Rectangle bounds)
     {
-        if (!IsWindow(window) || !GetWindowRect(window, out var original)) return false;
-        previous[window] = (Rectangle.FromLTRB(original.Left, original.Top, original.Right, original.Bottom), IsZoomed(window));
-        ShowWindow(window, 9); // SW_RESTORE
+        var placement = new WindowPlacement { Length = Marshal.SizeOf<WindowPlacement>() };
+        if (!IsWindow(window) || !GetWindowPlacement(window, ref placement)) return false;
+        previous.TryAdd(window, placement); // pairing again keeps the original layout for Undo
+        ShowWindowAsync(window, 9); // SW_RESTORE
         return SetWindowPos(window, IntPtr.Zero, bounds.X, bounds.Y, bounds.Width, bounds.Height,
-            0x0004 | 0x0010); // NOZORDER | NOACTIVATE
+            0x0004 | 0x0010 | 0x4000); // NOZORDER | NOACTIVATE | ASYNCWINDOWPOS
     }
 
     void Undo()
@@ -142,10 +155,9 @@ sealed class WindowPairDialog : Form
         foreach (var (window, state) in previous)
         {
             if (!IsWindow(window)) continue;
-            ShowWindow(window, 9);
-            SetWindowPos(window, IntPtr.Zero, state.Bounds.X, state.Bounds.Y, state.Bounds.Width, state.Bounds.Height,
-                0x0004 | 0x0010);
-            if (state.Maximized) ShowWindow(window, 3);
+            var placement = state;
+            placement.Length = Marshal.SizeOf<WindowPlacement>();
+            SetWindowPlacement(window, ref placement);
         }
         previous.Clear();
         status.Text = Localization.T("Previous positions restored.", "Vorherige Positionen wiederhergestellt.");

@@ -64,7 +64,7 @@ Integers unless noted. Defaults in brackets.
 | `HiddenPrograms` (string[]) | Full EXE paths whose taskbar buttons are hidden |
 | `PresentationHiddenPrograms` (string[]) | Full EXE paths hidden only in presentation mode (Ctrl+Alt+P) |
 | `FolderStackPaths` (string[]) | Up to 20 folders for the folder shelf (Ctrl+Alt+O) |
-| `Shortcuts` (object) | Five winBar actions. Each `HotkeyChord` stores `Modifiers` (3 Ctrl+Alt, 5 Ctrl+Shift, 6 Alt+Shift) and `Key` (A–Z, 0–9, F1–F12); combinations must be unique. See `ShortcutConfig.cs`. |
+| `Shortcuts` (object) | Five winBar actions. Each `HotkeyChord` stores `Modifiers` (3 Ctrl+Alt, 5 Ctrl+Shift, 6 Alt+Shift) and `Key` (A–Z, 0–9, F1–F12); combinations must be unique, and Ctrl+Alt+F1–F12 are reserved for app folders. An invalid set resets all five to defaults. See `ShortcutConfig.cs`. |
 | `AutoUpdates` (bool) [true] | Background updates from GitHub releases |
 | `Language` (string) | `"English"`, `"Deutsch"` or `"System"` |
 | `WelcomeSeen` (bool) | Set true to skip the welcome tour |

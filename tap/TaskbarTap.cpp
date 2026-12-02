@@ -2,7 +2,7 @@
 // Windows 11 draws the taskbar background in XAML. This DLL can replace its fill
 // with a native AcrylicBrush or fade it out for window-level accent styles.
 // It can also collapse parts of the system tray (clock, quick settings, ...).
-// Control: message-only window "TaskbarTweakerTap15".
+// Control: message-only window "TaskbarTweakerTap16".
 //   WM_APP:     wParam 1 = hide background, 0 = restore. Reply: number of background elements found.
 //   WM_APP + 1: wParam = bit mask of kParts to hide. Reply: number of tray elements found.
 //   WM_APP + 2: wParam bit 0 = hide pinned-only buttons, high bits = first N pinned buttons to keep.
@@ -97,6 +97,7 @@ struct Item
     bool changingFill = false; // UI thread only
     bool trayInitialized = false;
     bool trayHidden = false;
+    bool trayAnimating = false; // UI thread only
     uint64_t trayGeneration = 0;
 };
 
@@ -112,6 +113,7 @@ struct PinnedItem
     winrt::Windows::System::DispatcherQueue queue{ nullptr };
     bool hiddenByUs = false; // touched only on the button's UI thread
     int stackIndex = -1; // UI thread: set by ApplyPinned for PointerEntered
+    bool identityStack = false; // UI thread: stackIndex refers to an app-ID folder (per-monitor aware)
     void* rootIdentity = nullptr;
     std::wstring appId; // TaskListButton AutomationId, stable across reorder and open/close
     bool hovering = false; // UI thread only
@@ -322,20 +324,30 @@ static bool RememberOwner(void* root, HWND owner)
 // This only runs when a part actually changes visibility, never on a frame loop.
 static void ApplyTrayVisibility(std::shared_ptr<Item> const& item, UIElement const& element, bool hidden)
 {
-    if (item->trayInitialized && item->trayHidden == hidden) return;
+    if (item->trayInitialized && item->trayHidden == hidden)
+    {
+        // Explorer re-shows tray parts on its own (new overflow icons, theme or DPI changes).
+        // The Visibility callback lands here, so collapse the part again unless our own fade is running.
+        if (hidden && !item->trayAnimating && element.Visibility() == Visibility::Visible)
+            element.Visibility(Visibility::Collapsed);
+        return;
+    }
     bool first = !item->trayInitialized;
     item->trayInitialized = true;
     item->trayHidden = hidden;
+    item->trayAnimating = false;
     uint64_t generation = ++item->trayGeneration;
     auto direct = [&] { element.Visibility(hidden ? Visibility::Collapsed : Visibility::Visible); };
     if (first) { direct(); return; }
+    winrt::Windows::UI::Composition::Visual visual{ nullptr };
+    winrt::Windows::UI::Composition::CompositionScopedBatch batch{ nullptr };
     try
     {
         auto framework = element.try_as<FrameworkElement>();
         if (!framework || !winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled())
         { direct(); return; }
         Hosting::ElementCompositionPreview::SetIsTranslationEnabled(framework, true);
-        auto visual = Hosting::ElementCompositionPreview::GetElementVisual(framework);
+        visual = Hosting::ElementCompositionPreview::GetElementVisual(framework);
         if (!visual) { direct(); return; }
         auto compositor = visual.Compositor();
         visual.StopAnimation(L"Opacity");
@@ -347,12 +359,14 @@ static void ApplyTrayVisibility(std::shared_ptr<Item> const& item, UIElement con
             visual.Properties().InsertVector3(L"Translation", { 4.0f, 0, 0 });
         }
         auto easing = compositor.CreateCubicBezierEasingFunction({ 0.22f, 0.72f }, { 0.28f, 1.0f });
-        auto batch = compositor.CreateScopedBatch(winrt::Windows::UI::Composition::CompositionBatchTypes::Animation);
+        batch = compositor.CreateScopedBatch(winrt::Windows::UI::Composition::CompositionBatchTypes::Animation);
+        item->trayAnimating = true;
         std::weak_ptr<Item> weak = item;
         batch.Completed([weak, visual, element, hidden, generation](auto const&, auto const&)
         {
             auto current = weak.lock();
             if (!current || current->trayGeneration != generation) return;
+            current->trayAnimating = false;
             try
             {
                 visual.StopAnimation(L"Opacity");
@@ -373,7 +387,24 @@ static void ApplyTrayVisibility(std::shared_ptr<Item> const& item, UIElement con
         visual.StartAnimation(L"Translation", glide);
         batch.End();
     }
-    catch (...) { direct(); }
+    catch (...)
+    {
+        // Never leave a part fully transparent or an open batch on Explorer's compositor.
+        item->trayAnimating = false;
+        try
+        {
+            if (batch && !batch.IsEnded()) batch.End();
+            if (visual)
+            {
+                visual.StopAnimation(L"Opacity");
+                visual.StopAnimation(L"Translation");
+                visual.Opacity(1.0f);
+                visual.Properties().InsertVector3(L"Translation", { 0, 0, 0 });
+            }
+        }
+        catch (...) {}
+        try { direct(); } catch (...) {}
+    }
 }
 
 // Runs on the element's XAML UI thread. A single system brush uses the existing
@@ -642,7 +673,23 @@ static int StackForPosition(int position, uint64_t spans, int* anchor = nullptr,
     return -1;
 }
 
+// GetAsyncKeyState reports physical buttons; with swapped mouse buttons the primary one is VK_RBUTTON.
+static bool PrimaryButtonDown()
+{
+    return (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000) != 0;
+}
+
+static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item);
+
+// Runs from XAML state callbacks and dispatcher lambdas inside explorer.exe:
+// a WinRT exception escaping here would surface as a failed HRESULT in Explorer.
 static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
+{
+    try { ApplyPinnedCore(item); }
+    catch (...) {}
+}
+
+static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
 {
     auto button = item->button.get();
     auto group = item->runningStates.get();
@@ -753,6 +800,7 @@ static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
         }
     }
     item->stackIndex = stack;
+    item->identityStack = identityStack;
     // Identity stacks open their compact folder popup on hover. Alt still
     // reveals native buttons for keyboard users and as a safe fallback.
     bool stackExpanded = revealAll || (!identityStack && pointerOnBar && stack >= 0 &&
@@ -799,7 +847,7 @@ static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
                     std::weak_ptr<PinnedItem> weak = item;
                     badge.PointerPressed([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
                     {
-                        if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) return;
+                        if (!PrimaryButtonDown()) return;
                         args.Handled(true);
                         auto current = weak.lock();
                         if (!current || current->stackIndex < 0) return;
@@ -1273,7 +1321,7 @@ static void CreateControlWindow()
     WNDCLASSW wc{};
     wc.lpfnWndProc = WndProc;
     wc.hInstance = inst;
-    wc.lpszClassName = L"TaskbarTweakerTap15";
+    wc.lpszClassName = L"TaskbarTweakerTap16";
     RegisterClassW(&wc);
     g_wnd = CreateWindowExW(0, wc.lpszClassName, nullptr, 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, inst, nullptr);
 }
@@ -1350,7 +1398,7 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
             button.PointerPressed([weak](IInspectable const&, Input::PointerRoutedEventArgs const&)
             {
                 auto current = weak.lock();
-                if (!current || current->appId.empty() || (GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) return;
+                if (!current || current->appId.empty() || !PrimaryButtonDown()) return;
                 POINT point{};
                 if (!GetCursorPos(&point)) return;
                 HWND bar = nullptr;
@@ -1388,7 +1436,7 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
             {
                 auto current = weak.lock();
                 if (!current) return;
-                if (!current->appId.empty() && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0)
+                if (!current->appId.empty() && PrimaryButtonDown())
                 {
                     try
                     {
@@ -1416,8 +1464,9 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
                 if (current->stackIndex < 0) return;
                 {
                     std::lock_guard lock(g_lock);
-                    if ((g_identityMask & (1u << current->stackIndex)) != 0 &&
-                        g_identityClickModes[current->stackIndex] != 0) return;
+                    // identityStack also covers folders enabled only by a per-monitor layout,
+                    // which the global g_identityMask does not include.
+                    if (current->identityStack && g_identityClickModes[current->stackIndex] != 0) return;
                 }
                 std::vector<std::shared_ptr<PinnedItem>> items;
                 HWND receiver = nullptr;

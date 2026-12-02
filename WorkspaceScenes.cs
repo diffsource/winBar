@@ -162,6 +162,8 @@ sealed class WorkspaceManagerDialog : Form
         MinimumSize = new Size(500, 410);
         StartPosition = FormStartPosition.CenterParent;
         Font = new Font("Segoe UI", 10);
+        AutoScaleDimensions = new SizeF(96, 96); // layout below is in 96-DPI pixels
+        AutoScaleMode = AutoScaleMode.Dpi;
         BackColor = Color.FromArgb(246, 248, 252);
         Controls.Add(new Label
         {
@@ -223,8 +225,9 @@ sealed class WorkspaceManagerDialog : Form
                 status.Text = Localization.T("Right-click the shortcut and choose Pin to taskbar.",
                     "Rechtsklick auf die Verknüpfung → An Taskleiste anheften.");
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
-            { status.Text = ex.Message; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or
+                System.Reflection.TargetInvocationException or COMException)
+            { status.Text = (ex as System.Reflection.TargetInvocationException)?.InnerException?.Message ?? ex.Message; }
         };
         status.Location = new Point(23, 402);
         status.Size = new Size(490, 24);
@@ -334,6 +337,8 @@ sealed class WorkspaceCaptureDialog : Form
         ClientSize = new Size(590, 450);
         StartPosition = FormStartPosition.CenterParent;
         Font = new Font("Segoe UI", 10);
+        AutoScaleDimensions = new SizeF(96, 96); // layout below is in 96-DPI pixels
+        AutoScaleMode = AutoScaleMode.Dpi;
         BackColor = Color.FromArgb(246, 248, 252);
         Controls.Add(new Label { Text = "Name", Location = new Point(20, 18), Size = new Size(100, 25) });
         name.Location = new Point(20, 45);

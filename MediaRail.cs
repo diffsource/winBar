@@ -87,8 +87,12 @@ sealed class MediaRail : IDisposable
     {
         try
         {
-            manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask();
-            if (disposed || !mediaEnabled) return;
+            // A disconnect (rail turned off) while this request was pending bumps the generation;
+            // a later reconnect starts its own request, so this stale one must not subscribe too.
+            int version = generation;
+            var requestedManager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask();
+            if (disposed || !mediaEnabled || version != generation) return;
+            manager = requestedManager;
             manager.CurrentSessionChanged += OnCurrentSessionChanged;
             manager.SessionsChanged += OnSessionsChanged;
             ReconnectSession();
@@ -167,7 +171,7 @@ sealed class MediaRail : IDisposable
                         cover = new Bitmap(image, new Size(64, 64));
                     }
                 }
-                catch (Exception ex) when (ex is COMException or IOException or ArgumentException or InvalidOperationException) { }
+                catch (Exception ex) when (ex is ExternalException or IOException or ArgumentException or InvalidOperationException) { } // GDI+ throws ExternalException
             }
             if (disposed || version != generation) { cover?.Dispose(); return; }
             card.SetCover(cover);
