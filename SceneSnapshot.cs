@@ -8,6 +8,7 @@ internal sealed class SceneSnapshot
     public int Style { get; set; }
     public int Color { get; set; }
     public bool AutoContrast { get; set; }
+    public bool WallpaperAccent { get; set; }
     public bool AppAccent { get; set; }
     public bool ContextStyle { get; set; }
     public int MaximizedStyle { get; set; } = 2;
@@ -41,6 +42,7 @@ internal sealed class SceneSnapshot
             Style = settings.Style,
             Color = settings.Color,
             AutoContrast = settings.AutoContrast,
+            WallpaperAccent = settings.WallpaperAccent,
             AppAccent = settings.AppAccent,
             ContextStyle = settings.ContextStyle,
             MaximizedStyle = settings.MaximizedStyle,
@@ -72,6 +74,7 @@ internal sealed class SceneSnapshot
         settings.Style = Math.Clamp(Style, 0, 5);
         settings.Color = Color;
         settings.AutoContrast = AutoContrast;
+        settings.WallpaperAccent = WallpaperAccent;
         settings.AppAccent = AppAccent;
         settings.ContextStyle = ContextStyle;
         settings.MaximizedStyle = Math.Clamp(MaximizedStyle, 0, 5);

@@ -16,7 +16,7 @@ internal static class TaskbarAppDiscovery
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int capacity);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumChildWindowsCallback callback, IntPtr data);
 
-    static readonly Regex RunningSuffix = new(@"\s+-\s+\d+\s+running windows?(?:\s+pinned)?$",
+    static readonly Regex RunningSuffix = new(@"\s+-\s+\d+\s+(?:running windows?(?:\s+pinned)?|ausgeführte(?:s|n)?\s+Fenster(?:\s+angeheftet)?)$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50));
     static readonly HashSet<string> ExcludedHosts = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -24,10 +24,10 @@ internal static class TaskbarAppDiscovery
         "StartMenuExperienceHost.exe", "SearchHost.exe", "dllhost.exe"
     };
 
-    public static List<TaskbarApp> List(IntPtr taskbarFilter = default)
+    public static List<TaskbarApp> List(IntPtr taskbarFilter = default, IReadOnlyList<AppWindow>? knownWindows = null)
     {
         var result = new Dictionary<string, TaskbarApp>(StringComparer.OrdinalIgnoreCase);
-        var windows = AppWindows.List();
+        var windows = knownWindows ?? AppWindows.List();
         var bars = new List<IntPtr>();
         var primary = FindWindow("Shell_TrayWnd", null);
         if (primary != IntPtr.Zero) bars.Add(primary);

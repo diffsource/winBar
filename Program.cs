@@ -13,6 +13,17 @@ static class Program
         ApplicationConfiguration.Initialize();
         if (args.Contains("--folders")) { FolderStackTaskbarLauncher.RunPopup(); return; }
         if (args.Contains("--exit")) { ExitRunning(); return; }
+        if (args.Length == 2 && args[0] == "--workspace" && Guid.TryParse(args[1], out var workspaceId))
+        {
+            var scene = Settings.Load().Workspaces.FirstOrDefault(item => item.Id == workspaceId);
+            if (scene != null)
+            {
+                using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                try { Task.Run(() => WorkspaceController.RestoreAsync(scene, stop.Token)).GetAwaiter().GetResult(); }
+                catch (OperationCanceledException) { }
+            }
+            return;
+        }
         Application.Run(new MainForm(args.Contains("--tray")));
     }
 
@@ -376,6 +387,8 @@ class Settings
     public int ClockLayout { get; set; } // 0 off, 1 time, 2 time and date
     public bool ClockOnPrimaryOnly { get; set; }
     public string? SecondaryTimeZoneId { get; set; }
+    public List<string> WorldTimeZoneIds { get; set; } = [];
+    public ShortcutConfig Shortcuts { get; set; } = new();
     public bool ShowMediaRail { get; set; }
     public bool HidePinnedUntilAlt { get; set; }
     public bool FocusLens { get; set; }
@@ -386,7 +399,12 @@ class Settings
     public bool TrayOnDemand { get; set; }
     public int[]? RightModes { get; set; }
     public bool AutoContrast { get; set; }
+    public bool WallpaperAccent { get; set; }
+    public bool FollowWindowsTheme { get; set; }
+    public string LightThemeId { get; set; } = "pearl";
+    public string DarkThemeId { get; set; } = "glass";
     public bool AppAccent { get; set; }
+    public Dictionary<string, int> AppAccentColors { get; set; } = [];
     public bool ContextStyle { get; set; }
     public int MaximizedStyle { get; set; } = 2;
     public CleanBackup? CleanBackup { get; set; }
@@ -428,6 +446,11 @@ class Settings
             s.SceneRules ??= [];
             s.Workspaces ??= [];
             s.MonitorLayouts ??= [];
+            s.WorldTimeZoneIds = (s.WorldTimeZoneIds ?? []).Take(2).Select(id => id ?? "").ToList();
+            if (s.Shortcuts == null || !s.Shortcuts.IsValid()) s.Shortcuts = new();
+            s.AppAccentColors = (s.AppAccentColors ?? []).Where(item => Path.IsPathFullyQualified(item.Key))
+                .GroupBy(item => item.Key, StringComparer.OrdinalIgnoreCase).Take(40)
+                .ToDictionary(group => group.Key, group => group.Last().Value & 0xFFFFFF, StringComparer.OrdinalIgnoreCase);
             s.Profiles ??= [null, null];
             while (s.Profiles.Count < 2) s.Profiles.Add(null);
             if (s.Profiles.Count > 2) s.Profiles.RemoveRange(2, s.Profiles.Count - 2);
@@ -452,6 +475,7 @@ class SavedProfile
     public int Style { get; set; }
     public int Color { get; set; }
     public bool AutoContrast { get; set; }
+    public bool WallpaperAccent { get; set; }
     public bool AppAccent { get; set; }
     public bool ContextStyle { get; set; }
     public int MaximizedStyle { get; set; } = 2;
@@ -509,11 +533,14 @@ class MainForm : Form
     };
 
     readonly Settings s = Settings.Load();
+    ThemePicker? themePickerControl;
+    CheckBox? followThemeToggle;
+    Action? refreshAppearance;
     readonly System.Windows.Forms.Timer timer = new() { Interval = 100 };
     readonly AltSettingsButton altButton;
     readonly DesignClock clock = new();
     readonly MediaRail mediaRail;
-    StackWindowPreviewPopup? stackPreview;
+    IStackPopup? stackPreview;
     IntPtr stackPreviewBar;
     int stackPreviewSlot = -1;
     readonly CancellationTokenSource workspaceStop = new();
@@ -527,6 +554,7 @@ class MainForm : Form
     TableLayoutPanel grid = null!;
     bool startHidden, exiting, reverting, openHotkeyWasDown, pinnedRevealed, rightRevealed, lastPinnedHidden, lastMaximized, updaterStarted;
     bool presentationMode, presentationHotkeyWasDown, folderHotkeyWasDown;
+    DateTimeOffset? focusSessionEnd;
     CheckBox? presentationToggle;
     ToolStripMenuItem? presentationMenu;
     long nextProgramScan, nextVisualRefresh, nextClockRefresh, rightRevealUntil, nextStackDensity;
@@ -537,11 +565,18 @@ class MainForm : Form
     bool nativeLayoutReady;
     long nextMonitorRefresh;
     long nextSceneCheck;
+    long pendingDisplayCheckUntil;
+    int lastMonitorCount = Screen.AllScreens.Length;
+    bool restoringDockWorkspace;
     string? activeAutoSceneId;
     SceneSnapshot? beforeAutoScene;
     int lastProfileHotkey;
-    void UpdateClocks() => clock.Update(screen =>
+    int lastStackShortcutMask;
+    void UpdateClocks()
     {
+        clock.SetWorldZones(s.WorldTimeZoneIds);
+        clock.Update(screen =>
+        {
         var visual = MonitorLayouts.Resolve(screen, s, s.MonitorLayouts, nativeLayoutReady);
         var overrideLayout = nativeLayoutReady ? MonitorLayouts.ForScreen(screen, s.MonitorLayouts) : null;
         var modes = overrideLayout?.NativeVisibilityEnabled == true && overrideLayout.RightModes is { Length: 4 }
@@ -552,8 +587,9 @@ class MainForm : Form
         bool pointerRevealed = bar != Rectangle.Empty && RightAreaModes.HasMousePeek(modes) && NearRightArea(bar, pointer);
         var layout = !s.HideTaskbar && !presentationMode && visual.ClockAllowed &&
             RightAreaModes.ClockVisible(modes, rightRevealed || AltSettingsButton.AltDown, pointerRevealed) ? visual.ClockLayout : 0;
-        return new MonitorClock(layout, visual.SecondaryTimeZoneId);
-    });
+            return new MonitorClock(layout, visual.SecondaryTimeZoneId);
+        });
+    }
 
     bool HasNativeLayoutOverrides() => s.MonitorLayouts.Any(layout => layout.Version == 1 &&
         (layout.AppearanceEnabled || layout.NativeVisibilityEnabled || layout.NativePinnedEnabled || layout.NativeStacksEnabled));
@@ -567,8 +603,9 @@ class MainForm : Form
         var foreground = Taskbar.ForegroundWindow;
         var foregroundScreen = foreground == IntPtr.Zero ? null : Screen.FromHandle(foreground);
         bool maximized = Taskbar.ActiveWindowMaximized;
-        int? appTint = s.AppAccent || s.MonitorLayouts.Any(layout => layout.AppAccent)
-            ? AppAccent.ForegroundColor(foreground) : null;
+        bool sampleAppIcon = s.AppAccent || s.MonitorLayouts.Any(layout => layout.AppAccent);
+        int? appTint = sampleAppIcon || s.AppAccentColors.Count > 0
+            ? AppAccent.ForegroundColor(foreground, sampleAppIcon, s.AppAccentColors) : null;
         var entries = new List<MonitorTapEntry>(bars.Count);
         foreach (var bar in bars)
         {
@@ -582,7 +619,8 @@ class MainForm : Form
                 ? layout.RightModes : s.RightModes!;
             bool pointerOnBar = bar.Bounds.Contains(pointer);
             bool pointerRevealed = RightAreaModes.HasMousePeek(modes) && NearRightArea(bar.Bounds, pointer);
-            uint trayMask = (uint)(presentationMode ? 31 : RightAreaModes.HiddenMask(modes,
+            bool focusActive = focusSessionEnd is { } focusEnd && DateTimeOffset.UtcNow < focusEnd;
+            uint trayMask = (uint)(presentationMode || focusActive ? 31 : RightAreaModes.HiddenMask(modes,
                 altDown || rightRevealed, pointerRevealed));
             // Copy only for a per-monitor stack override; this runs every 200 ms for every taskbar.
             var stacks = s.AppStacks;
@@ -607,6 +645,29 @@ class MainForm : Form
     }
     IEnumerable<string> CurrentHiddenPrograms => (s.HiddenPrograms ?? []).Concat(presentationMode ? s.PresentationHiddenPrograms ?? [] : []);
 
+    void SyncWindowsTheme()
+    {
+        if (!s.FollowWindowsTheme) return;
+        bool light = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            "SystemUsesLightTheme", 0) is int value && value != 0;
+        var theme = ThemeCatalog.Find(light ? s.LightThemeId : s.DarkThemeId) ??
+            ThemeCatalog.Find(light ? "pearl" : "glass")!;
+        if (ThemeCatalog.Match(s)?.Id == theme.Id) return;
+        ThemeCatalog.ApplyTo(s, theme);
+        s.Save();
+        themePickerControl?.SetSelectedTheme(theme.Id);
+        refreshAppearance?.Invoke();
+        RefreshIllustrations();
+        nextVisualRefresh = nextMonitorRefresh = 0;
+    }
+
+    void DisableWindowsThemeFollow()
+    {
+        if (!s.FollowWindowsTheme) return;
+        s.FollowWindowsTheme = false;
+        if (followThemeToggle != null) followThemeToggle.Checked = false;
+    }
+
     public MainForm(bool startHidden)
     {
         this.startHidden = startHidden;
@@ -619,19 +680,21 @@ class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         Icon = SystemIcons.Application;
         Controls.Add(settingsShell);
-        altButton = new AltSettingsButton(OpenWindow);
+        altButton = new AltSettingsButton(OpenWindow, ChooseFocusSession, ShowPowerQuickMenu);
         mediaRail = new MediaRail(this);
 
-        Action? refreshAppearance = null;
         Header("Aussehen");
         Section("Choose a theme", "Design auswählen");
         foreach (var json in s.SharedThemes.Take(16))
             try { ThemeCatalog.RegisterShared(ThemePackage.Import(json)); }
             catch (Exception ex) when (ex is InvalidDataException or JsonException) { }
+        SyncWindowsTheme();
         var themePicker = new ThemePicker();
+        themePickerControl = themePicker;
         themePicker.SetSelectedTheme(ThemeCatalog.Match(s)?.Id);
         themePicker.ThemeSelected += theme =>
         {
+            DisableWindowsThemeFollow();
             ThemeCatalog.ApplyTo(s, theme);
             s.Save();
             refreshAppearance?.Invoke();
@@ -640,6 +703,35 @@ class MainForm : Form
         };
         themePicker.Tag = Ui.OutsideCard;
         Add(themePicker);
+        Section("Automatic light and dark", "Automatisch hell und dunkel");
+        var followWindowsTheme = Check("Follow Windows light/dark mode", s.FollowWindowsTheme);
+        followThemeToggle = followWindowsTheme;
+        var themeChoices = ThemeCatalog.All.Take(6).Select(theme => theme.Name).ToArray();
+        var themeIds = ThemeCatalog.All.Take(6).Select(theme => theme.Id).ToArray();
+        var lightTheme = Combo("Light mode theme", themeChoices,
+            Math.Max(0, Array.IndexOf(themeIds, s.LightThemeId)));
+        var darkTheme = Combo("Dark mode theme", themeChoices,
+            Math.Max(0, Array.IndexOf(themeIds, s.DarkThemeId)));
+        lightTheme.Enabled = darkTheme.Enabled = s.FollowWindowsTheme;
+        followWindowsTheme.CheckedChanged += (_, _) =>
+        {
+            if (reverting) return;
+            s.FollowWindowsTheme = followWindowsTheme.Checked;
+            lightTheme.Enabled = darkTheme.Enabled = followWindowsTheme.Checked;
+            s.Save(); SyncWindowsTheme();
+        };
+        lightTheme.SelectedIndexChanged += (_, _) =>
+        {
+            if (reverting) return;
+            s.LightThemeId = themeIds[lightTheme.SelectedIndex];
+            s.Save(); SyncWindowsTheme();
+        };
+        darkTheme.SelectedIndexChanged += (_, _) =>
+        {
+            if (reverting) return;
+            s.DarkThemeId = themeIds[darkTheme.SelectedIndex];
+            s.Save(); SyncWindowsTheme();
+        };
         var themeActions = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = Padding.Empty };
         var exportTheme = new ModernButton { Text = "Design teilen…", AutoSize = true };
         exportTheme.Click += (_, _) =>
@@ -672,6 +764,7 @@ class MainForm : Form
                     catch (InvalidDataException) { return false; }
                 });
                 s.SharedThemes.Add(json);
+                DisableWindowsThemeFollow();
                 ThemeCatalog.ApplyTo(s, theme);
                 s.Save();
                 themePicker.RefreshThemes();
@@ -691,7 +784,7 @@ class MainForm : Form
         colorBtn.Click += (_, _) =>
         {
             using var dlg = new ColorDialog { Color = Color.FromArgb(s.Color | unchecked((int)0xFF000000)), FullOpen = true };
-            if (dlg.ShowDialog() == DialogResult.OK) { s.Color = (s.Color & unchecked((int)0xFF000000)) | (dlg.Color.ToArgb() & 0xFFFFFF); s.Save(); ShowColor(); RefreshIllustrations(); nextVisualRefresh = 0; }
+            if (dlg.ShowDialog() == DialogResult.OK) { DisableWindowsThemeFollow(); s.Color = (s.Color & unchecked((int)0xFF000000)) | (dlg.Color.ToArgb() & 0xFFFFFF); s.Save(); ShowColor(); RefreshIllustrations(); nextVisualRefresh = 0; }
         };
         var colorLbl = Caption("Farbe");
         Add(colorBtn, colorLbl);
@@ -700,6 +793,7 @@ class MainForm : Form
         alpha.ValueChanged += (_, _) =>
         {
             if (reverting) return;
+            DisableWindowsThemeFollow();
             s.Color = (alpha.Value << 24) | (s.Color & 0xFFFFFF);
             if (!alpha.IsDragging) s.Save();
             ShowAlpha(); RefreshIllustrations(); nextVisualRefresh = 0;
@@ -711,6 +805,7 @@ class MainForm : Form
         style.SelectedIndexChanged += (_, _) =>
         {
             if (reverting) return;
+            DisableWindowsThemeFollow();
             s.Style = style.SelectedIndex;
             if (s.Style == 4) NormalizeAcrylicColor();
             s.Save(); ShowStyle(); RefreshIllustrations(); nextVisualRefresh = 0;
@@ -722,13 +817,14 @@ class MainForm : Form
             var c = Color.FromArgb(s.Color | unchecked((int)0xFF000000));
             bool usesTint = MonitorAccent.UsesManualTint(s.Style) ||
                 (s.ContextStyle && MonitorAccent.UsesManualTint(s.MaximizedStyle));
-            bool canChoose = usesTint && !s.AutoContrast && !s.AppAccent;
+            bool canChoose = usesTint && !s.AutoContrast && !s.AppAccent && !s.WallpaperAccent;
             colorBtn.BackColor = canChoose ? c : Color.FromArgb(239, 243, 249);
             colorBtn.ForeColor = canChoose && c.GetBrightness() <= 0.5f ? Color.White : Color.FromArgb(39, 58, 83);
             colorBtn.Text = canChoose ? $"#{c.R:X2}{c.G:X2}{c.B:X2}  –  {Localization.T("change…", "ändern…")}" :
                 !usesTint ? s.Style == 5 ? Localization.T("Color adapts automatically", "Farbe passt sich automatisch an") :
                     Localization.T("Choose a tinted style", "Getönten Stil wählen") :
                 s.AutoContrast ? Localization.T("Color follows Windows", "Farbe folgt Windows") :
+                s.WallpaperAccent ? Localization.T("Color follows the wallpaper", "Farbe folgt dem Hintergrundbild") :
                 Localization.T("Color follows the active app", "Farbe folgt der aktiven App");
         }
         void ShowAlpha() => alphaLbl.Text = Localization.T("Opacity", "Deckkraft");
@@ -745,7 +841,7 @@ class MainForm : Form
         {
             bool usesTint = MonitorAccent.UsesManualTint(s.Style) ||
                 (s.ContextStyle && MonitorAccent.UsesManualTint(s.MaximizedStyle));
-            colorBtn.Enabled = colorLbl.Enabled = usesTint && !s.AutoContrast && !s.AppAccent;
+            colorBtn.Enabled = colorLbl.Enabled = usesTint && !s.AutoContrast && !s.AppAccent && !s.WallpaperAccent;
             alpha.Enabled = alphaLbl.Enabled = usesTint;
             opacityHint.Text = !usesTint && (s.Style == 5 || (s.ContextStyle && s.MaximizedStyle == 5))
                 ? Localization.T("Contrast clear stays subtle on dark backgrounds and adds a dark tint on bright ones.",
@@ -757,9 +853,45 @@ class MainForm : Form
         }
 
         var autoContrast = Check("Tönung an Windows-Akzent und hell/dunkel anpassen", s.AutoContrast);
-        autoContrast.CheckedChanged += (_, _) => { if (reverting) return; s.AutoContrast = autoContrast.Checked; s.Save(); ShowStyle(); RefreshIllustrations(); nextVisualRefresh = 0; };
+        var wallpaperAccent = Check(Localization.T("Tint from each display's wallpaper", "Tönung aus dem Hintergrundbild je Monitor"), s.WallpaperAccent);
         var appAccent = Check("Tönung aus dem Symbol der aktiven App ableiten", s.AppAccent);
-        appAccent.CheckedChanged += (_, _) => { if (reverting) return; s.AppAccent = appAccent.Checked; s.Save(); ShowStyle(); RefreshIllustrations(); nextVisualRefresh = 0; };
+        autoContrast.CheckedChanged += (_, _) =>
+        {
+            if (reverting) return;
+            s.AutoContrast = autoContrast.Checked;
+            if (s.AutoContrast) { s.WallpaperAccent = false; wallpaperAccent.Checked = false; }
+            s.Save(); ShowStyle(); RefreshIllustrations(); nextVisualRefresh = 0;
+        };
+        wallpaperAccent.CheckedChanged += (_, _) =>
+        {
+            if (reverting) return;
+            s.WallpaperAccent = wallpaperAccent.Checked;
+            if (s.WallpaperAccent)
+            {
+                s.AutoContrast = s.AppAccent = false;
+                reverting = true; autoContrast.Checked = appAccent.Checked = false; reverting = false;
+                WallpaperAccent.Invalidate();
+            }
+            s.Save(); ShowStyle(); RefreshIllustrations(); nextVisualRefresh = nextMonitorRefresh = 0;
+        };
+        appAccent.CheckedChanged += (_, _) =>
+        {
+            if (reverting) return;
+            s.AppAccent = appAccent.Checked;
+            if (s.AppAccent) { s.WallpaperAccent = false; wallpaperAccent.Checked = false; }
+            AppAccent.Invalidate(); s.Save(); ShowStyle(); RefreshIllustrations(); nextVisualRefresh = 0;
+        };
+        var appAccentColors = new ModernButton { Text = Localization.T("Remember app colors…", "App-Farben merken…"),
+            AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
+        appAccentColors.Click += (_, _) =>
+        {
+            using var dialog = new AppAccentColorsDialog(s.AppAccentColors);
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            s.AppAccentColors = dialog.Colors;
+            AppAccent.Invalidate();
+            s.Save(); nextVisualRefresh = nextMonitorRefresh = 0;
+        };
+        Add(appAccentColors);
         Add(new Label { Text = "Bei getönten Looks. Das App-Symbol wird nur beim Programmwechsel gelesen; die Farbe bleibt dezent.", AutoSize = true, ForeColor = SystemColors.GrayText });
 
         var looks = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = Padding.Empty };
@@ -773,6 +905,7 @@ class MainForm : Form
             var button = new ModernButton { Text = label, AutoSize = true, Padding = new Padding(10, 4, 10, 4) };
             button.Click += (_, _) =>
             {
+                DisableWindowsThemeFollow();
                 s.Color = lookColor;
                 alpha.Value = (s.Color >> 24) & 0xFF;
                 style.SelectedIndex = lookStyle;
@@ -891,6 +1024,24 @@ class MainForm : Form
             s.Save();
             UpdateClocks();
         };
+        var worldZoneControls = new List<ComboBox>(2);
+        for (int extra = 0; extra < 2; extra++)
+        {
+            int slot = extra;
+            string current = s.WorldTimeZoneIds.ElementAtOrDefault(slot) ?? "";
+            var worldZone = Combo($"World time {extra + 1}", timeZoneOptions,
+                Array.FindIndex(timeZones, zone => zone.Id == current) + 1);
+            worldZoneControls.Add(worldZone);
+            worldZone.SelectedIndexChanged += (_, _) =>
+            {
+                if (reverting) return;
+                while (s.WorldTimeZoneIds.Count <= slot) s.WorldTimeZoneIds.Add("");
+                s.WorldTimeZoneIds[slot] = worldZone.SelectedIndex == 0 ? "" : timeZones[worldZone.SelectedIndex - 1].Id;
+                s.Save(); UpdateClocks();
+            };
+        }
+        Add(new Label { Text = "Hover over the clock for world times and battery status. Up to three remote time zones appear in one compact card.",
+            AutoSize = true, ForeColor = SystemColors.GrayText });
         Section("Media", "Medien");
         var mediaToggle = Check("Schmale Musik-Leiste bei Wiedergabe zeigen", s.ShowMediaRail);
         mediaToggle.CheckedChanged += (_, _) => { if (reverting) return; s.ShowMediaRail = mediaToggle.Checked; s.Save(); mediaRail.Update(s.ShowMediaRail, s.HideTaskbar); };
@@ -915,6 +1066,10 @@ class MainForm : Form
             programHider.SetFocusLens(s.FocusLens, AltSettingsButton.AltDown, Taskbar.ForegroundWindow);
         };
         Add(new Label { Text = "Alt zeigt alle laufenden Apps. Wenn kein App-Fenster aktiv ist, bleiben alle erreichbar.", AutoSize = true, ForeColor = SystemColors.GrayText });
+        var focusSessionButton = new ModernButton { Text = Localization.T("Start a focus session…", "Fokuszeit starten…"),
+            AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
+        focusSessionButton.Click += (_, _) => ChooseFocusSession();
+        Add(focusSessionButton);
         presentationToggle = Check("Bildschirmfreigabe-Modus: rechten Bereich und private Apps verbergen", false);
         presentationToggle.CheckedChanged += (_, _) => SetPresentationMode(presentationToggle.Checked);
         var choosePrivate = new ModernButton { Text = "Private Apps auswählen…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
@@ -941,8 +1096,8 @@ class MainForm : Form
             nextVisualRefresh = 0;
         };
         Add(stackSettings);
-        Add(new Label { Text = Localization.T("Drag one taskbar app onto another to create a stack, or select open apps in the editor. Hover the anchor to reveal members.",
-            "Ziehe eine Taskbar-App auf eine andere oder wähle offene Apps im Editor. Hover zeigt die Mitglieder."), AutoSize = true, ForeColor = SystemColors.GrayText });
+        Add(new Label { Text = Localization.T("Drag one taskbar app onto another to create a folder, or choose apps in the editor. Hover the folder to open it; Alt reveals its taskbar buttons.",
+            "Ziehe eine Taskbar-App auf eine andere, um einen Ordner zu erstellen. Hover öffnet ihn; Alt zeigt die Taskbar-Buttons."), AutoSize = true, ForeColor = SystemColors.GrayText });
         pinned.Enabled = !s.AppStacks.Enabled;
         favorites.Enabled = !s.AppStacks.Enabled && s.HidePinnedUntilAlt;
         Section("Folder shelf", "Ordnerstapel");
@@ -1132,7 +1287,7 @@ class MainForm : Form
 
         SavedProfile CaptureProfile() => new()
         {
-            Style = s.Style, Color = s.Color, AutoContrast = s.AutoContrast,
+            Style = s.Style, Color = s.Color, AutoContrast = s.AutoContrast, WallpaperAccent = s.WallpaperAccent,
             AppAccent = s.AppAccent,
             ContextStyle = s.ContextStyle, MaximizedStyle = s.MaximizedStyle,
             ClockLayout = s.ClockLayout, ClockOnPrimaryOnly = s.ClockOnPrimaryOnly,
@@ -1157,6 +1312,7 @@ class MainForm : Form
             s.Style = Math.Clamp(profile.Style, 0, 5);
             s.Color = profile.Color;
             s.AutoContrast = profile.AutoContrast;
+            s.WallpaperAccent = profile.WallpaperAccent;
             s.AppAccent = profile.AppAccent;
             s.ContextStyle = profile.ContextStyle;
             s.MaximizedStyle = Math.Clamp(profile.MaximizedStyle, 0, 5);
@@ -1186,6 +1342,7 @@ class MainForm : Form
                 style.SelectedIndex = s.Style;
                 alpha.Value = (s.Color >> 24) & 0xFF;
                 autoContrast.Checked = s.AutoContrast;
+                wallpaperAccent.Checked = s.WallpaperAccent;
                 appAccent.Checked = s.AppAccent;
                 contextStyle.Checked = s.ContextStyle;
                 maximizedStyle.SelectedIndex = s.MaximizedStyle;
@@ -1236,6 +1393,7 @@ class MainForm : Form
                 return;
             }
             Taskbar.Notify();
+            AppAccent.Invalidate();
             SyncProfileUi();
         }
         saveProfile.Click += (_, _) => { s.Profiles[profileSlot.SelectedIndex] = CaptureProfile(); s.Save(); ShowProfileStatus(); };
@@ -1271,6 +1429,7 @@ class MainForm : Form
         void ApplyScene(SceneSnapshot scene)
         {
             var options = scene.ApplyTo(s);
+            AppAccent.Invalidate();
             s.RightModes = RightAreaModes.Normalize(options.RightModes, s.TrayHide, s.TrayOnDemand);
             s.FocusLens = options.FocusLens;
             s.SecondaryTimeZoneId = options.SecondaryTimeZoneId;
@@ -1291,8 +1450,23 @@ class MainForm : Form
         {
             var localNow = DateTime.Now;
             var screens = Screen.AllScreens;
+            if (screens.Length > lastMonitorCount && screens.Length > 1 && !restoringDockWorkspace)
+            {
+                var workspace = s.Workspaces.FirstOrDefault(item => item.RestoreOnMonitorConnect);
+                if (workspace != null)
+                {
+                    restoringDockWorkspace = true;
+                    _ = RestoreDockWorkspaceAsync(workspace);
+                }
+            }
+            lastMonitorCount = screens.Length;
+            bool foregroundRules = s.SceneRules.Any(item => item.Enabled &&
+                (!string.IsNullOrWhiteSpace(item.ForegroundAppPath) || item.FullscreenOnly));
+            var foreground = foregroundRules ? Taskbar.ForegroundWindow : IntPtr.Zero;
+            string? foregroundPath = foregroundRules ? AppWindows.ForegroundPath(foreground) : null;
+            bool fullscreen = foregroundRules && Taskbar.CoveredByFullscreenWindow(Screen.FromHandle(foreground).Bounds);
             var rule = SceneRuleEvaluator.Select(s.SceneRules, localNow, screens.Length,
-                screens.Select(screen => screen.DeviceName).ToArray());
+                screens.Select(screen => screen.DeviceName).ToArray(), foregroundPath, fullscreen);
             var scene = rule == null ? null : s.Scenes.FirstOrDefault(item => item.Id == rule.SceneId);
             if (scene != null && scene.Id != activeAutoSceneId)
             {
@@ -1312,7 +1486,16 @@ class MainForm : Form
             }
             var boundary = SceneRuleEvaluator.NextTimeBoundary(s.SceneRules, localNow);
             int delay = boundary == null ? 60000 : (int)Math.Clamp((boundary.Value - localNow).TotalMilliseconds + 150, 1000, 60000);
+            if (foregroundRules) delay = Math.Min(delay, 2000);
+            if (Environment.TickCount64 < pendingDisplayCheckUntil) delay = Math.Min(delay, 2000);
             nextSceneCheck = Environment.TickCount64 + delay;
+        }
+
+        async Task RestoreDockWorkspaceAsync(WorkspaceScene workspace)
+        {
+            try { await WorkspaceController.RestoreAsync(workspace, workspaceStop.Token); }
+            catch (OperationCanceledException) { }
+            finally { restoringDockWorkspace = false; }
         }
 
         Header("Szenen");
@@ -1334,7 +1517,7 @@ class MainForm : Form
             nextSceneCheck = 0;
         };
         Add(manageScenes);
-        Add(new Label { Text = "Eine Szene speichert Look, sichtbare Apps, Uhr und rechten Bereich. Regeln können auf Monitor und Uhrzeit reagieren.", AutoSize = true, ForeColor = SystemColors.GrayText });
+        Add(new Label { Text = "Eine Szene speichert Look, sichtbare Apps, Uhr und rechten Bereich. Regeln reagieren auf Monitore, Uhrzeit, aktive App oder Vollbild.", AutoSize = true, ForeColor = SystemColors.GrayText });
 
         Header("Monitore");
         var monitorSettings = new ModernButton { Text = "Layout pro Monitor…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
@@ -1354,9 +1537,24 @@ class MainForm : Form
         var workspaces = new ModernButton { Text = "Arbeitsbereiche einrichten…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         workspaces.Click += (_, _) => { using var dialog = new WorkspaceManagerDialog(s); dialog.ShowDialog(this); };
         Add(workspaces);
+        var pairWindows = new ModernButton { Text = Localization.T("Pair two open windows…", "Zwei offene Fenster anordnen…"),
+            AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
+        pairWindows.Click += (_, _) => { using var dialog = new WindowPairDialog(); dialog.ShowDialog(this); };
+        Add(pairWindows);
         Add(new Label { Text = "Apps und Fensteranordnung auf Knopfdruck wiederherstellen. Kein Hintergrund-Scan.", AutoSize = true, ForeColor = SystemColors.GrayText });
 
         Header("Aktionen");
+        Section("Keyboard shortcuts", "Tastenkürzel");
+        var shortcutButton = new ModernButton { Text = Localization.T("Customize shortcuts…", "Tastenkürzel anpassen…"),
+            AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
+        shortcutButton.Click += (_, _) =>
+        {
+            using var dialog = new ShortcutSettingsDialog(s.Shortcuts);
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            s.Shortcuts = dialog.Config;
+            s.Save();
+        };
+        Add(shortcutButton);
         var tour = new ModernButton { Text = "Kurzanleitung anzeigen", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         tour.Click += (_, _) => { using var welcome = new WelcomeForm(); welcome.ShowDialog(this); };
         Add(tour);
@@ -1373,12 +1571,14 @@ class MainForm : Form
             // Setting the controls runs their normal handlers, which write registry/settings.
             style.SelectedIndex = 0;
             autoContrast.Checked = false;
+            wallpaperAccent.Checked = false;
             appAccent.Checked = false;
             autoHide.Checked = false;
             hide.Checked = false;
             clockLayout.SelectedIndex = 0;
             primaryClock.Checked = false;
             secondaryZone.SelectedIndex = 0;
+            foreach (var worldZone in worldZoneControls) worldZone.SelectedIndex = 0;
             mediaToggle.Checked = false;
             pinned.Checked = false;
             favorites.SelectedIndex = 0;
@@ -1392,6 +1592,7 @@ class MainForm : Form
             ShowProfileStatus();
             s.HiddenPrograms = [];
             s.AppStacks = new AppStackConfig();
+            s.Shortcuts = new ShortcutConfig();
             pinned.Enabled = true;
             favorites.Enabled = s.HidePinnedUntilAlt;
             programHider.Update(CurrentHiddenPrograms);
@@ -1531,8 +1732,57 @@ class MainForm : Form
         menu.Items.Add(stackMenu);
         var workspaceMenu = new ToolStripMenuItem("Arbeitsbereich öffnen");
         menu.Items.Add(workspaceMenu);
+        var powerMenu = new ToolStripMenuItem(Localization.T("Power mode", "Energiemodus"));
+        menu.Items.Add(powerMenu);
+        var focusMenu = new ToolStripMenuItem(Localization.T("Focus session", "Fokuszeit"));
+        menu.Items.Add(focusMenu);
         menu.Opening += (_, _) =>
         {
+            focusMenu.DropDownItems.Clear();
+            if (focusSessionEnd is { } end && end > DateTimeOffset.UtcNow)
+            {
+                int remaining = Math.Max(1, (int)Math.Ceiling((end - DateTimeOffset.UtcNow).TotalMinutes));
+                focusMenu.Text = Localization.T($"Focus · {remaining} min left", $"Fokus · noch {remaining} Min.");
+                focusMenu.DropDownItems.Add(Localization.T("End focus session", "Fokuszeit beenden"), null,
+                    (_, _) => EndFocusSession());
+            }
+            else
+            {
+                focusMenu.Text = Localization.T("Focus session", "Fokuszeit");
+                focusMenu.DropDownItems.Add(Localization.T("Choose duration…", "Dauer wählen…"), null,
+                    (_, _) => ChooseFocusSession());
+            }
+            powerMenu.DropDownItems.Clear();
+            var selectedPower = PowerMode.Current();
+            foreach (var (mode, english, german) in new[]
+            {
+                (WindowsPowerMode.Efficiency, "Best efficiency", "Beste Energieeffizienz"),
+                (WindowsPowerMode.Balanced, "Balanced", "Ausbalanciert"),
+                (WindowsPowerMode.Performance, "Best performance", "Beste Leistung")
+            })
+            {
+                var choice = new ToolStripMenuItem(Localization.T(english, german)) { Checked = selectedPower == mode };
+                choice.Click += (_, _) =>
+                {
+                    if (!PowerMode.Set(mode))
+                        MessageBox.Show(Localization.T("Windows could not change the power mode on this device.",
+                            "Windows konnte den Energiemodus auf diesem Gerät nicht ändern."), Text);
+                };
+                powerMenu.DropDownItems.Add(choice);
+            }
+            powerMenu.Enabled = selectedPower != null;
+            if (PowerMode.SamsungSettingsAvailable())
+            {
+                powerMenu.DropDownItems.Add(new ToolStripSeparator());
+                var samsung = new ToolStripMenuItem(Localization.T("Samsung performance mode…", "Samsung-Leistungsmodus…"));
+                samsung.Click += (_, _) =>
+                {
+                    try { Process.Start(new ProcessStartInfo("samsungsettings15:") { UseShellExecute = true }); }
+                    catch (System.ComponentModel.Win32Exception) { }
+                };
+                powerMenu.DropDownItems.Add(samsung);
+                powerMenu.Enabled = true;
+            }
             stackMenu.DropDownItems.Clear();
             foreach (var group in s.AppStacks.Groups.Where(group => group.Enabled && group.LaunchPaths.Count > 0))
             {
@@ -1592,6 +1842,7 @@ class MainForm : Form
             // Restart only while winBar sits in the tray, so nobody loses an open settings page.
             if (updateReady && s.AutoUpdates && !Visible && !exiting) InstallUpdate();
             long now = Environment.TickCount64;
+            if (focusSessionEnd is { } focusEnd && DateTimeOffset.UtcNow >= focusEnd) EndFocusSession();
             if (now >= nextSceneCheck) EvaluateAutomaticScenes();
             altButton.Update(!s.HideTaskbar);
             bool altDown = AltSettingsButton.AltDown;
@@ -1608,8 +1859,9 @@ class MainForm : Form
             bool overRevealedTray = bars.Any(r => NearRightArea(r, pointer));
             RightAreaModes.UpdateAltReveal(ref rightRevealed, ref rightRevealUntil,
                 altDown, overRevealedTray, now);
-            int effectiveTrayMask = presentationMode ? 31 : RightAreaModes.HiddenMask(s.RightModes!, rightRevealed, nearRight);
-            programHider.SetFocusLens(s.FocusLens, altDown, Taskbar.ForegroundWindow);
+            bool focusActive = focusSessionEnd is { } activeEnd && DateTimeOffset.UtcNow < activeEnd;
+            int effectiveTrayMask = presentationMode || focusActive ? 31 : RightAreaModes.HiddenMask(s.RightModes!, rightRevealed, nearRight);
+            programHider.SetFocusLens(s.FocusLens || focusActive, altDown, Taskbar.ForegroundWindow);
             if (hasStacks && now >= nextStackDensity)
             {
                 nextStackDensity = now + 2000;
@@ -1643,11 +1895,12 @@ class MainForm : Form
                 Taskbar.Tap(activeStyle > 0, effectiveTrayMask, pinnedHidden, s.KeepPinnedCount,
                     stackRanges, stackFlags, HasNativeLayoutOverrides() || hasStacks || s.HoverAnimation != 0 || s.EntranceAnimation != 0);
                 Taskbar.SetHoverAnimation(s.HoverAnimation);
-                IdentityStackProtocol.Send(Taskbar.NativeTapWindow, s.AppStacks);
+                IdentityStackProtocol.Send(Taskbar.NativeTapWindow, s.AppStacks, s);
                 var foreground = Taskbar.ForegroundWindow;
                 var foregroundScreen = foreground == IntPtr.Zero ? null : Screen.FromHandle(foreground);
-                int? appTint = s.AppAccent || s.MonitorLayouts.Any(layout => layout.AppAccent)
-                    ? AppAccent.ForegroundColor(foreground) : null;
+                bool sampleAppIcon = s.AppAccent || s.MonitorLayouts.Any(layout => layout.AppAccent);
+                int? appTint = sampleAppIcon || s.AppAccentColors.Count > 0
+                    ? AppAccent.ForegroundColor(foreground, sampleAppIcon, s.AppAccentColors) : null;
                 var primary = Screen.PrimaryScreen!;
                 var globalVisual = MonitorLayouts.Resolve(primary, s, null);
                 bool foregroundOnPrimary = foregroundScreen != null &&
@@ -1674,20 +1927,35 @@ class MainForm : Form
             {
                 nextClockRefresh = now + 500;
                 UpdateClocks();
-                mediaRail.Update(s.ShowMediaRail && !presentationMode, s.HideTaskbar);
+                mediaRail.Update(s.ShowMediaRail && !presentationMode && !focusActive, s.HideTaskbar);
             }
-            bool openHotkeyDown = AltSettingsButton.OpenHotkeyDown;
+            bool openHotkeyDown = AltSettingsButton.HotkeyDown(s.Shortcuts.OpenSettings);
             if (openHotkeyDown && !openHotkeyWasDown) OpenWindow();
             openHotkeyWasDown = openHotkeyDown;
-            bool presentationHotkeyDown = AltSettingsButton.PresentationHotkeyDown;
+            bool presentationHotkeyDown = AltSettingsButton.HotkeyDown(s.Shortcuts.Presentation);
             if (presentationHotkeyDown && !presentationHotkeyWasDown) SetPresentationMode(!presentationMode);
             presentationHotkeyWasDown = presentationHotkeyDown;
-            bool folderHotkeyDown = AltSettingsButton.FolderHotkeyDown;
+            bool folderHotkeyDown = AltSettingsButton.HotkeyDown(s.Shortcuts.OpenFolders);
             if (folderHotkeyDown && !folderHotkeyWasDown) OpenFolderStack();
             folderHotkeyWasDown = folderHotkeyDown;
-            int profileHotkey = AltSettingsButton.ProfileHotkey;
+            int profileHotkey = AltSettingsButton.HotkeyDown(s.Shortcuts.WorkProfile) ? 1 :
+                AltSettingsButton.HotkeyDown(s.Shortcuts.PersonalProfile) ? 2 : 0;
             if (profileHotkey != 0 && profileHotkey != lastProfileHotkey) ApplyProfile(profileHotkey - 1);
             lastProfileHotkey = profileHotkey;
+            int stackShortcutMask = 0;
+            if (s.AppStacks.Enabled)
+                for (int i = 0; i < Math.Min(s.AppStacks.Groups.Count, 4); i++)
+                {
+                    var group = s.AppStacks.Groups[i];
+                    if (group.Enabled && group.ShortcutFunctionKey is >= 1 and <= 12 &&
+                        AltSettingsButton.HotkeyDown(3, 0x6F + group.ShortcutFunctionKey))
+                        stackShortcutMask |= 1 << i;
+                }
+            int newStackShortcut = stackShortcutMask & ~lastStackShortcutMask;
+            if (newStackShortcut != 0 && !openHotkeyDown && !presentationHotkeyDown &&
+                !folderHotkeyDown && profileHotkey == 0)
+                OpenStackByShortcut(s.AppStacks.Groups[System.Numerics.BitOperations.TrailingZeroCount((uint)newStackShortcut)]);
+            lastStackShortcutMask = stackShortcutMask;
             if (now >= nextProgramScan)
             {
                 nextProgramScan = now + 2000;
@@ -1736,10 +2004,16 @@ class MainForm : Form
             OnStackPreviewHover(message.WParam, payload >> 1, (payload & 1) != 0);
             return;
         }
-        if (message.Msg == 0x007E) nextSceneCheck = 0; // WM_DISPLAYCHANGE
+        if (message.Msg == 0x007E)
+        {
+            nextSceneCheck = 0; // WM_DISPLAYCHANGE
+            pendingDisplayCheckUntil = Environment.TickCount64 + 10_000;
+        }
         if (message.Msg is 0x0320 or 0x031A or 0x001A)
         {
             Taskbar.InvalidateSystemTint();
+            WallpaperAccent.Invalidate();
+            SyncWindowsTheme();
             nextVisualRefresh = 0;
         }
         base.WndProc(ref message);
@@ -1792,6 +2066,7 @@ class MainForm : Form
             stack = new AppStackGroup
             {
                 Name = $"{target.Name} + {source.Name}",
+                ContentMode = 2,
                 Members = [Member(target), Member(source)]
             };
             config.Groups.Add(stack);
@@ -1838,11 +2113,6 @@ class MainForm : Form
             return;
         }
         var group = config.Groups[slot];
-        if (group.LaunchPaths.Count == 0)
-        {
-            stackPreview?.ScheduleClose();
-            return; // Native hover still expands every member button.
-        }
         if (stackPreview is { IsDisposed: false } && stackPreview.GroupId == group.Id &&
             stackPreviewBar == ownerBar && stackPreviewSlot == slot)
         {
@@ -1854,7 +2124,9 @@ class MainForm : Form
         var bar = Taskbar.VisibleBounds().FirstOrDefault(bounds => bounds.Contains(pointer));
         var anchor = bar == Rectangle.Empty ? new Rectangle(pointer, new Size(1, 1)) :
             new Rectangle(Math.Clamp(pointer.X - 24, bar.Left, Math.Max(bar.Left, bar.Right - 48)), bar.Top, 48, bar.Height);
-        var popup = StackWindowPreviewPopup.ShowFor(group, anchor);
+        IStackPopup popup = group.Members.Count >= 2
+            ? StackFolderPopup.ShowFor(group, s, anchor)
+            : StackWindowPreviewPopup.ShowFor(group, anchor);
         stackPreview = popup;
         stackPreviewBar = ownerBar;
         stackPreviewSlot = slot;
@@ -1865,6 +2137,22 @@ class MainForm : Form
             stackPreviewBar = IntPtr.Zero;
             stackPreviewSlot = -1;
         };
+    }
+
+    void OpenStackByShortcut(AppStackGroup group)
+    {
+        if (s.HideTaskbar || presentationMode || group.Members.Count < 2) return;
+        stackPreview?.Close();
+        var bar = Taskbar.VisibleBounds().FirstOrDefault(bounds =>
+            MonitorTaskbars.ScreenFor(bounds)?.Primary == true);
+        var anchor = bar == Rectangle.Empty
+            ? new Rectangle(Cursor.Position, new Size(1, 1))
+            : new Rectangle(bar.Left + bar.Width / 2 - 24, bar.Top, 48, bar.Height);
+        var popup = StackFolderPopup.ShowFor(group, s, anchor, keyboardOpened: true);
+        stackPreview = popup;
+        stackPreviewBar = IntPtr.Zero;
+        stackPreviewSlot = -1;
+        popup.FormClosed += (_, _) => { if (ReferenceEquals(stackPreview, popup)) stackPreview = null; };
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -1880,6 +2168,63 @@ class MainForm : Form
         var anchor = Taskbar.VisibleBounds().FirstOrDefault(bar => Screen.FromRectangle(bar).Primary);
         if (anchor == Rectangle.Empty) anchor = new Rectangle(Cursor.Position, new Size(1, 1));
         FolderStackPopup.ShowFolders(s.FolderStackPaths, anchor);
+    }
+
+    void ChooseFocusSession()
+    {
+        using var picker = new FocusSessionDialog();
+        if (picker.ShowDialog(this) != DialogResult.OK) return;
+        focusSessionEnd = DateTimeOffset.UtcNow + picker.Duration;
+        nextVisualRefresh = nextMonitorRefresh = nextClockRefresh = 0;
+        programHider.SetFocusLens(true, AltSettingsButton.AltDown, Taskbar.ForegroundWindow);
+    }
+
+    void ShowPowerQuickMenu()
+    {
+        var quickMenu = new ContextMenuStrip();
+        TrayMenuStyle.Apply(quickMenu);
+        quickMenu.Closed += (_, _) => quickMenu.Dispose();
+        var selected = PowerMode.Current();
+        foreach (var (mode, english, german) in new[]
+        {
+            (WindowsPowerMode.Efficiency, "Best efficiency", "Beste Energieeffizienz"),
+            (WindowsPowerMode.Balanced, "Balanced", "Ausbalanciert"),
+            (WindowsPowerMode.Performance, "Best performance", "Beste Leistung")
+        })
+        {
+            var choice = new ToolStripMenuItem(Localization.T(english, german))
+            {
+                Checked = selected == mode,
+                Enabled = selected != null
+            };
+            choice.Click += (_, _) =>
+            {
+                if (!PowerMode.Set(mode))
+                    MessageBox.Show(this, Localization.T("Windows could not change the power mode on this device.",
+                        "Windows konnte den Energiemodus auf diesem Gerät nicht ändern."), "winBar");
+            };
+            quickMenu.Items.Add(choice);
+        }
+        if (PowerMode.SamsungSettingsAvailable())
+        {
+            quickMenu.Items.Add(new ToolStripSeparator());
+            quickMenu.Items.Add(Localization.T("Samsung performance mode…", "Samsung-Leistungsmodus…"), null,
+                (_, _) =>
+                {
+                    try { Process.Start(new ProcessStartInfo("samsungsettings15:") { UseShellExecute = true }); }
+                    catch (System.ComponentModel.Win32Exception) { }
+                });
+        }
+        if (selected == null && !PowerMode.SamsungSettingsAvailable()) { quickMenu.Dispose(); return; }
+        quickMenu.Show(Cursor.Position);
+    }
+
+    void EndFocusSession()
+    {
+        if (focusSessionEnd == null) return;
+        focusSessionEnd = null;
+        nextVisualRefresh = nextMonitorRefresh = nextClockRefresh = 0;
+        programHider.SetFocusLens(s.FocusLens, AltSettingsButton.AltDown, Taskbar.ForegroundWindow);
     }
 
     void SetPresentationMode(bool enabled)

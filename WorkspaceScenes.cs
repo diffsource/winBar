@@ -3,7 +3,9 @@ using System.Runtime.InteropServices;
 
 sealed class WorkspaceScene
 {
+    public Guid Id { get; set; } = Guid.NewGuid();
     public string Name { get; set; } = Localization.T("Workspace", "Arbeitsbereich");
+    public bool RestoreOnMonitorConnect { get; set; }
     public List<string> Apps { get; set; } = [];
     public List<WorkspaceWindowPlacement> Windows { get; set; } = [];
 }
@@ -148,14 +150,16 @@ sealed class WorkspaceManagerDialog : Form
     readonly ListBox list = new();
     readonly Label emptyState = new();
     readonly Label status = new();
+    readonly CheckBox autoRestore = new();
+    bool loadingSelection;
     readonly CancellationTokenSource stop = new();
 
     public WorkspaceManagerDialog(Settings settings)
     {
         this.settings = settings;
         Text = Localization.T("winBar · Workspaces", "winBar · Arbeitsbereiche");
-        ClientSize = new Size(540, 380);
-        MinimumSize = new Size(500, 340);
+        ClientSize = new Size(540, 455);
+        MinimumSize = new Size(500, 410);
         StartPosition = FormStartPosition.CenterParent;
         Font = new Font("Segoe UI", 10);
         BackColor = Color.FromArgb(246, 248, 252);
@@ -170,9 +174,16 @@ sealed class WorkspaceManagerDialog : Form
             ForeColor = Color.FromArgb(68, 82, 105), Location = new Point(23, 58), Size = new Size(480, 44)
         });
         list.Location = new Point(22, 108);
-        list.Size = new Size(492, 180);
+        list.Size = new Size(492, 190);
         list.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
         list.DisplayMember = nameof(WorkspaceScene.Name);
+        list.SelectedIndexChanged += (_, _) =>
+        {
+            loadingSelection = true;
+            autoRestore.Enabled = list.SelectedItem is WorkspaceScene;
+            autoRestore.Checked = (list.SelectedItem as WorkspaceScene)?.RestoreOnMonitorConnect == true;
+            loadingSelection = false;
+        };
         Controls.Add(list);
         emptyState.Text = Localization.T("No workspaces yet.\nChoose ‘New from open apps’ to create one.", "Noch keine Arbeitsbereiche.\nKlicke auf „Neu aus offenen Apps“, um einen anzulegen.");
         emptyState.TextAlign = ContentAlignment.MiddleCenter;
@@ -181,13 +192,41 @@ sealed class WorkspaceManagerDialog : Form
         emptyState.Location = new Point(60, 163);
         emptyState.Size = new Size(412, 64);
         Controls.Add(emptyState);
-        var create = Button(Localization.T("New from open apps…", "Neu aus offenen Apps…"), 22, 302, 172);
+        autoRestore.Text = Localization.T("Restore this workspace when an external monitor connects",
+            "Diesen Arbeitsbereich beim Anschließen eines externen Monitors wiederherstellen");
+        autoRestore.Location = new Point(23, 313);
+        autoRestore.Size = new Size(490, 28);
+        autoRestore.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+        autoRestore.Enabled = false;
+        autoRestore.CheckedChanged += (_, _) =>
+        {
+            if (loadingSelection || list.SelectedItem is not WorkspaceScene selected) return;
+            selected.RestoreOnMonitorConnect = autoRestore.Checked;
+            settings.Save();
+        };
+        Controls.Add(autoRestore);
+        var create = Button(Localization.T("New from open apps…", "Neu aus offenen Apps…"), 22, 352, 160);
         create.Click += (_, _) => CreateScene();
-        var launch = Button(Localization.T("Open", "Öffnen"), 204, 302, 90);
+        var launch = Button(Localization.T("Open", "Öffnen"), 192, 352, 78);
         launch.Click += async (_, _) => await LaunchSelectedAsync();
-        var remove = Button(Localization.T("Remove", "Entfernen"), 304, 302, 100);
+        var remove = Button(Localization.T("Remove", "Entfernen"), 281, 352, 90);
         remove.Click += (_, _) => RemoveSelected();
-        status.Location = new Point(23, 345);
+        var shortcut = Button(Localization.T("Taskbar button…", "Taskleisten-Button…"), 380, 352, 135);
+        shortcut.Click += (_, _) =>
+        {
+            if (list.SelectedItem is not WorkspaceScene selected) return;
+            try
+            {
+                settings.Save(); // Persist the stable ID before creating a shortcut that refers to it.
+                var path = WorkspaceShortcut.Create(selected);
+                FolderStackTaskbarLauncher.RevealShortcut(path);
+                status.Text = Localization.T("Right-click the shortcut and choose Pin to taskbar.",
+                    "Rechtsklick auf die Verknüpfung → An Taskleiste anheften.");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            { status.Text = ex.Message; }
+        };
+        status.Location = new Point(23, 402);
         status.Size = new Size(490, 24);
         status.ForeColor = Color.FromArgb(68, 99, 151);
         status.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
@@ -243,6 +282,41 @@ sealed class WorkspaceManagerDialog : Form
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e) { stop.Cancel(); base.OnFormClosed(e); stop.Dispose(); }
+}
+
+static class WorkspaceShortcut
+{
+    public static string Create(WorkspaceScene scene)
+    {
+        string exe = Environment.ProcessPath ?? throw new InvalidOperationException("winBar executable is unavailable.");
+        string directory = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+        Directory.CreateDirectory(directory);
+        string safeName = string.Concat(scene.Name.Where(ch => !Path.GetInvalidFileNameChars().Contains(ch))).Trim();
+        if (safeName.Length > 40) safeName = safeName[..40];
+        if (safeName.Length == 0) safeName = "Workspace";
+        string path = Path.Combine(directory, $"winBar {safeName} {scene.Id:N}.lnk");
+        var shellType = Type.GetTypeFromProgID("WScript.Shell") ?? throw new InvalidOperationException("Windows Script Host is unavailable.");
+        object shell = Activator.CreateInstance(shellType)!;
+        object? shortcut = null;
+        try
+        {
+            shortcut = shellType.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, shell, [path]);
+            var type = shortcut!.GetType();
+            void Set(string name, object value) => type.InvokeMember(name, System.Reflection.BindingFlags.SetProperty, null, shortcut, [value]);
+            Set("TargetPath", exe);
+            Set("Arguments", $"--workspace {scene.Id:N}");
+            Set("WorkingDirectory", Path.GetDirectoryName(exe)!);
+            Set("Description", $"Open winBar workspace: {scene.Name}");
+            Set("IconLocation", Path.Combine(Environment.SystemDirectory, "shell32.dll") + ",43");
+            type.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, shortcut, null);
+        }
+        finally
+        {
+            if (shortcut != null) Marshal.FinalReleaseComObject(shortcut);
+            Marshal.FinalReleaseComObject(shell);
+        }
+        return path;
+    }
 }
 
 sealed class WorkspaceCaptureDialog : Form

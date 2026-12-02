@@ -91,16 +91,19 @@ internal static class MonitorLayouts
             appearance ? Math.Clamp(layout!.Style, 0, 5) : settings.Style,
             appearance ? layout!.Color : settings.Color,
             appearance ? layout!.AutoContrast : settings.AutoContrast,
-            appearance ? layout!.AppAccent : settings.AppAccent,
+            appearance ? layout!.AppAccent || settings.AppAccentColors.Count > 0 :
+                settings.AppAccent || settings.AppAccentColors.Count > 0,
             appearance ? layout!.ContextStyle : settings.ContextStyle,
             appearance ? Math.Clamp(layout!.MaximizedStyle, 0, 5) : settings.MaximizedStyle,
             layout?.ClockEnabled == true ? Math.Clamp(layout.ClockLayout, 0, 2) : settings.ClockLayout,
             layout?.ClockEnabled == true ? layout.SecondaryTimeZoneId : settings.SecondaryTimeZoneId,
-            layout?.ClockEnabled == true || (!settings.ClockOnPrimaryOnly || screen.Primary));
+            layout?.ClockEnabled == true || (!settings.ClockOnPrimaryOnly || screen.Primary),
+            settings.WallpaperAccent);
     }
 }
 
 internal sealed record MonitorVisual(int Style, int Color, bool AutoContrast, bool AppAccent,
-    bool ContextStyle, int MaximizedStyle, int ClockLayout, string? SecondaryTimeZoneId, bool ClockAllowed);
+    bool ContextStyle, int MaximizedStyle, int ClockLayout, string? SecondaryTimeZoneId, bool ClockAllowed,
+    bool WallpaperAccent);
 
 internal readonly record struct MonitorClock(int Layout, string? SecondaryTimeZoneId, string? SecondaryTimeZoneLabel = null);

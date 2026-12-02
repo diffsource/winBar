@@ -82,9 +82,17 @@ sealed class AppStackConfig
         }
         var occupied = new bool[32];
         var appIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var shortcutKeys = new HashSet<int>();
         foreach (var group in Groups)
         {
             if (!group.Enabled) continue;
+            if (group.ShortcutFunctionKey is < 0 or > 12 ||
+                (group.ShortcutFunctionKey != 0 && !shortcutKeys.Add(group.ShortcutFunctionKey)))
+            {
+                reason = Localization.T("Choose a different Ctrl+Alt+F key for each folder.",
+                    "Wähle für jeden Ordner eine andere Strg+Alt+F-Taste.");
+                return false;
+            }
             if (group.Members is { Count: > 0 })
             {
                 if (group.Members.Count is < 2 or > 12 || group.Members.Any(member =>
@@ -129,6 +137,15 @@ sealed class AppStackGroup
     public Guid Id { get; set; } = Guid.NewGuid();
     public bool Enabled { get; set; } = true;
     public string Name { get; set; } = Localization.T("Stack", "Stapel");
+    // Null follows the selected taskbar theme. Custom colors are opaque RGB.
+    public int? FolderColor { get; set; }
+    // 0: saved favorites; 1: selected apps only while running; 2: running first, then favorites.
+    public int ContentMode { get; set; }
+    // Hover is the default; click mode avoids opening a folder while merely passing over it.
+    public bool OpenOnClick { get; set; }
+    // 0 disables the optional Ctrl+Alt+F-key shortcut for this folder.
+    public int ShortcutFunctionKey { get; set; }
+    public string? LastUsedAppId { get; set; }
     public int Start { get; set; } = 1; // 1-based position in Windows pin order
     public int Count { get; set; } = 2;
     public List<string> LaunchPaths { get; set; } = [];
@@ -139,6 +156,11 @@ sealed class AppStackGroup
         Id = Id,
         Enabled = Enabled,
         Name = Name,
+        FolderColor = FolderColor,
+        ContentMode = ContentMode,
+        OpenOnClick = OpenOnClick,
+        ShortcutFunctionKey = ShortcutFunctionKey,
+        LastUsedAppId = LastUsedAppId,
         Start = Start,
         Count = Count,
         LaunchPaths = [.. (LaunchPaths ?? [])],

@@ -2,7 +2,7 @@ using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 
 // DWM renders live previews directly. No screenshots, frame loop, or idle polling.
-sealed class StackWindowPreviewPopup : Form
+sealed class StackWindowPreviewPopup : Form, IStackPopup
 {
     [StructLayout(LayoutKind.Sequential)] struct NativeRect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] struct NativeSize { public int Width, Height; }
@@ -21,17 +21,28 @@ sealed class StackWindowPreviewPopup : Form
     [DllImport("dwmapi.dll")] static extern int DwmQueryThumbnailSourceSize(IntPtr thumbnail, out NativeSize size);
     [DllImport("dwmapi.dll")] static extern int DwmUnregisterThumbnail(IntPtr thumbnail);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr window);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out NativeRect rect);
     [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr window, int command);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after,
+        int x, int y, int width, int height, uint flags);
 
     const int TileWidth = 180;
-    const int TileHeight = 132;
+    const int TileHeight = 160;
     const int Gap = 10;
     readonly AppWindow[] windows;
     readonly List<IntPtr> thumbnails = [];
+    readonly ToolTip actionTips = new();
+    string lastTip = "";
     readonly string title;
     readonly string emptyMessage;
     Rectangle anchor;
+    IntPtr draggedWindow;
+    Point dragStart;
+    bool suppressClick;
     int closeGeneration;
 
     public Guid GroupId { get; }
@@ -141,6 +152,9 @@ sealed class StackWindowPreviewPopup : Form
     }
 
     Rectangle TileBounds(int index) => new(14 + (index % 3) * (TileWidth + Gap), 48 + (index / 3) * (TileHeight + Gap), TileWidth, TileHeight);
+    Rectangle PinBounds(Rectangle tile) => new(tile.Right - 91, tile.Bottom - 31, 25, 23);
+    Rectangle MinimizeBounds(Rectangle tile) => new(tile.Right - 62, tile.Bottom - 31, 25, 23);
+    Rectangle CloseBounds(Rectangle tile) => new(tile.Right - 33, tile.Bottom - 31, 25, 23);
 
     public void CancelClose() => closeGeneration++;
 
@@ -159,16 +173,89 @@ sealed class StackWindowPreviewPopup : Form
 
     protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); CancelClose(); }
     protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); ScheduleClose(); }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        string tip = "";
+        for (int i = 0; i < windows.Length; i++)
+        {
+            var tile = TileBounds(i);
+            if (!tile.Contains(e.Location)) continue;
+            tip = CloseBounds(tile).Contains(e.Location) ? Localization.T("Close window", "Fenster schließen") :
+                MinimizeBounds(tile).Contains(e.Location) ? Localization.T("Minimize window", "Fenster minimieren") :
+                PinBounds(tile).Contains(e.Location) ? Localization.T("Toggle always on top", "Immer im Vordergrund umschalten") :
+                Localization.T("Open window", "Fenster öffnen");
+            break;
+        }
+        Cursor = tip.Length == 0 ? Cursors.Default : Cursors.Hand;
+        if (tip != lastTip) { lastTip = tip; actionTips.SetToolTip(this, tip); }
+    }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left) return;
+        for (int i = 0; i < windows.Length; i++)
+        {
+            var tile = TileBounds(i);
+            if (!tile.Contains(e.Location) || PinBounds(tile).Contains(e.Location) ||
+                MinimizeBounds(tile).Contains(e.Location) || CloseBounds(tile).Contains(e.Location)) continue;
+            draggedWindow = windows[i].Handle;
+            dragStart = Cursor.Position;
+            Capture = true;
+            return;
+        }
+    }
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (draggedWindow == IntPtr.Zero) return;
+        var target = draggedWindow;
+        draggedWindow = IntPtr.Zero;
+        Capture = false;
+        var point = Cursor.Position;
+        if (Math.Abs(point.X - dragStart.X) + Math.Abs(point.Y - dragStart.Y) < 48) return;
+        suppressClick = true;
+        if (!IsWindow(target)) return;
+        var source = Screen.FromHandle(target);
+        var destination = Screen.FromPoint(point);
+        if (source.DeviceName == destination.DeviceName || !GetWindowRect(target, out var rect)) return;
+        bool maximized = IsZoomed(target);
+        var oldWork = source.WorkingArea;
+        var newWork = destination.WorkingArea;
+        int width = Math.Clamp(rect.Right - rect.Left, 180, newWork.Width);
+        int height = Math.Clamp(rect.Bottom - rect.Top, 120, newWork.Height);
+        int x = Math.Clamp(newWork.Left + (int)((rect.Left - oldWork.Left) * (double)newWork.Width /
+            Math.Max(1, oldWork.Width)), newWork.Left, newWork.Right - width);
+        int y = Math.Clamp(newWork.Top + (int)((rect.Top - oldWork.Top) * (double)newWork.Height /
+            Math.Max(1, oldWork.Height)), newWork.Top, newWork.Bottom - height);
+        ShowWindowAsync(target, 9); // restore before moving
+        SetWindowPos(target, IntPtr.Zero, x, y, width, height, 0x0004 | 0x0010);
+        if (maximized) ShowWindowAsync(target, 3);
+        Close();
+    }
 
     protected override void OnMouseClick(MouseEventArgs e)
     {
         base.OnMouseClick(e);
+        if (suppressClick) { suppressClick = false; return; }
         if (e.Button != MouseButtons.Left) return;
         for (int i = 0; i < windows.Length; i++)
         {
             if (!TileBounds(i).Contains(e.Location)) continue;
             var target = windows[i].Handle;
-            if (IsWindow(target)) { ShowWindowAsync(target, 9); SetForegroundWindow(target); }
+            if (!IsWindow(target)) { Close(); return; }
+            var tile = TileBounds(i);
+            if (CloseBounds(tile).Contains(e.Location)) PostMessage(target, 0x0010, IntPtr.Zero, IntPtr.Zero); // WM_CLOSE
+            else if (MinimizeBounds(tile).Contains(e.Location)) ShowWindowAsync(target, 6); // SW_MINIMIZE
+            else if (PinBounds(tile).Contains(e.Location))
+            {
+                bool topmost = (GetWindowLongPtr(target, -20).ToInt64() & 0x8) != 0;
+                SetWindowPos(target, topmost ? new IntPtr(-2) : new IntPtr(-1), 0, 0, 0, 0,
+                    0x0001 | 0x0002 | 0x0010); // NOSIZE | NOMOVE | NOACTIVATE
+                Invalidate(tile);
+                return;
+            }
+            else { ShowWindowAsync(target, 9); SetForegroundWindow(target); }
             Close();
             return;
         }
@@ -199,8 +286,22 @@ sealed class StackWindowPreviewPopup : Form
             shape.AddRoundedRectangle(tile, new Size(11, 11));
             e.Graphics.FillPath(fill, shape);
             TextRenderer.DrawText(e.Graphics, windows[i].Title, Font,
-                new Rectangle(tile.Left + 9, tile.Bottom - 30, tile.Width - 18, 23), Color.White,
+                new Rectangle(tile.Left + 9, tile.Top + 103, tile.Width - 18, 23), Color.White,
                 TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
+            bool topmost = IsWindow(windows[i].Handle) && (GetWindowLongPtr(windows[i].Handle, -20).ToInt64() & 0x8) != 0;
+            using var actionFont = new Font("Segoe UI Symbol", 11, FontStyle.Bold);
+            void DrawAction(Rectangle bounds, string glyph, bool selected = false)
+            {
+                using var actionFill = new SolidBrush(selected ? Color.FromArgb(78, 118, 170) : Color.FromArgb(57, 78, 106));
+                using var actionShape = new GraphicsPath();
+                actionShape.AddRoundedRectangle(bounds, new Size(6, 6));
+                e.Graphics.FillPath(actionFill, actionShape);
+                TextRenderer.DrawText(e.Graphics, glyph, actionFont, bounds, Color.White,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            }
+            DrawAction(PinBounds(tile), "↑", topmost);
+            DrawAction(MinimizeBounds(tile), "−");
+            DrawAction(CloseBounds(tile), "×");
         }
     }
 
@@ -209,6 +310,7 @@ sealed class StackWindowPreviewPopup : Form
         closeGeneration++;
         foreach (var thumbnail in thumbnails) DwmUnregisterThumbnail(thumbnail);
         thumbnails.Clear();
+        actionTips.Dispose();
         base.OnFormClosed(e);
         Dispose();
     }

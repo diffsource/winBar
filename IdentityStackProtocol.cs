@@ -18,22 +18,36 @@ internal static class IdentityStackProtocol
     static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wParam,
         ref CopyData data, uint flags, uint timeoutMilliseconds, out IntPtr result);
 
-    public static bool Send(IntPtr tapWindow, AppStackConfig config)
+    public static bool Send(IntPtr tapWindow, AppStackConfig config, Settings settings)
     {
         if (tapWindow == IntPtr.Zero || config.Groups.Count > 4) return false;
         using var buffer = new MemoryStream(8192);
         Span<byte> header = stackalloc byte[8];
-        BinaryPrimitives.WriteUInt32LittleEndian(header[..4], 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[..4], 3);
         BinaryPrimitives.WriteUInt32LittleEndian(header[4..], 4);
         buffer.Write(header);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         Span<byte> length = stackalloc byte[2];
+        Span<byte> appearance = stackalloc byte[12];
         for (int slot = 0; slot < 4; slot++)
         {
             var members = slot < config.Groups.Count ? config.Groups[slot].Members ?? [] : [];
             if (members.Count is 1 or > 12) return false;
             BinaryPrimitives.WriteUInt16LittleEndian(length, (ushort)members.Count);
             buffer.Write(length);
+            var group = slot < config.Groups.Count ? config.Groups[slot] : null;
+            int color = group == null ? 0 : StackFolderPalette.For(settings, group).Folder.ToArgb();
+            appearance.Clear();
+            BinaryPrimitives.WriteInt32LittleEndian(appearance[..4], color);
+            for (int glyph = 0; glyph < 4; glyph++)
+            {
+                char initial = glyph < members.Count ? (members[glyph].Name ?? "").Trim().FirstOrDefault() : ' ';
+                if (glyph == 3 && members.Count > 4) initial = '+';
+                if (char.IsSurrogate(initial) || char.IsControl(initial) || initial == '\0') initial = '?';
+                BinaryPrimitives.WriteUInt16LittleEndian(appearance.Slice(4 + glyph * 2, 2), char.ToUpperInvariant(initial));
+            }
+            buffer.Write(appearance);
+            buffer.WriteByte(group?.OpenOnClick == true ? (byte)1 : (byte)0);
             foreach (var member in members)
             {
                 string id = member.AppId?.Trim() ?? "";

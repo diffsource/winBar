@@ -90,7 +90,8 @@ internal static class MonitorAccent
         int style = Math.Clamp(visual.ContextStyle && foregroundMaximized && activeOnThisScreen
             ? visual.MaximizedStyle : visual.Style, 0, 5);
         int color = style == 5 ? ContrastClear.TintFor(screen) :
-            visual.AppAccent && activeOnThisScreen && foregroundAppTint is int tint
+            visual.WallpaperAccent ? WallpaperAccent.TintFor(screen, visual.Color)
+            : visual.AppAccent && activeOnThisScreen && foregroundAppTint is int tint
             ? (visual.Color & unchecked((int)0xFF000000)) | tint
             : visual.AutoContrast ? Taskbar.SystemTint(visual.Color) : visual.Color;
         int state = accentFor[style];
