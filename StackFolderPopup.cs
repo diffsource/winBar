@@ -9,7 +9,10 @@ sealed class StackFolderPopup : Form, IStackPopup
     readonly StackFolderPalette palette;
     readonly FlowLayoutPanel items;
     readonly bool keyboardOpened;
+    readonly System.Windows.Forms.Timer idleClose = new() { Interval = 180 };
+    TextBox? searchBox;
     int closeGeneration;
+    long outsideSince;
 
     public Guid GroupId { get; }
 
@@ -19,7 +22,7 @@ sealed class StackFolderPopup : Form, IStackPopup
         var popup = new StackFolderPopup(group, settings, StackFolderPalette.For(settings, group), anchor, keyboardOpened);
         popup.Show();
         if (keyboardOpened)
-            (popup.Controls.OfType<TextBox>().FirstOrDefault() ??
+            (popup.searchBox ??
                 popup.items.Controls.Cast<Control>().FirstOrDefault(control => control.TabStop))?.Focus();
         return popup;
     }
@@ -33,6 +36,15 @@ sealed class StackFolderPopup : Form, IStackPopup
         KeyPreview = true;
         KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) Close(); };
         if (keyboardOpened) Deactivate += (_, _) => Close();
+        idleClose.Tick += (_, _) =>
+        {
+            if (keyboardOpened && ContainsFocus) return;
+            if (Bounds.Contains(Cursor.Position) || anchor.Contains(Cursor.Position))
+            { outsideSince = 0; return; }
+            if (outsideSince == 0) outsideSince = Environment.TickCount64;
+            else if (Environment.TickCount64 - outsideSince > 450) Close();
+        };
+        Shown += (_, _) => idleClose.Start();
         // Discover only when the folder opens. No taskbar or process scan runs in the background.
         var saved = (group.Members ?? []).Take(12).ToArray();
         var openWindows = AppWindows.List();
@@ -84,13 +96,44 @@ sealed class StackFolderPopup : Form, IStackPopup
         TextBox? search = null;
         if (!compact)
         {
+            Color searchSurface = palette.Surface.GetBrightness() > 0.6f
+                ? Color.FromArgb(226, 234, 245) : Color.FromArgb(45, 62, 86);
+            var searchPanel = new Panel
+            {
+                BackColor = searchSurface, Bounds = new Rectangle(17, 47, ClientSize.Width - 34, 33)
+            };
+            using (var searchShape = new GraphicsPath())
+            {
+                searchShape.AddRoundedRectangle(new Rectangle(0, 0, searchPanel.Width, searchPanel.Height), new Size(10, 10));
+                searchPanel.Region = new Region(searchShape);
+            }
+            searchPanel.Controls.Add(new Label
+            {
+                Text = "⌕", Font = new Font("Segoe UI Symbol", 14), ForeColor = palette.Muted,
+                BackColor = searchSurface, TextAlign = ContentAlignment.MiddleCenter,
+                Bounds = new Rectangle(7, 3, 25, 27)
+            });
             search = new TextBox
             {
                 PlaceholderText = Localization.T("Find an app…", "App suchen…"),
-                BorderStyle = BorderStyle.None, BackColor = palette.Surface, ForeColor = palette.Text,
-                Font = new Font("Segoe UI", 10), Bounds = new Rectangle(19, 50, ClientSize.Width - 38, 29)
+                BorderStyle = BorderStyle.None, BackColor = searchSurface, ForeColor = palette.Text,
+                Font = new Font("Segoe UI", 10), Bounds = new Rectangle(38, 7, searchPanel.Width - 51, 24),
+                TabStop = false
             };
-            Controls.Add(search);
+            searchPanel.Controls.Add(search);
+            var hint = new Label
+            {
+                Text = Localization.T("Find an app…", "App suchen…"), ForeColor = palette.Muted,
+                BackColor = searchSurface, Font = new Font("Segoe UI", 10),
+                Bounds = new Rectangle(38, 6, searchPanel.Width - 51, 24), Cursor = Cursors.IBeam
+            };
+            hint.Click += (_, _) => search.Focus();
+            search.Enter += (_, _) => hint.Hide();
+            search.Leave += (_, _) => hint.Visible = search.TextLength == 0;
+            search.TextChanged += (_, _) => hint.Visible = !search.Focused && search.TextLength == 0;
+            searchPanel.Controls.Add(hint);
+            Controls.Add(searchPanel);
+            searchBox = search;
         }
 
         items = new FlowLayoutPanel
@@ -201,6 +244,13 @@ sealed class StackFolderPopup : Form, IStackPopup
         outline.AddRoundedRectangle(new Rectangle(1, 1, Width - 3, Height - 3), new Size(20, 20));
         using var border = new Pen(palette.Edge);
         e.Graphics.DrawPath(border, outline);
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        idleClose.Stop();
+        idleClose.Dispose();
+        base.OnFormClosed(e);
     }
 
     sealed class FolderAppTile : Control
