@@ -38,49 +38,54 @@ internal static class TaskbarAppDiscovery
         {
             if (taskbarFilter != IntPtr.Zero && taskbarFilter != bar) continue;
             IntPtr bridge = IntPtr.Zero;
+            IntPtr inputSite = IntPtr.Zero;
             EnumChildWindows(bar, (child, _) =>
             {
                 var name = new StringBuilder(100);
-                if (GetClassName(child, name, name.Capacity) > 0 &&
-                    name.ToString() == "Windows.UI.Composition.DesktopWindowContentBridge")
-                    bridge = child;
+                if (GetClassName(child, name, name.Capacity) > 0)
+                {
+                    if (name.ToString() == "Windows.UI.Composition.DesktopWindowContentBridge") bridge = child;
+                    else if (name.ToString() == "Windows.UI.Input.InputSite.WindowClass") inputSite = child;
+                }
                 return true;
             }, IntPtr.Zero);
-            if (bridge == IntPtr.Zero) continue;
-            try
+            foreach (var host in new[] { bridge, inputSite }.Where(handle => handle != IntPtr.Zero).Distinct())
             {
-                var root = AutomationElement.FromHandle(bridge);
-                var descendants = root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
-                foreach (AutomationElement element in descendants)
+                try
                 {
-                    try
+                    var root = AutomationElement.FromHandle(host);
+                    var descendants = root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+                    foreach (AutomationElement element in descendants)
                     {
-                        var state = element.Current;
-                        if (state.ClassName != "Taskbar.TaskListButtonAutomationPeer" ||
-                            !state.AutomationId.StartsWith("Appid: ", StringComparison.OrdinalIgnoreCase)) continue;
-                        string id = state.AutomationId[7..].Trim();
-                        if (id.Length == 0 || result.ContainsKey(id)) continue;
-                        string fullName = state.Name.Trim();
-                        string name = RunningSuffix.Replace(fullName, "");
-                        if (name.Length == 0) name = id;
-                        bool running = !string.Equals(name, fullName, StringComparison.Ordinal);
-                        // Packaged apps can be hosted by ApplicationFrameHost; that
-                        // executable is never a valid launch target for the app.
-                        var box = state.BoundingRectangle;
-                        var bounds = System.Drawing.Rectangle.FromLTRB((int)Math.Floor(box.Left), (int)Math.Floor(box.Top),
-                            (int)Math.Ceiling(box.Right), (int)Math.Ceiling(box.Bottom));
-                        result.Add(id, new TaskbarApp(id, name, id.Contains('!') ? null : MatchPath(name, windows),
-                            running, bar, bounds));
-                    }
-                    catch (Exception ex) when (ex is ElementNotAvailableException or COMException or InvalidOperationException or System.Text.RegularExpressions.RegexMatchTimeoutException)
-                    {
-                        // One disappearing button must not discard the other apps.
+                        try
+                        {
+                            var state = element.Current;
+                            if (state.ClassName != "Taskbar.TaskListButtonAutomationPeer" ||
+                                !state.AutomationId.StartsWith("Appid: ", StringComparison.OrdinalIgnoreCase)) continue;
+                            string id = state.AutomationId[7..].Trim();
+                            if (id.Length == 0 || result.ContainsKey(id)) continue;
+                            string fullName = state.Name.Trim();
+                            string name = RunningSuffix.Replace(fullName, "");
+                            if (name.Length == 0) name = id;
+                            bool running = !string.Equals(name, fullName, StringComparison.Ordinal);
+                            // Packaged apps can be hosted by ApplicationFrameHost; that
+                            // executable is never a valid launch target for the app.
+                            var box = state.BoundingRectangle;
+                            var bounds = System.Drawing.Rectangle.FromLTRB((int)Math.Floor(box.Left), (int)Math.Floor(box.Top),
+                                (int)Math.Ceiling(box.Right), (int)Math.Ceiling(box.Bottom));
+                            result.Add(id, new TaskbarApp(id, name, id.Contains('!') ? null : MatchPath(name, windows),
+                                running, bar, bounds));
+                        }
+                        catch (Exception ex) when (ex is ElementNotAvailableException or COMException or InvalidOperationException or System.Text.RegularExpressions.RegexMatchTimeoutException)
+                        {
+                            // One disappearing button must not discard the other apps.
+                        }
                     }
                 }
-            }
-            catch (Exception ex) when (ex is ElementNotAvailableException or COMException or InvalidOperationException or System.Text.RegularExpressions.RegexMatchTimeoutException)
-            {
-                // Explorer can rebuild its XAML tree while the editor opens.
+                catch (Exception ex) when (ex is ElementNotAvailableException or COMException or InvalidOperationException or System.Text.RegularExpressions.RegexMatchTimeoutException)
+                {
+                    // Explorer can rebuild its XAML tree while the editor opens.
+                }
             }
         }
         return result.Values.OrderBy(app => app.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
