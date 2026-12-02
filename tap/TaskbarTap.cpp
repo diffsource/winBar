@@ -343,7 +343,7 @@ static void ApplyTrayVisibility(std::shared_ptr<Item> const& item, UIElement con
         {
             element.Visibility(Visibility::Visible);
             visual.Opacity(0.0f);
-            visual.Translation({ 4.0f, 0, 0 });
+            visual.Properties().InsertVector3(L"Translation", { 4.0f, 0, 0 });
         }
         auto easing = compositor.CreateCubicBezierEasingFunction({ 0.22f, 0.72f }, { 0.28f, 1.0f });
         auto batch = compositor.CreateScopedBatch(winrt::Windows::UI::Composition::CompositionBatchTypes::Animation);
@@ -358,7 +358,7 @@ static void ApplyTrayVisibility(std::shared_ptr<Item> const& item, UIElement con
                 visual.StopAnimation(L"Translation");
                 if (hidden) element.Visibility(Visibility::Collapsed);
                 visual.Opacity(1.0f);
-                visual.Translation({ 0, 0, 0 });
+                visual.Properties().InsertVector3(L"Translation", { 0, 0, 0 });
             }
             catch (...) {}
         });
