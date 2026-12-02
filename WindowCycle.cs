@@ -7,6 +7,7 @@ using System.Text;
 internal static class WindowCycle
 {
     const int Magic = 0x57424331; // WBC1
+    static readonly Dictionary<string, string> pathByAppId = new(StringComparer.OrdinalIgnoreCase);
 
     [StructLayout(LayoutKind.Sequential)]
     struct CopyData { public IntPtr DwData; public int CbData; public IntPtr LpData; }
@@ -61,9 +62,16 @@ internal static class WindowCycle
         if (bar == IntPtr.Zero || string.IsNullOrWhiteSpace(appId)) return;
         var windows = AppWindows.List();
         if (windows.Count < 2) return;
-        var app = TaskbarAppDiscovery.List(bar, windows).FirstOrDefault(candidate =>
-            string.Equals(candidate.AppId, appId, StringComparison.OrdinalIgnoreCase));
-        if (app?.LaunchPath is not { } path) return;
+        if (!pathByAppId.TryGetValue(appId, out var path) ||
+            !windows.Any(window => string.Equals(window.Path, path, StringComparison.OrdinalIgnoreCase)))
+        {
+            var app = TaskbarAppDiscovery.List(bar, windows).FirstOrDefault(candidate =>
+                string.Equals(candidate.AppId, appId, StringComparison.OrdinalIgnoreCase));
+            if (app?.LaunchPath is not { } resolved) return;
+            path = resolved;
+            if (pathByAppId.Count >= 100) pathByAppId.Clear();
+            pathByAppId[appId] = path;
+        }
         var matching = windows.Where(window => string.Equals(window.Path, path, StringComparison.OrdinalIgnoreCase))
             .Select(window => window.Handle).ToArray();
         var target = Select(matching, GetForegroundWindow(), direction);

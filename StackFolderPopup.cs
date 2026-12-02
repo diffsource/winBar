@@ -1,10 +1,14 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 
 // A stack's contents live in one small window, created only while the folder
 // is open. Windows keeps ownership of the actual taskbar buttons.
 sealed class StackFolderPopup : Form, IStackPopup
 {
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after,
+        int x, int y, int width, int height, uint flags);
+
     readonly Rectangle anchor;
     readonly StackFolderPalette palette;
     readonly FlowLayoutPanel items;
@@ -13,6 +17,7 @@ sealed class StackFolderPopup : Form, IStackPopup
     TextBox? searchBox;
     int closeGeneration;
     long outsideSince;
+    long lastRaisedAt;
 
     public Guid GroupId { get; }
 
@@ -44,7 +49,12 @@ sealed class StackFolderPopup : Form, IStackPopup
             if (outsideSince == 0) outsideSince = Environment.TickCount64;
             else if (Environment.TickCount64 - outsideSince > 450) Close();
         };
-        Shown += (_, _) => idleClose.Start();
+        Shown += (_, _) =>
+        {
+            idleClose.Start();
+            RaiseAbovePreview();
+            _ = ReassertAfterWindowsPreviewDelayAsync();
+        };
         // Discover only when the folder opens. No taskbar or process scan runs in the background.
         var saved = (group.Members ?? []).Take(12).ToArray();
         var openWindows = AppWindows.List();
@@ -206,6 +216,25 @@ sealed class StackFolderPopup : Form, IStackPopup
         int x = Math.Clamp(anchor.Left + (anchor.Width - Width) / 2, area.Left + 8, area.Right - Width - 8);
         int y = anchor.Top >= area.Top + area.Height / 2 ? anchor.Top - Height - 8 : anchor.Bottom + 8;
         Location = new Point(x, Math.Clamp(y, area.Top + 8, area.Bottom - Height - 8));
+    }
+
+    // Explorer can create its own topmost thumbnail a moment after the folder
+    // opens. Reorder this already-topmost popup without taking keyboard focus.
+    public void RaiseAbovePreview()
+    {
+        if (IsDisposed || !IsHandleCreated || !Visible) return;
+        long now = Environment.TickCount64;
+        if (now - lastRaisedAt < 100) return;
+        lastRaisedAt = now;
+        SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+    }
+
+    async Task ReassertAfterWindowsPreviewDelayAsync()
+    {
+        await Task.Delay(380);
+        RaiseAbovePreview();
+        await Task.Delay(450);
+        RaiseAbovePreview();
     }
 
     static bool OpenApp(StackAppMember member)

@@ -2276,6 +2276,7 @@ class MainForm : Form
             stackPreviewBar == ownerBar && stackPreviewSlot == slot)
         {
             stackPreview.CancelClose();
+            if (stackPreview is StackFolderPopup folder) folder.RaiseAbovePreview();
             return;
         }
         stackPreview?.Close();
