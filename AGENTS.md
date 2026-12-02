@@ -92,11 +92,12 @@ Integers unless noted. Defaults in brackets.
 | `RightModes` (int[4]) | Clock, Quick Settings, tray icons, language indicator. Each: 0 always, 1 Alt or nearby pointer, 2 off, 3 only with Alt |
 | `HidePinnedUntilAlt` (bool) | Hide pinned apps until Alt is held |
 | `KeepPinnedCount` [0] | 0-5 pinned favorites that stay visible when the above is on |
+| `WheelCycleWindows` (bool) [false] | Scroll over a desktop app icon to cycle its open windows; window discovery happens only on a wheel notch |
 | `FocusLens` (bool) | Show only the active app; reveal other running apps with Alt |
 | `HoverAnimation` [0] | Icon hover: 0 off, 1 magnify, 2 lift, 3 quick pop |
 | `EntranceAnimation` [0] | Auto-hide reveal: 0 Windows default, 1 rise, 2 fade, 3 glide and fade |
 | `EntranceDurationMs` [200] | Duration of winBar's visual entrance in milliseconds, clamped to 80–450; Windows controls its own auto-hide slide |
-| `AppStacks` (object) | Up to four groups. New groups store `Members` with taskbar `AppId`, display `Name`, and optional safe `LaunchPath`; `Start`/`Count` remain only for older positional groups. The first member anchors the folder. `FolderColor` is a nullable opaque ARGB int; null follows the theme. `ContentMode` is 0 for all selected favorites, 1 for selected apps only while running, or 2 for running first and closed favorites below. `OpenOnClick` selects click rather than hover. `ShortcutFunctionKey` is 0 (off) or F1–F12 with Ctrl+Alt; `LastUsedAppId` marks the last launched member. Do not write host executables such as `ApplicationFrameHost.exe` as launch paths. |
+| `AppStacks` (object) | Up to four groups. New groups store `Members` with taskbar `AppId`, display `Name`, and optional safe `LaunchPath`; `Start`/`Count` remain only for older positional groups. The first member anchors the folder. `FolderColor` is a nullable opaque ARGB int; null follows the theme. `ContentMode` is 0 for all selected favorites, 1 for selected apps only while running, or 2 for running first and closed favorites below. `AppClickMode` is 0 for most recent window or 1 for window overview. `OpenOnClick` selects click rather than hover. `ShortcutFunctionKey` is 0 (off) or F1–F12 with Ctrl+Alt; `LastUsedAppId` marks the last launched member. Do not write host executables such as `ApplicationFrameHost.exe` as launch paths. |
 | `HiddenPrograms` (string[]) | Full EXE paths whose taskbar buttons are hidden |
 | `PresentationHiddenPrograms` (string[]) | Full EXE paths hidden only in presentation mode (Ctrl+Alt+P) |
 | `FolderStackPaths` (string[]) | Up to 20 folders for the folder shelf (Ctrl+Alt+O) |

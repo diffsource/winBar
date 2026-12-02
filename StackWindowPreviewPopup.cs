@@ -25,6 +25,7 @@ sealed class StackWindowPreviewPopup : Form, IStackPopup
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out NativeRect rect);
     [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr window, int command);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after,
@@ -60,6 +61,15 @@ sealed class StackWindowPreviewPopup : Form, IStackPopup
         popup.PositionAt(anchor);
         popup.Show();
         return popup;
+    }
+
+    public static bool ShowForApp(StackAppMember member, Rectangle anchor)
+    {
+        if (string.IsNullOrWhiteSpace(member.LaunchPath) ||
+            !AppWindows.List().Any(window => string.Equals(window.Path, member.LaunchPath, StringComparison.OrdinalIgnoreCase)))
+            return false;
+        ShowFor(new AppStackGroup { Name = member.Name ?? "App", LaunchPaths = [member.LaunchPath] }, anchor);
+        return true;
     }
 
     static string? ResolvePath(string? path)
@@ -255,7 +265,11 @@ sealed class StackWindowPreviewPopup : Form, IStackPopup
                 Invalidate(tile);
                 return;
             }
-            else { ShowWindowAsync(target, 9); SetForegroundWindow(target); }
+            else
+            {
+                if (IsIconic(target)) ShowWindowAsync(target, 9); // SW_RESTORE would also un-maximize
+                SetForegroundWindow(target);
+            }
             Close();
             return;
         }

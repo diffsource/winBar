@@ -1,10 +1,14 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 
 // A stack's contents live in one small window, created only while the folder
 // is open. Windows keeps ownership of the actual taskbar buttons.
 sealed class StackFolderPopup : Form, IStackPopup
 {
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after,
+        int x, int y, int width, int height, uint flags);
+
     readonly Rectangle anchor;
     readonly StackFolderPalette palette;
     readonly FlowLayoutPanel items;
@@ -13,6 +17,7 @@ sealed class StackFolderPopup : Form, IStackPopup
     TextBox? searchBox;
     int closeGeneration;
     long outsideSince;
+    long lastRaisedAt;
 
     public Guid GroupId { get; }
 
@@ -44,7 +49,12 @@ sealed class StackFolderPopup : Form, IStackPopup
             if (outsideSince == 0) outsideSince = Environment.TickCount64;
             else if (Environment.TickCount64 - outsideSince > 450) Close();
         };
-        Shown += (_, _) => idleClose.Start();
+        Shown += (_, _) =>
+        {
+            idleClose.Start();
+            RaiseAbovePreview();
+            _ = ReassertAfterWindowsPreviewDelayAsync();
+        };
         // Discover only when the folder opens. No taskbar or process scan runs in the background.
         var saved = (group.Members ?? []).Take(12).ToArray();
         var openWindows = AppWindows.List();
@@ -163,17 +173,26 @@ sealed class StackFolderPopup : Form, IStackPopup
             };
             tile.Click += (_, _) =>
             {
-                if (OpenApp(member))
-                {
-                    var saved = settings.AppStacks.Groups.FirstOrDefault(item => item.Id == group.Id);
-                    if (saved != null && saved.LastUsedAppId != member.AppId)
-                    {
-                        saved.LastUsedAppId = member.AppId;
-                        try { settings.Save(); }
-                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-                    }
-                }
+                bool opened = Math.Clamp(group.AppClickMode, 0, 1) == 1
+                    ? StackWindowPreviewPopup.ShowForApp(member, tile.RectangleToScreen(tile.ClientRectangle)) || OpenApp(member)
+                    : WindowCycle.ActivateMostRecent(member.LaunchPath) || OpenApp(member);
+                if (opened) RememberLastUsed(settings, group.Id, member.AppId);
                 Close();
+            };
+            tile.AllowDrop = CanReceiveFile(member);
+            tile.DragEnter += (sender, e) =>
+            {
+                e.Effect = TryGetFile(e.Data, out _) ? DragDropEffects.Copy : DragDropEffects.None;
+                if (e.Effect != DragDropEffects.None) CancelClose();
+            };
+            tile.DragDrop += (_, e) =>
+            {
+                if (!TryGetFile(e.Data, out var file)) return;
+                if (OpenFileWithApp(member, file))
+                {
+                    RememberLastUsed(settings, group.Id, member.AppId);
+                    Close();
+                }
             };
             items.Controls.Add(tile);
         }
@@ -199,6 +218,25 @@ sealed class StackFolderPopup : Form, IStackPopup
         Location = new Point(x, Math.Clamp(y, area.Top + 8, area.Bottom - Height - 8));
     }
 
+    // Explorer can create its own topmost thumbnail a moment after the folder
+    // opens. Reorder this already-topmost popup without taking keyboard focus.
+    public void RaiseAbovePreview()
+    {
+        if (IsDisposed || !IsHandleCreated || !Visible) return;
+        long now = Environment.TickCount64;
+        if (now - lastRaisedAt < 100) return;
+        lastRaisedAt = now;
+        SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+    }
+
+    async Task ReassertAfterWindowsPreviewDelayAsync()
+    {
+        await Task.Delay(380);
+        RaiseAbovePreview();
+        await Task.Delay(450);
+        RaiseAbovePreview();
+    }
+
     static bool OpenApp(StackAppMember member)
     {
         try
@@ -213,6 +251,48 @@ sealed class StackFolderPopup : Form, IStackPopup
             try { Process.Start(new ProcessStartInfo(member.LaunchPath) { UseShellExecute = true }); return true; }
             catch (Exception fallback) when (fallback is System.ComponentModel.Win32Exception or InvalidOperationException) { return false; }
         }
+    }
+
+    static bool CanReceiveFile(StackAppMember member) => member.LaunchPath is { } path &&
+        Path.IsPathFullyQualified(path) && string.Equals(Path.GetExtension(path), ".exe", StringComparison.OrdinalIgnoreCase) &&
+        File.Exists(path);
+
+    static bool TryGetFile(IDataObject? data, out string file)
+    {
+        file = "";
+        if (data?.GetDataPresent(DataFormats.FileDrop) != true ||
+            data.GetData(DataFormats.FileDrop) is not string[] paths || paths.Length != 1) return false;
+        string candidate = paths[0];
+        if (!Path.IsPathFullyQualified(candidate) || !File.Exists(candidate)) return false;
+        file = candidate;
+        return true;
+    }
+
+    static bool OpenFileWithApp(StackAppMember member, string file)
+    {
+        if (!CanReceiveFile(member)) return false;
+        try
+        {
+            var start = new ProcessStartInfo(member.LaunchPath!) { UseShellExecute = true };
+            start.ArgumentList.Add(file);
+            Process.Start(start);
+            return true;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            MessageBox.Show(Localization.T("This app could not open the file.", "Diese App konnte die Datei nicht öffnen."),
+                "winBar", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+    }
+
+    static void RememberLastUsed(Settings settings, Guid groupId, string appId)
+    {
+        var saved = settings.AppStacks.Groups.FirstOrDefault(item => item.Id == groupId);
+        if (saved == null || saved.LastUsedAppId == appId) return;
+        saved.LastUsedAppId = appId;
+        try { settings.Save(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     protected override bool ShowWithoutActivation => !keyboardOpened;
@@ -273,6 +353,9 @@ sealed class StackFolderPopup : Form, IStackPopup
             this.running = running;
             this.recent = recent;
             AccessibleName = member.Name;
+            AccessibleDescription = CanReceiveFile(member)
+                ? Localization.T("Drop a file here to open it with this app.", "Datei hier ablegen, um sie mit dieser App zu öffnen.")
+                : null;
             TabStop = true;
             Cursor = Cursors.Hand;
             DoubleBuffered = true;
