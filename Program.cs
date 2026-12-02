@@ -2309,13 +2309,12 @@ class MainForm : Form
         var bar = MonitorTaskbars.Enumerate().FirstOrDefault(candidate => candidate.Handle == barHandle);
         if (bar == null) return;
         var candidates = TaskbarAppDiscovery.List(barHandle);
-        if (targetId.Length == 0)
-        {
-            var matches = candidates.Where(app => app.Bounds.Contains(dropPoint) &&
-                !string.Equals(app.AppId, sourceId, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (matches.Count != 1) return;
-            targetId = matches[0].AppId;
-        }
+        // Prefer the icon currently under the drop point. Explorer may have
+        // remembered a transient XAML target while moving across the folder.
+        var matches = candidates.Where(app => app.Bounds.Contains(dropPoint) &&
+            !string.Equals(app.AppId, sourceId, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (matches.Count == 1) targetId = matches[0].AppId;
+        else if (targetId.Length == 0) return;
         if (string.Equals(sourceId, targetId, StringComparison.OrdinalIgnoreCase)) return;
         var available = candidates.ToDictionary(app => app.AppId, StringComparer.OrdinalIgnoreCase);
         if (!available.TryGetValue(sourceId, out var source) || !available.TryGetValue(targetId, out var target)) return;

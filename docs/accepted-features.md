@@ -13,7 +13,7 @@ This tracks the large set of ideas accepted for winBar. “Shipped” means the 
 | 07 | Auto-hide edge handle | Shipped, opt-in. A click-through cue appears while Windows auto-hide has hidden a horizontal taskbar, including behind a normal maximized window; no new timer runs. Its hidden-state placement and transparent hit test were checked locally. Fullscreen suppression still needs interaction testing. |
 | 08 | Top or side dock | Planned; Windows taskbar positioning needs a safe fallback. |
 | 09 | Reorder folder apps | Shipped; drag and up/down controls in the folder editor. |
-| 10 | Merge and split folders | Partial; dragging one folder anchor onto another merges their apps into the target folder, provided the result has at most 12 apps. Right-clicking an app in the open folder removes it; a two-app folder then dissolves. Merge logic has automated coverage; the native folder-to-folder drag still needs live interaction testing. |
+| 10 | Merge and split folders | Shipped; dragging one folder anchor onto another merges their apps into the target folder, provided the result has at most 12 apps. Right-clicking an app in the open folder removes it; a two-app folder then dissolves. The merge logic has automated coverage and the native folder-to-folder drag passed a live Windows 11 test. |
 | 11 | Running indicators in folders | Shipped. |
 | 12 | Folder open behavior | Shipped; per-folder hover or click. |
 | 13 | Folder search | Shipped for five or more apps. |

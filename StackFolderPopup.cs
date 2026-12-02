@@ -14,6 +14,7 @@ sealed class StackFolderPopup : Form, IStackPopup
     readonly FlowLayoutPanel items;
     readonly bool keyboardOpened;
     readonly System.Windows.Forms.Timer idleClose = new() { Interval = 180 };
+    readonly ToolTip appNames = new() { InitialDelay = 650, ReshowDelay = 150, AutoPopDelay = 3000 };
     TextBox? searchBox;
     int closeGeneration;
     long outsideSince;
@@ -78,7 +79,7 @@ sealed class StackFolderPopup : Form, IStackPopup
         bool compact = members.Length <= 4;
         // Give short folders enough room for full app names. The old 82 px
         // tiles truncated even common names such as Google Chrome.
-        int compactTileWidth = members.Length <= 2 ? 144 : members.Length == 3 ? 110 : 100;
+        int compactTileWidth = members.Length <= 2 ? 144 : 128;
         Font = new Font("Segoe UI", 9.5f);
         Text = $"winBar · {group.Name}";
         BackColor = palette.Surface;
@@ -191,6 +192,7 @@ sealed class StackFolderPopup : Form, IStackPopup
                 Size = compact ? new Size(compactTileWidth, 70) : new Size(182, 63),
                 Margin = compact ? new Padding(1, 0, 5, 0) : new Padding(1, 0, 7, 8)
             };
+            appNames.SetToolTip(tile, member.Name);
             tile.MouseUp += (_, e) =>
             {
                 if (e.Button != MouseButtons.Right) return;
@@ -358,6 +360,7 @@ sealed class StackFolderPopup : Form, IStackPopup
     {
         idleClose.Stop();
         idleClose.Dispose();
+        appNames.Dispose();
         base.OnFormClosed(e);
     }
 
