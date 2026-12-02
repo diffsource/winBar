@@ -122,6 +122,7 @@ struct PinnedItem
     bool hoverUnavailable = false;
     int wheelRemainder = 0; // UI thread only; precise wheels can send fractions of a notch
     uint64_t lastWheelMs = 0;
+    uint64_t lastStackMoveMs = 0;
     int appliedHoverMode = -1;
     winrt::Windows::Foundation::Numerics::float3 originalScale{ 1, 1, 1 };
     winrt::Windows::Foundation::Numerics::float3 originalCenter{ 0, 0, 0 };
@@ -1235,10 +1236,24 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
     }
     if (msg == WM_APP + 4)
     {
-        std::lock_guard lock(g_lock);
         auto receiver = reinterpret_cast<HWND>(w);
-        g_hoverReceiver = IsWindow(receiver) ? receiver : nullptr;
-        return g_hoverReceiver ? 1 : 0;
+        receiver = IsWindow(receiver) ? receiver : nullptr;
+        bool hadHover = false;
+        {
+            std::lock_guard lock(g_lock);
+            if (g_hoverReceiver != receiver)
+            {
+                // Explorer outlives winBar during updates. A new receiver must
+                // never inherit the previous process's hovered folder.
+                hadHover = g_hoveredStack >= 0;
+                g_hoveredStack = -1;
+                g_hoveredParent = nullptr;
+                g_hoveredRoot = nullptr;
+            }
+            g_hoverReceiver = receiver;
+        }
+        if (hadHover) RefreshTracked();
+        return receiver ? 1 : 0;
     }
     if (msg == WM_APP + 6)
     {
@@ -1600,6 +1615,26 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
                 for (auto const& other : items)
                     other->queue.TryEnqueue([other] { ApplyPinned(other); });
             });
+            // Explorer may keep the pointer inside the same button while
+            // winBar restarts, so no new PointerEntered event is generated.
+            // Observe handled move events as a bounded fallback, only over a
+            // configured folder icon and without suppressing Explorer's drag.
+            button.AddHandler(UIElement::PointerMovedEvent(), winrt::box_value(Input::PointerEventHandler(
+                [weak](IInspectable const&, Input::PointerRoutedEventArgs const&)
+            {
+                auto current = weak.lock();
+                if (!current || current->stackIndex < 0) return;
+                auto now = GetTickCount64();
+                if (now - current->lastStackMoveMs < 80) return;
+                current->lastStackMoveMs = now;
+                HWND receiver = nullptr, bar = nullptr;
+                {
+                    std::lock_guard lock(g_lock);
+                    receiver = g_hoverReceiver;
+                    bar = OwnerForRoot(current->rootIdentity);
+                }
+                PostStackHover(receiver, bar, current->stackIndex, true);
+            })), true);
             button.PointerExited([weak](IInspectable const&, Input::PointerRoutedEventArgs const&)
             {
                 auto current = weak.lock();

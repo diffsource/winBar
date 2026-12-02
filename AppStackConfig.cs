@@ -93,6 +93,21 @@ sealed class AppStackConfig
         Groups = (Groups ?? []).Select(group => group.Copy()).ToList()
     };
 
+    // Removing a member from a two-app folder releases both native buttons.
+    // Keep this operation on the saved identity list; Windows pins stay intact.
+    public bool RemoveMember(Guid groupId, string appId)
+    {
+        var group = Groups.FirstOrDefault(candidate => candidate.Id == groupId);
+        if (group == null || group.Members == null) return false;
+        int removed = group.Members.RemoveAll(member =>
+            string.Equals(member.AppId, appId, StringComparison.OrdinalIgnoreCase));
+        if (removed == 0) return false;
+        if (group.Members.Count < 2) Groups.Remove(group);
+        else if (string.Equals(group.LastUsedAppId, appId, StringComparison.OrdinalIgnoreCase))
+            group.LastUsedAppId = null;
+        return true;
+    }
+
     public bool IsValid(out string reason)
     {
         if (Groups == null || Groups.Count > 4)

@@ -74,6 +74,9 @@ sealed class StackFolderPopup : Form, IStackPopup
             _ => saved
         };
         bool compact = members.Length <= 4;
+        // Give short folders enough room for full app names. The old 82 px
+        // tiles truncated even common names such as Google Chrome.
+        int compactTileWidth = members.Length <= 2 ? 128 : members.Length == 3 ? 110 : 100;
         Font = new Font("Segoe UI", 9.5f);
         Text = $"winBar · {group.Name}";
         BackColor = palette.Surface;
@@ -84,7 +87,7 @@ sealed class StackFolderPopup : Form, IStackPopup
         TopMost = true;
         DoubleBuffered = true;
         ClientSize = compact
-            ? new Size(Math.Max(230, 34 + members.Length * 88), 132)
+            ? new Size(Math.Max(260, 34 + members.Length * (compactTileWidth + 6)), 132)
             : new Size(420, 324);
 
         var header = new Label
@@ -154,6 +157,23 @@ sealed class StackFolderPopup : Form, IStackPopup
             Margin = Padding.Empty, Padding = new Padding(3), BackColor = Color.Transparent
         };
         Controls.Add(items);
+        var tileMenu = new ContextMenuStrip();
+        TrayMenuStyle.Apply(tileMenu);
+        var removeTile = new ToolStripMenuItem(Localization.T("Remove from folder", "Aus Ordner entfernen"));
+        tileMenu.Items.Add(removeTile);
+        FolderAppTile? selectedTile = null;
+        tileMenu.Opening += (_, e) =>
+        {
+            selectedTile = tileMenu.SourceControl as FolderAppTile;
+            e.Cancel = selectedTile == null;
+        };
+        removeTile.Click += (_, _) =>
+        {
+            if (selectedTile == null || !settings.AppStacks.RemoveMember(group.Id, selectedTile.AppId)) return;
+            settings.Save();
+            Close();
+        };
+        FormClosed += (_, _) => tileMenu.Dispose();
         if (members.Length == 0)
         {
             items.Controls.Add(new Label
@@ -168,8 +188,9 @@ sealed class StackFolderPopup : Form, IStackPopup
             var tile = new FolderAppTile(member, palette, compact, IsRunning(member),
                 string.Equals(group.LastUsedAppId, member.AppId, StringComparison.OrdinalIgnoreCase))
             {
-                Size = compact ? new Size(82, 70) : new Size(182, 63),
-                Margin = compact ? new Padding(1, 0, 5, 0) : new Padding(1, 0, 7, 8)
+                Size = compact ? new Size(compactTileWidth, 70) : new Size(182, 63),
+                Margin = compact ? new Padding(1, 0, 5, 0) : new Padding(1, 0, 7, 8),
+                ContextMenuStrip = tileMenu
             };
             tile.Click += (_, _) =>
             {
@@ -343,6 +364,7 @@ sealed class StackFolderPopup : Form, IStackPopup
         readonly Icon? icon;
         bool hovering;
         public string AppName => member.Name ?? "";
+        public string AppId => member.AppId;
 
         public FolderAppTile(StackAppMember member, StackFolderPalette palette, bool compact, bool running, bool recent)
         {

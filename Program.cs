@@ -274,6 +274,11 @@ static class Taskbar
     public static void SetPreviewReceiver(IntPtr handle)
     {
         if (previewReceiver == handle) return;
+        if (handle == IntPtr.Zero)
+        {
+            var tap = TapWindow();
+            if (tap != IntPtr.Zero) PostMessage(tap, 0x8004, IntPtr.Zero, IntPtr.Zero);
+        }
         previewReceiver = handle;
         lastPreviewRegisteredWindow = IntPtr.Zero;
     }
@@ -635,6 +640,12 @@ class MainForm : Form
     int lastStackShortcutMask;
     void UpdateClocks()
     {
+        if (s.HideTaskbar || presentationMode || (s.ClockLayout == 0 &&
+            !s.MonitorLayouts.Any(layout => layout.Version == 1 && layout.ClockEnabled && layout.ClockLayout > 0)))
+        {
+            clock.HideAll();
+            return;
+        }
         clock.SetWorldZones(s.WorldTimeZoneIds);
         var pointer = Cursor.Position;
         bool altDown = AltSettingsButton.AltDown;

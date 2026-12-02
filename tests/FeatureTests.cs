@@ -50,6 +50,26 @@ public sealed class AppStackTests
         Assert.Equal("a", config.Groups[0].Members[0].AppId);
         Assert.Equal(1, copy.Groups[0].AppClickMode);
     }
+
+    [Fact]
+    public void Removing_an_app_keeps_or_dissolves_its_folder_without_changing_other_groups()
+    {
+        var folder = Apps("a", "b", "c");
+        folder.LastUsedAppId = "B";
+        var other = Apps("d", "e");
+        var config = new AppStackConfig { Enabled = true, Groups = [folder, other] };
+
+        Assert.False(config.RemoveMember(folder.Id, "missing"));
+        Assert.True(config.RemoveMember(folder.Id, "b"));
+        Assert.Equal(["a", "c"], folder.Members.Select(member => member.AppId));
+        Assert.Null(folder.LastUsedAppId);
+        Assert.Equal(3, config.IdentityMask);
+
+        Assert.True(config.RemoveMember(folder.Id, "A"));
+        Assert.Single(config.Groups);
+        Assert.Same(other, config.Groups[0]);
+        Assert.Equal(1, config.IdentityMask);
+    }
 }
 
 public sealed class ThemeTests

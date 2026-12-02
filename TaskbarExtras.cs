@@ -62,7 +62,11 @@ sealed class AltSettingsButton : Form
 
     public void Update(bool taskbarEnabled)
     {
-        if (!taskbarEnabled || !GetCursorPos(out var cursor)) { Hide(); return; }
+        if (!taskbarEnabled) { Hide(); return; }
+        // The quick capsule is normally dormant. Avoid scanning every taskbar
+        // on each timer tick until Alt is pressed or the capsule is visible.
+        if (!Visible && !AltDown) return;
+        if (!GetCursorPos(out var cursor)) { Hide(); return; }
         var point = new Point(cursor.X, cursor.Y);
         var taskbar = Taskbar.VisibleBounds().FirstOrDefault(r => r.Contains(point));
         var hoverArea = Bounds;
@@ -73,7 +77,7 @@ sealed class AltSettingsButton : Form
             else RefreshAudio();
             return; // Keep the button still while the pointer moves onto it.
         }
-        if (GetAsyncKeyState(VkAlt) >= 0 || taskbar == Rectangle.Empty) return;
+        if (!AltDown || taskbar == Rectangle.Empty) return;
         var screen = Screen.FromPoint(point).Bounds;
         int x = Math.Clamp(point.X - Width / 2, screen.Left + 8, screen.Right - Width - 8);
         int y = taskbar.Top >= screen.Top + screen.Height / 2 ? taskbar.Top - Height - 8 : taskbar.Bottom + 8;
@@ -261,6 +265,11 @@ sealed class DesignClock : IDisposable
             if (!pill.Visible) pill.Show();
             pill.UpdateHover(bar);
         }
+    }
+
+    public void HideAll()
+    {
+        foreach (var pill in pills) pill.HideOverlay();
     }
 
     internal static Rectangle VisibleBar(Rectangle bar, Rectangle screen)

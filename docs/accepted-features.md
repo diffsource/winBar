@@ -13,7 +13,7 @@ This tracks the large set of ideas accepted for winBar. “In branch” means co
 | 07 | Auto-hide edge handle | In branch, opt-in. A click-through cue appears only while Windows auto-hide has hidden a horizontal taskbar; no new timer runs. Native interaction still needs testing. |
 | 08 | Top or side dock | Planned; Windows taskbar positioning needs a safe fallback. |
 | 09 | Reorder folder apps | In branch; drag and up/down controls in the folder editor. |
-| 10 | Merge and split folders | Partial; taskbar drag merges, and deleting a folder restores its buttons. Direct split gesture remains. |
+| 10 | Merge and split folders | In branch; taskbar drag adds apps to a folder, and right-clicking an app in the open folder removes it. Removing from a two-app folder restores both native buttons. Folder-to-folder merge remains planned. |
 | 11 | Running indicators in folders | In branch. |
 | 12 | Folder open behavior | In branch; per-folder hover or click. |
 | 13 | Folder search | In branch for five or more apps. |
