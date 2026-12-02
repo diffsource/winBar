@@ -35,8 +35,8 @@ internal sealed class ThemePicker : UserControl
             return card;
         }).ToArray();
         int rows = (cards.Length + 1) / 2;
-        Height = rows * 130 + Math.Max(0, rows - 1) * 10;
-        MinimumSize = new Size(390, Height);
+        Height = rows * P(130) + Math.Max(0, rows - 1) * P(10);
+        MinimumSize = new Size(P(390), Height);
         LayoutCards();
         SetSelectedTheme(selectedId);
     }
@@ -58,12 +58,15 @@ internal sealed class ThemePicker : UserControl
         _ => theme.Description // Names and descriptions of imported themes belong to their author.
     };
 
+    // Fonts scale with the monitor DPI, so the tile geometry has to scale with it too.
+    int P(int value) => LogicalToDeviceUnits(value);
+
     void LayoutCards()
     {
-        const int gap = 10;
-        int width = Math.Max(180, (ClientSize.Width - gap) / 2);
+        int gap = P(10);
+        int width = Math.Max(P(180), (ClientSize.Width - gap) / 2);
         for (int i = 0; i < cards.Length; i++)
-            cards[i].Bounds = new Rectangle((i % 2) * (width + gap), (i / 2) * 140, width, 130);
+            cards[i].Bounds = new Rectangle((i % 2) * (width + gap), (i / 2) * P(140), width, P(130));
     }
 
     protected override void OnResize(EventArgs e)
@@ -116,40 +119,42 @@ internal sealed class ThemePicker : UserControl
             e.Graphics.Clear(BackColor);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             var bounds = new Rectangle(1, 1, Width - 3, Height - 3);
-            using var shape = Rounded(bounds, 13);
+            using var shape = Rounded(bounds, P(13));
             using var surface = new SolidBrush(selected ? Ui.AccentSoft : hovered ? Color.FromArgb(250, 252, 255) : Ui.Card);
             using var border = new Pen(selected ? Ui.Accent : hovered ? Color.FromArgb(155, 176, 205) : Ui.CardBorder, selected ? 2 : 1);
             e.Graphics.FillPath(surface, shape);
             e.Graphics.DrawPath(border, shape);
 
-            var preview = new Rectangle(11, 10, Width - 22, 52);
-            using var previewShape = Rounded(preview, 9);
+            var preview = new Rectangle(P(11), P(10), Width - P(22), P(52));
+            using var previewShape = Rounded(preview, P(9));
             using var previewFill = new LinearGradientBrush(preview, theme.PreviewBase, theme.PreviewTint, 0f);
             e.Graphics.FillPath(previewFill, previewShape);
             using var glass = new SolidBrush(Color.FromArgb(theme.Style == 2 ? 190 : 95, 229, 238, 251));
-            using var glassShape = Rounded(new Rectangle(preview.Left + 9, preview.Bottom - 24, preview.Width - 18, 16), 6);
+            using var glassShape = Rounded(new Rectangle(preview.Left + P(9), preview.Bottom - P(24), preview.Width - P(18), P(16)), P(6));
             e.Graphics.FillPath(glass, glassShape);
 
             using var iconFill = new SolidBrush(theme.Style == 2 ? Color.FromArgb(199, 215, 233) : theme.PreviewAccent);
-            for (int i = 0; i < 3; i++) e.Graphics.FillEllipse(iconFill, preview.Left + 21 + i * 19, preview.Bottom - 20, 9, 9);
+            for (int i = 0; i < 3; i++) e.Graphics.FillEllipse(iconFill, preview.Left + P(21) + i * P(19), preview.Bottom - P(20), P(9), P(9));
             using var clockFont = new Font("Segoe UI Semibold", 7.5f, FontStyle.Bold);
             TextRenderer.DrawText(e.Graphics, "10:24", clockFont,
-                new Rectangle(preview.Right - 55, preview.Bottom - 22, 44, 13), Color.White,
-                TextFormatFlags.Right | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                new Rectangle(preview.Right - P(75), preview.Bottom - P(24), P(64), P(16)), Color.White,
+                TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
 
             using var nameFont = new Font("Segoe UI Semibold", 10.5f, FontStyle.Bold);
             using var descriptionFont = new Font("Segoe UI", 8.5f);
-            TextRenderer.DrawText(e.Graphics, theme.Name, nameFont, new Rectangle(13, 69, Width - 42, 23),
+            TextRenderer.DrawText(e.Graphics, theme.Name, nameFont, new Rectangle(P(13), P(67), Width - P(42), P(26)),
                 Color.FromArgb(26, 41, 62), TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-            TextRenderer.DrawText(e.Graphics, Description(theme), descriptionFont, new Rectangle(13, 94, Width - 26, 23),
+            TextRenderer.DrawText(e.Graphics, Description(theme), descriptionFont, new Rectangle(P(13), P(94), Width - P(26), P(23)),
                 Color.FromArgb(82, 99, 121), TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             if (selected)
             {
                 using var dot = new SolidBrush(Ui.Accent);
-                e.Graphics.FillEllipse(dot, Width - 27, 74, 9, 9);
+                e.Graphics.FillEllipse(dot, Width - P(27), P(75), P(9), P(9));
             }
-            if (Focused) ControlPaint.DrawFocusRectangle(e.Graphics, new Rectangle(6, 6, Width - 13, Height - 13));
+            if (Focused) ControlPaint.DrawFocusRectangle(e.Graphics, new Rectangle(P(6), P(6), Width - P(13), Height - P(13)));
         }
+
+        int P(int value) => LogicalToDeviceUnits(value);
 
         static GraphicsPath Rounded(Rectangle rectangle, int radius)
         {

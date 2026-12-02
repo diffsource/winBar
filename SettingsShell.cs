@@ -17,6 +17,8 @@ internal sealed class SettingsShell : UserControl
     public ComboBox LanguageChoice { get; } = new ModernCombo { FieldColor = Ui.SidebarHover, ForeColor = Color.White, BackColor = Ui.SidebarHover };
     // Always reachable from every page; Program wires the click to Taskbar.RestartExplorer.
     public NavButton RestartExplorerButton { get; } = new("") { Text = Localization.T("Restart Explorer", "Explorer neu starten") };
+    // Program wires the click to the Help page's reset, which asks before changing anything.
+    public NavButton ResetButton { get; } = new("") { Text = Localization.T("Reset everything…", "Alles zurücksetzen…") };
     readonly ToolTip tips = new();
 
     int S(int value) => LogicalToDeviceUnits(value);
@@ -50,14 +52,19 @@ internal sealed class SettingsShell : UserControl
         RestartExplorerButton.MouseEnter += (_, _) => tips.SetToolTip(RestartExplorerButton, Localization.T(
             "Reloads the taskbar and winBar's helper. Open File Explorer windows close.",
             "Lädt die Taskleiste und den winBar-Helfer neu. Offene Explorer-Fenster werden geschlossen."));
-        language.Controls.Add(RestartExplorerButton);
-        language.Controls.Add(new Label
+        // Hairline that separates the page list from the two maintenance actions.
+        language.Paint += (_, e) =>
         {
-            Text = Localization.T("Language", "Sprache"), ForeColor = Ui.SidebarText,
-            Location = new Point(S(22), S(66)), AutoSize = true
-        });
+            using var line = new Pen(Ui.SidebarHover);
+            e.Graphics.DrawLine(line, S(22), 0, language.Width - S(22), 0);
+        };
+        language.Controls.Add(RestartExplorerButton);
+        ResetButton.Bounds = new Rectangle(S(12), S(54), S(224), S(42));
+        language.Controls.Add(ResetButton);
+        // No caption: the language names explain the field, and the space goes to the reset button.
+        LanguageChoice.AccessibleName = Localization.T("Language", "Sprache");
         LanguageChoice.Items.AddRange(["English", "Deutsch", "Schwiizerdütsch", "System"]);
-        LanguageChoice.Location = new Point(S(18), S(96));
+        LanguageChoice.Location = new Point(S(18), S(106));
         LanguageChoice.Width = S(212);
         language.Controls.Add(LanguageChoice);
         sidebar.Controls.Add(language, 0, 2);
@@ -164,6 +171,13 @@ internal sealed class SettingsShell : UserControl
             using var shape = Ui.Rounded(card, S(10));
             using var fill = new SolidBrush(Ui.Card);
             using var border = new Pen(Ui.CardBorder);
+            // Two faint offset copies read as a soft drop shadow without a blur pass.
+            for (int depth = 2; depth >= 1; depth--)
+            {
+                using var shadowShape = Ui.Rounded(new RectangleF(card.X, card.Y + S(depth), card.Width, card.Height), S(10));
+                using var shadow = new SolidBrush(Color.FromArgb(depth == 2 ? 7 : 12, 22, 32, 51));
+                g.FillPath(shadow, shadowShape);
+            }
             g.FillPath(fill, shape);
             g.DrawPath(border, shape);
             group = null;

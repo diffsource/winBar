@@ -857,7 +857,7 @@ class MainForm : Form
             DisableWindowsThemeFollow();
             s.Color = (alpha.Value << 24) | (s.Color & 0xFFFFFF);
             if (!alpha.IsDragging) s.Save();
-            ShowAlpha(); RefreshIllustrations(); nextVisualRefresh = 0;
+            ShowAlpha(); ShowColor(); RefreshIllustrations(); nextVisualRefresh = 0;
         };
         alpha.DragCompleted += (_, _) => s.Save();
         Add(alpha, alphaLbl);
@@ -887,6 +887,7 @@ class MainForm : Form
                 s.AutoContrast ? Localization.T("Color follows Windows", "Farbe folgt Windows") :
                 s.WallpaperAccent ? Localization.T("Color follows the wallpaper", "Farbe folgt dem Hintergrundbild") :
                 Localization.T("Color follows the active app", "Farbe folgt der aktiven App");
+            themePicker.SetSelectedTheme(ThemeCatalog.Match(s)?.Id);
         }
         void ShowAlpha() => alphaLbl.Text = Localization.T("Opacity", "Deckkraft");
         void NormalizeAcrylicColor()
@@ -971,12 +972,13 @@ class MainForm : Form
             {
                 DisableWindowsThemeFollow();
                 s.Color = lookColor;
-                alpha.Value = (s.Color >> 24) & 0xFF;
-                style.SelectedIndex = lookStyle;
                 s.Style = lookStyle;
+                s.AutoContrast = s.WallpaperAccent = s.AppAccent = false;
+                AppAccent.Invalidate();
                 s.Save();
+                refreshAppearance?.Invoke();
                 ShowColor(); ShowAlpha(); ShowStyle(); RefreshIllustrations();
-                nextVisualRefresh = 0;
+                nextVisualRefresh = nextMonitorRefresh = 0;
             };
             looks.Controls.Add(button);
         }
@@ -1011,12 +1013,14 @@ class MainForm : Form
             "Die Taskleiste bleibt versteckt, auch am Bildschirmrand. Schalte dies aus oder beende winBar, um sie zurückzuholen.");
         Guide(SettingsIllustrationKind.Taskbar);
         var auto = Check("Mit Windows starten (im Tray)", Autostart);
-        auto.CheckedChanged += (_, _) => Autostart = auto.Checked;
+        auto.CheckedChanged += (_, _) => { if (!reverting) Autostart = auto.Checked; };
         Hint("winBar starts hidden in the notification area when you sign in, so your settings apply right away.",
             "winBar startet beim Anmelden unsichtbar im Infobereich, damit deine Einstellungen sofort gelten.");
         Section("One-click cleanup", "Aufräumen mit einem Klick");
         var cleanControls = new List<Control>();
         var refreshControls = new List<Action>();
+        refreshControls.Add(() => autoHide.Checked = Taskbar.AutoHide);
+        refreshControls.Add(() => auto.Checked = Autostart);
         var cleanButton = new ModernButton { AutoSize = true, Primary = true };
         cleanButton.Click += (_, _) => ToggleClean();
         Add(cleanButton, Caption("Clean-Profil"));
@@ -1348,7 +1352,9 @@ class MainForm : Form
                         if (s.CleanBackup.Values.TryGetValue(t.Name, out int value)) t.Set(value);
                     s.TrayHide = (s.TrayHide & ~(4 | 8)) | (s.CleanBackup.TrayHide & (4 | 8));
                     s.TrayOnDemand = s.CleanBackup.TrayOnDemand;
-                    s.RightModes = RightAreaModes.Normalize(s.CleanBackup.RightModes, s.TrayHide, s.TrayOnDemand);
+                    var saved = RightAreaModes.Normalize(s.CleanBackup.RightModes, s.CleanBackup.TrayHide, s.CleanBackup.TrayOnDemand);
+                    s.RightModes![2] = saved[2];
+                    s.RightModes[3] = saved[3];
                     s.CleanBackup = null;
                 }
                 Taskbar.Notify();
@@ -1609,8 +1615,11 @@ class MainForm : Form
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
             s.Scenes = dialog.Scenes;
             s.SceneRules = dialog.Rules;
-            activeAutoSceneId = null;
-            beforeAutoScene = null;
+            if (dialog.ActivatedScene != null)
+            {
+                activeAutoSceneId = null;
+                beforeAutoScene = null;
+            }
             if (dialog.ActivatedScene != null)
                 try { ApplyScene(dialog.ActivatedScene); }
                 catch (Exception ex) when (ex is InvalidDataException or UnauthorizedAccessException or IOException)
@@ -1663,47 +1672,98 @@ class MainForm : Form
         Section("Maintenance", "Wartung");
         var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = Padding.Empty, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
         var restart = new ModernButton { Text = "Explorer neu starten", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
-        restart.Click += async (_, _) => await Taskbar.RestartExplorer();
+        restart.Click += async (_, _) =>
+        {
+            restart.Enabled = false; // one restart at a time
+            try { await Taskbar.RestartExplorer(); }
+            finally { restart.Enabled = true; }
+        };
         var unpin = new ModernButton { Text = "Alle angehefteten Apps lösen (mit Backup)…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         unpin.Click += async (_, _) => await UnpinAll();
         var reset = new ModernButton { Text = "Alles zurücksetzen…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
-        reset.Click += async (_, _) =>
+        bool resetRunning = false;
+        // Shared by this button and the sidebar one; PerformClick would be ignored while this page is hidden.
+        async Task ResetAll()
         {
-            if (MessageBox.Show("Alle Einstellungen auf Windows-Standard zurücksetzen und Explorer neu starten?\nAngeheftete Apps und Autostart bleiben unverändert.", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+            if (resetRunning) return;
+            resetRunning = true;
+            try { await ResetCore(); }
+            finally { resetRunning = false; }
+        }
+        reset.Click += async (_, _) => await ResetAll();
+        async Task ResetCore()
+        {
+            using var dialog = new ResetChoiceDialog();
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            try { File.Copy(Path.Combine(Settings.Dir, "settings.json"), Path.Combine(Settings.Dir, "settings.json.bak"), true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* nothing saved yet */ }
+            var defaults = new Settings();
             // Setting the controls runs their normal handlers, which write registry/settings.
-            style.SelectedIndex = 0;
-            autoContrast.Checked = false;
-            wallpaperAccent.Checked = false;
-            appAccent.Checked = false;
-            autoHide.Checked = false;
-            hide.Checked = false;
-            clockLayout.SelectedIndex = 0;
-            primaryClock.Checked = false;
-            secondaryZone.SelectedIndex = 0;
-            foreach (var worldZone in worldZoneControls) worldZone.SelectedIndex = 0;
-            mediaToggle.Checked = false;
-            pinned.Checked = false;
-            favorites.SelectedIndex = 0;
-            focusLens.Checked = false;
-            contextStyle.Checked = false;
-            maximizedStyle.SelectedIndex = 2;
-            s.CleanBackup = null;
-            UpdateCleanUi();
-            foreach (var control in rightModeControls) control.SelectedIndex = RightAreaModes.Always;
-            s.Profiles = [null, null];
-            ShowProfileStatus();
-            s.HiddenPrograms = [];
-            s.AppStacks = new AppStackConfig();
-            s.Shortcuts = new ShortcutConfig();
-            pinned.Enabled = true;
-            favorites.Enabled = s.HidePinnedUntilAlt;
-            programHider.Update(CurrentHiddenPrograms);
-            s.Color = new Settings().Color; s.Save();
-            alpha.Value = (s.Color >> 24) & 0xFF;
-            ShowColor();
-            foreach (var r in resets) r();
-            await Taskbar.RestartExplorer();
-        };
+            if (dialog.Selected(ResetChoiceDialog.Appearance))
+            {
+                DisableWindowsThemeFollow();
+                style.SelectedIndex = 0;
+                autoContrast.Checked = false;
+                wallpaperAccent.Checked = false;
+                appAccent.Checked = false;
+                contextStyle.Checked = false;
+                maximizedStyle.SelectedIndex = 2;
+                hoverAnimation.SelectedIndex = 0;
+                entranceAnimation.SelectedIndex = 0;
+                entranceSpeed.Value = SliderFromDuration(defaults.EntranceDurationMs);
+                s.AppAccentColors = [];
+                AppAccent.Invalidate();
+                s.Color = defaults.Color;
+                alpha.Value = (s.Color >> 24) & 0xFF;
+            }
+            if (dialog.Selected(ResetChoiceDialog.WindowsTaskbar))
+            {
+                Taskbar.AutoHide = false;
+                autoHide.Checked = false;
+                hide.Checked = false;
+                s.TrayHide = 0;
+                s.TrayOnDemand = false;
+                s.CleanBackup = null;
+                foreach (var r in resets) r(); // registry options and the four system area modes
+            }
+            if (dialog.Selected(ResetChoiceDialog.Clock))
+            {
+                clockLayout.SelectedIndex = 0;
+                s.ShowDesignClock = false;
+                primaryClock.Checked = false;
+                secondaryZone.SelectedIndex = 0;
+                foreach (var worldZone in worldZoneControls) worldZone.SelectedIndex = 0;
+                mediaToggle.Checked = false;
+            }
+            if (dialog.Selected(ResetChoiceDialog.Apps))
+            {
+                pinned.Checked = false;
+                favorites.SelectedIndex = 0;
+                focusLens.Checked = false;
+                s.HiddenPrograms = [];
+                s.PresentationHiddenPrograms = [];
+                s.AppStacks = new AppStackConfig();
+                s.FolderStackPaths = [];
+                RefreshFolders();
+            }
+            if (dialog.Selected(ResetChoiceDialog.Layouts))
+            {
+                // An active automatic scene would otherwise re-apply its "before" snapshot and undo the reset.
+                activeAutoSceneId = null;
+                beforeAutoScene = null;
+                s.SceneRules = [];
+                s.Scenes = [];
+                s.Workspaces = [];
+                s.MonitorLayouts = [];
+                s.Profiles = [null, null];
+                ShowProfileStatus();
+            }
+            if (dialog.Selected(ResetChoiceDialog.Shortcuts)) s.Shortcuts = new ShortcutConfig();
+            s.Save();
+            refreshAppearance?.Invoke(); // every control shows the stored values
+            nextVisualRefresh = nextMonitorRefresh = nextClockRefresh = 0;
+            if (dialog.Selected(ResetChoiceDialog.WindowsTaskbar)) await Taskbar.RestartExplorer();
+        }
         buttons.Controls.AddRange([restart, reset, unpin]);
         Add(buttons);
 
@@ -1823,7 +1883,7 @@ class MainForm : Form
             s.AutoUpdates = autoUpdates.Checked;
             s.Save();
             if (s.AutoUpdates && updater != null) _ = updater.CheckNowAsync(false);
-            else { ReleaseUpdater.DiscardReadyUpdate(); updateStatus.Text = Localization.T("Automatic updates disabled.", "Automatische Updates ausgeschaltet."); }
+            else { ReleaseUpdater.DiscardReadyUpdate(); updateReady = false; installUpdate.Visible = false; updateStatus.Text = Localization.T("Automatic updates disabled.", "Automatische Updates ausgeschaltet."); }
         };
 
         var menu = new ContextMenuStrip();
@@ -1926,6 +1986,7 @@ class MainForm : Form
             try { await Taskbar.RestartExplorer(); }
             finally { button.Enabled = true; }
         };
+        settingsShell.ResetButton.Click += async (_, _) => await ResetAll();
         settingsShell.LanguageChoice.SelectedIndexChanged += (_, _) =>
         {
             if (reverting) return;
@@ -2220,6 +2281,7 @@ class MainForm : Form
         }
         s.Save();
         nextVisualRefresh = nextMonitorRefresh = 0;
+        if (IsHandleCreated) BeginInvoke(() => refreshAppearance?.Invoke());
     }
 
     void OnStackPreviewHover(IntPtr ownerBar, int slot, bool entered, bool clicked)
@@ -2445,6 +2507,13 @@ class MainForm : Form
     }
 
     async Task UnpinAll()
+    {
+        try { await UnpinAllCore(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { MessageBox.Show(ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+    }
+
+    async Task UnpinAllCore()
     {
         if (MessageBox.Show("Alle angehefteten Apps von der Taskleiste lösen?\nVorher wird ein Backup erstellt.", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
         var pinned = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
