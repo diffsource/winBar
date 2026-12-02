@@ -117,7 +117,12 @@ static class Taskbar
     static long nextPinnedRefresh;
 
     // Class name carries a version: an older TaskbarTap.dll still loaded in explorer does not know newer messages.
-    static IntPtr TapWindow() => FindWindowEx(new IntPtr(-3), IntPtr.Zero, "TaskbarTweakerTap15", null); // HWND_MESSAGE
+    static IntPtr NewTapWindow() => FindWindowEx(new IntPtr(-3), IntPtr.Zero, "TaskbarTweakerTap16", null); // HWND_MESSAGE
+    static IntPtr LegacyTapWindow() => FindWindowEx(new IntPtr(-3), IntPtr.Zero, "TaskbarTweakerTap15", null);
+    // Keep using the prior helper until Explorer next starts. Loading two
+    // visual-tree callbacks into one Explorer process would duplicate effects.
+    static IntPtr TapWindow() { var current = NewTapWindow(); return current != IntPtr.Zero ? current : LegacyTapWindow(); }
+    public static bool WheelNeedsExplorerRestart => NewTapWindow() == IntPtr.Zero && LegacyTapWindow() != IntPtr.Zero;
     public static IntPtr NativeTapWindow => TapWindow();
     static IntPtr lastBrushWindow;
     static int lastBrushState = -1, lastBrushColor;
@@ -149,7 +154,7 @@ static class Taskbar
     static bool? lastWheelEnabled;
     public static void SetWheelCycle(bool enabled)
     {
-        var window = TapWindow();
+        var window = NewTapWindow();
         if (window == IntPtr.Zero) { lastWheelWindow = IntPtr.Zero; return; }
         if (window == lastWheelWindow && enabled == lastWheelEnabled) return;
         if (PostMessage(window, 0x8009, enabled ? 1 : 0, IntPtr.Zero))
@@ -1160,10 +1165,14 @@ class MainForm : Form
         favorites.SelectedIndexChanged += (_, _) => { if (reverting) return; s.KeepPinnedCount = favorites.SelectedIndex; s.Save(); RefreshIllustrations(); nextVisualRefresh = 0; };
         Add(new Label { Text = "Ordne deine Favoriten in Windows an den Anfang der angehefteten Apps. Laufende Apps bleiben sichtbar. Mit Alt erscheinen die übrigen Symbole, bis die Maus die Taskleiste verlässt.", AutoSize = true, ForeColor = SystemColors.GrayText });
         var wheelCycle = Check(Localization.T("Scroll over an app icon to switch its windows", "Mit dem Mausrad über einem App-Symbol durch dessen Fenster wechseln"), s.WheelCycleWindows);
+        var wheelRestart = Hint("Restart Explorer once after updating to activate this gesture.",
+            "Starte Explorer nach dem Update einmal neu, um diese Geste zu aktivieren.");
+        wheelRestart.Visible = s.WheelCycleWindows && Taskbar.WheelNeedsExplorerRestart;
         wheelCycle.CheckedChanged += (_, _) =>
         {
             if (reverting) return;
             s.WheelCycleWindows = wheelCycle.Checked;
+            wheelRestart.Visible = wheelCycle.Checked && Taskbar.WheelNeedsExplorerRestart;
             s.Save();
             nextVisualRefresh = 0;
         };

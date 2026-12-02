@@ -24,6 +24,7 @@ internal static class SwissGermanTranslations
         ("Nur laufende", "Nur laufendi"),
         ("Laufende zuerst", "Laufendi zerscht"),
         ("Nur laufende zeigt offene Apps.", "Nur laufendi zeigt offeni Apps."),
+        ("Starte Explorer nach dem Update einmal neu, um diese Geste zu aktivieren.", "Start de Explorer nach em Update eimal neu, zum die Geste z aktiviere."),
         ("Apps sortieren…", "Apps sortiere…"),
         // App colors, stacks and folders
         ("winBar · App-Akzentfarben", "winBar · App-Akzäntfarbe"),
