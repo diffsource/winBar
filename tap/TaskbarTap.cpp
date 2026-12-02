@@ -1055,6 +1055,27 @@ static bool BeginStackDrag(std::shared_ptr<PinnedItem> const& current)
     if (!current || current->appId.empty() || !PrimaryButtonDown()) return false;
     POINT point{};
     if (!GetCursorPos(&point)) return false;
+    // Explorer can deliver an old badge exit only after the next press. Do not
+    // let that old tile become the source when the pointer is over another app.
+    try
+    {
+        auto button = current->button.get();
+        if (!button) return false;
+        auto peer = winrt::Windows::UI::Xaml::Automation::Peers::FrameworkElementAutomationPeer::CreatePeerForElement(button);
+        if (peer)
+        {
+            auto box = peer.GetBoundingRectangle();
+            if (std::isfinite(box.X) && std::isfinite(box.Y) && std::isfinite(box.Width) && std::isfinite(box.Height) &&
+                box.Width > 0 && box.Height > 0)
+            {
+                constexpr double tolerance = 20;
+                if (point.x < box.X - tolerance || point.y < box.Y - tolerance ||
+                    point.x >= box.X + box.Width + tolerance || point.y >= box.Y + box.Height + tolerance)
+                    return false;
+            }
+        }
+    }
+    catch (...) {} // An unfamiliar Explorer template keeps its normal drag.
     HWND bar = nullptr;
     {
         std::lock_guard lock(g_lock);
