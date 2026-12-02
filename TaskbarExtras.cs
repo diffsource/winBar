@@ -497,7 +497,7 @@ sealed class DesignClock : IDisposable
             using var timeFont = new Font("Segoe UI Semibold", 17.3f * scale, FontStyle.Bold, GraphicsUnit.Pixel);
             using var headingFont = new Font("Segoe UI Semibold", 10f * scale, FontStyle.Bold, GraphicsUnit.Pixel);
             var flags = TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter;
-            TextRenderer.DrawText(e.Graphics, Localization.IsGerman ? "WELTZEIT" : "WORLD TIME", headingFont,
+            TextRenderer.DrawText(e.Graphics, Localization.T("WORLD TIME", "WELTZEIT"), headingFont,
                 Rect(17, 12, 216, 18), Color.FromArgb(125, 162, 211), flags);
             void DrawRow(int row, string label, string value)
             {
@@ -507,7 +507,7 @@ sealed class DesignClock : IDisposable
                 TextRenderer.DrawText(e.Graphics, value, timeFont, Rect(172, y, 60, 30), Color.White,
                     TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             }
-            DrawRow(0, Localization.IsGerman ? "Hier" : "Here", DateTime.Now.ToString("HH:mm", German));
+            DrawRow(0, Localization.T("Here", "Hier"), DateTime.Now.ToString("HH:mm", German));
             for (int i = 0; i < remoteZones.Count; i++)
             {
                 var (zone, label) = remoteZones[i];
@@ -520,10 +520,10 @@ sealed class DesignClock : IDisposable
                 var battery = SystemInformation.PowerStatus;
                 int percent = (int)Math.Round(Math.Clamp(battery.BatteryLifePercent, 0, 1) * 100);
                 string detail = battery.PowerLineStatus == PowerLineStatus.Online
-                    ? (Localization.IsGerman ? "Lädt" : "Charging")
+                    ? Localization.T("Charging", "Lädt")
                     : battery.BatteryLifeRemaining > 0
                         ? $"{battery.BatteryLifeRemaining / 3600}h {(battery.BatteryLifeRemaining / 60) % 60}m"
-                        : (Localization.IsGerman ? "Akku" : "Battery");
+                        : Localization.T("Battery", "Akku");
                 DrawRow(remoteZones.Count + 1, detail, $"{percent}%");
             }
         }

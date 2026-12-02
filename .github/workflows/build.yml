@@ -4,6 +4,7 @@ on:
   push:
     branches: [main, 'feature/**']
   pull_request:
+  workflow_dispatch:
 
 jobs:
   windows:
@@ -13,6 +14,8 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
+      - name: Test winBar
+        run: dotnet test tests/winBar.Tests.csproj -c Release
       - name: Publish winBar
         run: dotnet publish -c Release -o publish -p:PublishSingleFile=true --self-contained false
       - uses: actions/upload-artifact@v4

@@ -1,0 +1,134 @@
+public sealed class AppStackTests
+{
+    static AppStackGroup Range(int start, int count, bool enabled = true) => new() { Start = start, Count = count, Enabled = enabled };
+    static AppStackGroup Apps(params string[] ids) => new() { Members = [.. ids.Select(id => new StackAppMember { AppId = id, Name = id })] };
+
+    [Fact]
+    public void Ranges_pack_into_ten_bit_slots()
+    {
+        var config = new AppStackConfig { Enabled = true, Groups = [Range(1, 3), Range(5, 2)] };
+        ulong expected = (0UL | 3UL << 5) | ((4UL | 2UL << 5) << 10);
+        Assert.Equal(expected, config.PackRanges());
+    }
+
+    [Fact]
+    public void Overlapping_or_invalid_ranges_are_left_out()
+    {
+        var config = new AppStackConfig { Enabled = true, Groups = [Range(1, 3), Range(2, 2), Range(31, 5), Range(10, 1)] };
+        Assert.Equal(0UL | 3UL << 5, config.PackRanges());
+        Assert.Single(config.ValidPackedGroups());
+    }
+
+    [Fact]
+    public void Identity_stacks_need_two_members_and_an_enabled_config()
+    {
+        var config = new AppStackConfig { Enabled = true, Groups = [Apps("a", "b"), Apps("c")] };
+        Assert.Equal(1, config.IdentityMask);
+        config.Enabled = false;
+        Assert.Equal(0, config.IdentityMask);
+    }
+
+    [Fact]
+    public void Validation_catches_shared_apps_shortcuts_and_overlaps()
+    {
+        Assert.False(new AppStackConfig { Groups = [Apps("a", "b"), Apps("B", "c")] }.IsValid(out _));
+        var first = Apps("a", "b"); first.ShortcutFunctionKey = 3;
+        var second = Apps("c", "d"); second.ShortcutFunctionKey = 3;
+        Assert.False(new AppStackConfig { Groups = [first, second] }.IsValid(out _));
+        Assert.False(new AppStackConfig { Groups = [Range(1, 4), Range(3, 2)] }.IsValid(out _));
+        Assert.False(new AppStackConfig { Groups = [Range(1, 2), Range(4, 2), Range(7, 2), Range(10, 2), Range(13, 2)] }.IsValid(out _));
+        Assert.True(new AppStackConfig { Groups = [Apps("a", "b"), Range(5, 2)] }.IsValid(out var reason), reason);
+    }
+
+    [Fact]
+    public void Copy_is_deep()
+    {
+        var config = new AppStackConfig { Enabled = true, Groups = [Apps("a", "b")] };
+        var copy = config.Copy();
+        copy.Groups[0].Members[0].AppId = "changed";
+        Assert.Equal("a", config.Groups[0].Members[0].AppId);
+    }
+}
+
+public sealed class ThemeTests
+{
+    [Fact]
+    public void Built_in_themes_have_unique_ids_and_valid_styles()
+    {
+        Assert.Equal(ThemeCatalog.All.Count, ThemeCatalog.All.Select(theme => theme.Id).Distinct().Count());
+        Assert.All(ThemeCatalog.All, theme => Assert.InRange(theme.Style, 0, 5));
+    }
+
+    [Fact]
+    public void Applying_a_theme_makes_it_the_matched_theme()
+    {
+        foreach (var theme in ThemeCatalog.All.Where(theme => !theme.Id.StartsWith("shared-")))
+        {
+            var settings = new Settings { AppAccent = true, WallpaperAccent = true };
+            ThemeCatalog.ApplyTo(settings, theme);
+            Assert.Equal(theme.Id, ThemeCatalog.Match(settings)?.Id);
+        }
+    }
+
+    [Fact]
+    public void Shared_theme_survives_export_and_import()
+    {
+        var glass = ThemeCatalog.Find("glass")!;
+        var imported = ThemePackage.Import(ThemePackage.Export(glass));
+        Assert.StartsWith("shared-", imported.Id);
+        Assert.Equal((glass.Style, glass.Color, glass.ContextStyle), (imported.Style, imported.Color, imported.ContextStyle));
+        Assert.Equal(imported.Id, ThemePackage.Import(ThemePackage.Export(glass)).Id);
+    }
+
+    [Theory]
+    [InlineData("""{"Version":1,"Name":"X","Description":"Y","Style":9,"Color":0,"AutoContrast":false,"ContextStyle":false,"MaximizedStyle":0}""")]
+    [InlineData("""{"Version":2,"Name":"X","Description":"Y","Style":1,"Color":0,"AutoContrast":false,"ContextStyle":false,"MaximizedStyle":0}""")]
+    [InlineData("""{"Version":1,"Name":"","Description":"Y","Style":1,"Color":0,"AutoContrast":false,"ContextStyle":false,"MaximizedStyle":0}""")]
+    [InlineData("""{"Version":1,"Name":"X","Description":"Y","Style":1,"Color":0,"AutoContrast":false,"ContextStyle":false,"MaximizedStyle":0,"LaunchPath":"cmd.exe"}""")]
+    [InlineData("not json")]
+    public void Unsafe_or_broken_theme_files_are_rejected(string json) =>
+        Assert.Throws<InvalidDataException>(() => ThemePackage.Import(json));
+
+    [Fact]
+    public void Oversized_theme_file_is_rejected() =>
+        Assert.Throws<InvalidDataException>(() => ThemePackage.Import(new string(' ', 17 * 1024)));
+}
+
+public sealed class SceneRuleTests
+{
+    static readonly DateTime MondayNoon = new(2026, 11, 30, 12, 0, 0);
+
+    [Fact]
+    public void Overnight_window_spans_midnight()
+    {
+        var rule = new SceneRule { SceneId = "night", StartLocalTime = new(22, 0), EndLocalTime = new(6, 0) };
+        Assert.True(rule.Matches(MondayNoon.Date.AddHours(23), 1));
+        Assert.True(rule.Matches(MondayNoon.Date.AddHours(3), 1));
+        Assert.False(rule.Matches(MondayNoon, 1));
+    }
+
+    [Fact]
+    public void Weekday_filter_and_monitor_count_apply()
+    {
+        var rule = new SceneRule { SceneId = "work", DaysOfWeek = [1, 2, 3, 4, 5], MinMonitorCount = 2 };
+        Assert.True(rule.Matches(MondayNoon, 2));
+        Assert.False(rule.Matches(MondayNoon, 1));
+        Assert.False(rule.Matches(MondayNoon.AddDays(5), 2)); // Saturday
+    }
+
+    [Fact]
+    public void Highest_priority_matching_rule_wins()
+    {
+        SceneRule low = new() { SceneId = "low", Priority = 1 }, high = new() { SceneId = "high", Priority = 5 };
+        Assert.Equal("high", SceneRuleEvaluator.Select([low, high], MondayNoon, 1)?.SceneId);
+        high.Enabled = false;
+        Assert.Equal("low", SceneRuleEvaluator.Select([low, high], MondayNoon, 1)?.SceneId);
+    }
+
+    [Fact]
+    public void Next_boundary_is_the_next_start_or_end()
+    {
+        var rule = new SceneRule { SceneId = "x", StartLocalTime = new(13, 0), EndLocalTime = new(14, 0) };
+        Assert.Equal(MondayNoon.AddHours(1), SceneRuleEvaluator.NextTimeBoundary([rule], MondayNoon));
+    }
+}

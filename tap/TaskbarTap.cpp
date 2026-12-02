@@ -2,7 +2,7 @@
 // Windows 11 draws the taskbar background in XAML. This DLL can replace its fill
 // with a native AcrylicBrush or fade it out for window-level accent styles.
 // It can also collapse parts of the system tray (clock, quick settings, ...).
-// Control: message-only window "TaskbarTweakerTap16".
+// Control: message-only window "TaskbarTweakerTap15".
 //   WM_APP:     wParam 1 = hide background, 0 = restore. Reply: number of background elements found.
 //   WM_APP + 1: wParam = bit mask of kParts to hide. Reply: number of tray elements found.
 //   WM_APP + 2: wParam bit 0 = hide pinned-only buttons, high bits = first N pinned buttons to keep.
@@ -113,7 +113,6 @@ struct PinnedItem
     winrt::Windows::System::DispatcherQueue queue{ nullptr };
     bool hiddenByUs = false; // touched only on the button's UI thread
     int stackIndex = -1; // UI thread: set by ApplyPinned for PointerEntered
-    bool identityStack = false; // UI thread: stackIndex refers to an app-ID folder (per-monitor aware)
     void* rootIdentity = nullptr;
     std::wstring appId; // TaskListButton AutomationId, stable across reorder and open/close
     bool hovering = false; // UI thread only
@@ -160,7 +159,7 @@ static std::vector<std::shared_ptr<Item>> g_items;
 static std::vector<std::shared_ptr<PinnedItem>> g_pinnedItems;
 static std::unordered_map<void*, HWND> g_rootOwners;
 static std::vector<MonitorConfig> g_monitorConfigs;
-static bool g_hidden = true;
+static bool g_hidden = false; // keep Explorer's background until winBar sends its look (no transparent flash)
 static uint32_t g_accentState;
 static uint32_t g_accentColor;
 static int g_mask;
@@ -207,11 +206,11 @@ static HWND OwnerForRoot(void* root)
     return found == g_rootOwners.end() || found->second == kAmbiguousOwner ? nullptr : found->second;
 }
 
-static void PostStackHover(HWND receiver, HWND taskbar, int slot, bool entered)
+static void PostStackHover(HWND receiver, HWND taskbar, int slot, bool entered, bool clicked = false)
 {
     if (receiver && slot >= 0 && slot < 4)
         PostMessageW(receiver, WM_APP + 5, reinterpret_cast<WPARAM>(taskbar),
-            (static_cast<LPARAM>(slot) << 1) | (entered ? 1 : 0));
+            (static_cast<LPARAM>(slot) << 1) | (entered ? 1 : 0) | (clicked ? 0x100 : 0));
 }
 
 static uint64_t SanitizeSpans(uint64_t requested)
@@ -547,25 +546,25 @@ static void ApplyHoverEffect(std::shared_ptr<PinnedItem> const& item, bool hover
         float scale = !hovering ? 1.0f : mode == 1 ? 1.24f : mode == 2 ? 1.11f : 1.18f;
         auto target = winrt::Windows::Foundation::Numerics::float3{
             item->originalScale.x * scale, item->originalScale.y * scale, item->originalScale.z };
+        // Springs start from the current value and velocity, so moving quickly across
+        // icons retargets smoothly instead of restarting a fixed-length curve.
+        // Quick pop gets its bounce from low damping; leaving never overshoots.
         auto compositor = visual.Compositor();
-        auto easing = compositor.CreateCubicBezierEasingFunction({ 0.18f, 0.75f }, { 0.28f, 1.0f });
-        auto animation = compositor.CreateVector3KeyFrameAnimation();
-        if (hovering && mode == 3)
-            animation.InsertKeyFrame(0.55f, { item->originalScale.x * 1.38f,
-                item->originalScale.y * 1.38f, item->originalScale.z }, easing);
-        animation.InsertKeyFrame(1.0f, target, easing);
-        int durationMs = hovering ? (mode == 3 ? 240 : 205) : 160;
-        animation.Duration(std::chrono::milliseconds(durationMs));
-        visual.StartAnimation(L"Scale", animation);
+        float damping = !hovering ? 1.0f : mode == 3 ? 0.45f : mode == 2 ? 0.7f : 0.78f;
+        auto period = std::chrono::milliseconds(hovering ? 55 : 45);
+        auto spring = [&](winrt::Windows::Foundation::Numerics::float3 value)
+        {
+            auto animation = compositor.CreateSpringVector3Animation();
+            animation.FinalValue(value);
+            animation.DampingRatio(damping);
+            animation.Period(period);
+            return animation;
+        };
+        visual.StartAnimation(L"Scale", spring(target));
         if (mode != 0 || item->appliedHoverMode != 0)
         {
-            auto lift = compositor.CreateVector3KeyFrameAnimation();
-            float rise = !hovering ? 0.0f : mode == 1 ? -4.0f : mode == 2 ? -9.0f : -3.0f;
-            if (hovering && mode == 3)
-                lift.InsertKeyFrame(0.55f, { 0, -7.0f, 0 }, easing);
-            lift.InsertKeyFrame(1.0f, { 0, rise, 0 }, easing);
-            lift.Duration(std::chrono::milliseconds(durationMs));
-            visual.StartAnimation(L"Translation", lift);
+            float rise = !hovering ? 0.0f : mode == 1 ? -4.0f : mode == 2 ? -9.0f : -4.0f;
+            visual.StartAnimation(L"Translation", spring({ 0, rise, 0 }));
         }
         item->appliedHoverMode = mode;
     }
@@ -800,7 +799,6 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
         }
     }
     item->stackIndex = stack;
-    item->identityStack = identityStack;
     // Identity stacks open their compact folder popup on hover. Alt still
     // reveals native buttons for keyboard users and as a safe fallback.
     bool stackExpanded = revealAll || (!identityStack && pointerOnBar && stack >= 0 &&
@@ -845,6 +843,48 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                     // The folder tile owns a click, so Explorer does not open
                     // the anchor app behind it. Right-click stays native.
                     std::weak_ptr<PinnedItem> weak = item;
+                    badge.PointerEntered([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
+                    {
+                        // Keep Explorer's anchor-app thumbnail from covering the folder.
+                        args.Handled(true);
+                        auto current = weak.lock();
+                        if (!current || current->stackIndex < 0) return;
+                        HWND receiver = nullptr, bar = nullptr;
+                        {
+                            std::lock_guard lock(g_lock);
+                            receiver = g_hoverReceiver;
+                            bar = OwnerForRoot(current->rootIdentity);
+                        }
+                        PostStackHover(receiver, bar, current->stackIndex, true);
+                    });
+                    badge.PointerMoved([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
+                    {
+                        // Win11 sometimes routes the first enter to the underlying task button.
+                        // A move over the visible folder surface still opens its folder.
+                        args.Handled(true);
+                        auto current = weak.lock();
+                        if (!current || current->stackIndex < 0) return;
+                        HWND receiver = nullptr, bar = nullptr;
+                        {
+                            std::lock_guard lock(g_lock);
+                            receiver = g_hoverReceiver;
+                            bar = OwnerForRoot(current->rootIdentity);
+                        }
+                        PostStackHover(receiver, bar, current->stackIndex, true);
+                    });
+                    badge.PointerExited([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
+                    {
+                        args.Handled(true);
+                        auto current = weak.lock();
+                        if (!current || current->stackIndex < 0) return;
+                        HWND receiver = nullptr, bar = nullptr;
+                        {
+                            std::lock_guard lock(g_lock);
+                            receiver = g_hoverReceiver;
+                            bar = OwnerForRoot(current->rootIdentity);
+                        }
+                        PostStackHover(receiver, bar, current->stackIndex, false);
+                    });
                     badge.PointerPressed([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
                     {
                         if (!PrimaryButtonDown()) return;
@@ -857,7 +897,7 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                             receiver = g_hoverReceiver;
                             bar = OwnerForRoot(current->rootIdentity);
                         }
-                        PostStackHover(receiver, bar, current->stackIndex, true);
+                        PostStackHover(receiver, bar, current->stackIndex, true, true);
                     });
                     badge.PointerReleased([](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
                     {
@@ -1321,7 +1361,7 @@ static void CreateControlWindow()
     WNDCLASSW wc{};
     wc.lpfnWndProc = WndProc;
     wc.hInstance = inst;
-    wc.lpszClassName = L"TaskbarTweakerTap16";
+    wc.lpszClassName = L"TaskbarTweakerTap15";
     RegisterClassW(&wc);
     g_wnd = CreateWindowExW(0, wc.lpszClassName, nullptr, 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, inst, nullptr);
 }
@@ -1462,12 +1502,6 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
                 }
                 ApplyHoverEffect(current, true);
                 if (current->stackIndex < 0) return;
-                {
-                    std::lock_guard lock(g_lock);
-                    // identityStack also covers folders enabled only by a per-monitor layout,
-                    // which the global g_identityMask does not include.
-                    if (current->identityStack && g_identityClickModes[current->stackIndex] != 0) return;
-                }
                 std::vector<std::shared_ptr<PinnedItem>> items;
                 HWND receiver = nullptr;
                 HWND previousReceiver = nullptr;
