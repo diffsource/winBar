@@ -204,8 +204,31 @@ internal sealed class SettingsShell : UserControl
 // those cards from flickering while the page scrolls or the window is resized.
 internal sealed class BufferedTableLayoutPanel : TableLayoutPanel
 {
+    readonly Dictionary<Control, int> heights = [];
+
     public BufferedTableLayoutPanel()
     {
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
+    }
+
+    // Pages are built while hidden, so wrapping toggles first measure their text at a narrow
+    // width and become very tall. When the page gets its real width they shrink inside this
+    // layout pass, and WinForms drops that nested layout request: rows and the scroll range kept
+    // the old heights, leaving a long empty area below the last card. Lay out again until the
+    // child heights are stable (normally one extra pass, none when nothing changed).
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        for (int pass = 0; pass < 4; pass++)
+        {
+            heights.Clear();
+            foreach (Control control in Controls) heights[control] = control.Height;
+            base.OnLayout(e);
+            bool changed = false;
+            foreach (Control control in Controls)
+                if (!heights.TryGetValue(control, out int before) || before != control.Height) { changed = true; break; }
+            if (!changed) break;
+        }
+        heights.Clear();
+        Invalidate();
     }
 }
