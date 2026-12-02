@@ -720,7 +720,7 @@ class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         Icon = SystemIcons.Application;
         Controls.Add(settingsShell);
-        altButton = new AltSettingsButton(OpenWindow, ChooseFocusSession, ShowPowerQuickMenu);
+        altButton = new AltSettingsButton(OpenWindow, ChooseFocusSession, ShowPowerQuickMenu, ShowWorkspaceQuickMenu);
         mediaRail = new MediaRail(this);
 
         Header("Aussehen");
@@ -2339,6 +2339,28 @@ class MainForm : Form
                 });
         }
         if (selected == null && !PowerMode.SamsungSettingsAvailable()) { quickMenu.Dispose(); return; }
+        quickMenu.Show(Cursor.Position);
+    }
+
+    void ShowWorkspaceQuickMenu()
+    {
+        var quickMenu = new ContextMenuStrip();
+        TrayMenuStyle.Apply(quickMenu);
+        quickMenu.Closed += (_, _) => quickMenu.Dispose();
+        foreach (var scene in s.Workspaces.Take(12))
+        {
+            var chosen = scene;
+            var restore = new ToolStripMenuItem(scene.Name);
+            restore.Click += async (_, _) =>
+            {
+                try { await WorkspaceController.RestoreAsync(chosen, workspaceStop.Token); }
+                catch (OperationCanceledException) { }
+            };
+            quickMenu.Items.Add(restore);
+        }
+        if (quickMenu.Items.Count > 0) quickMenu.Items.Add(new ToolStripSeparator());
+        quickMenu.Items.Add(Localization.T("Manage workspaces…", "Arbeitsbereiche verwalten…"), null,
+            (_, _) => { using var dialog = new WorkspaceManagerDialog(s); dialog.ShowDialog(this); });
         quickMenu.Show(Cursor.Position);
     }
 

@@ -10,6 +10,7 @@ sealed class AltSettingsButton : Form
     readonly Action openSettings;
     readonly Action startFocus;
     readonly Action showPower;
+    readonly Action showWorkspaces;
     readonly ToolTip tips = new();
     long nextAudioRead;
     int? volumePercent;
@@ -31,16 +32,17 @@ sealed class AltSettingsButton : Form
     }
     public static bool AltDown => GetAsyncKeyState(VkAlt) < 0;
 
-    public AltSettingsButton(Action openSettings, Action startFocus, Action showPower)
+    public AltSettingsButton(Action openSettings, Action startFocus, Action showPower, Action showWorkspaces)
     {
         this.openSettings = openSettings;
         this.startFocus = startFocus;
         this.showPower = showPower;
+        this.showWorkspaces = showWorkspaces;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
         TopMost = true;
-        Size = new Size(294, 38);
+        Size = new Size(344, 38);
         Cursor = Cursors.Hand;
         DoubleBuffered = true;
         Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
@@ -48,8 +50,8 @@ sealed class AltSettingsButton : Form
         using var outline = new GraphicsPath();
         outline.AddRoundedRectangle(new Rectangle(0, 0, Width, Height), new Size(12, 12));
         Region = new Region(outline);
-        tips.SetToolTip(this, Localization.T("Settings · Focus · Power · Sound · Microphone",
-            "Einstellungen · Fokus · Energie · Ton · Mikrofon"));
+        tips.SetToolTip(this, Localization.T("Settings · Focus · Power · Sound · Microphone · Workspaces",
+            "Einstellungen · Fokus · Energie · Ton · Mikrofon · Arbeitsbereiche"));
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -107,22 +109,24 @@ sealed class AltSettingsButton : Form
         e.Graphics.DrawLine(separator, 145, 8, 145, Height - 8);
         e.Graphics.DrawLine(separator, 196, 8, 196, Height - 8);
         e.Graphics.DrawLine(separator, 245, 8, 245, Height - 8);
+        e.Graphics.DrawLine(separator, 294, 8, 294, Height - 8);
         var over = PointToClient(Cursor.Position);
-        int segment = over.X < 95 ? 0 : over.X < 146 ? 1 : over.X < 197 ? 2 : over.X < 246 ? 3 : 4;
+        int segment = over.X < 95 ? 0 : over.X < 146 ? 1 : over.X < 197 ? 2 : over.X < 246 ? 3 : over.X < 295 ? 4 : 5;
         if (ClientRectangle.Contains(over))
         {
             var hover = segment switch
             {
                 0 => new Rectangle(4, 4, 88, 30), 1 => new Rectangle(97, 4, 46, 30),
                 2 => new Rectangle(148, 4, 46, 30), 3 => new Rectangle(199, 4, 44, 30),
-                _ => new Rectangle(248, 4, 42, 30)
+                4 => new Rectangle(248, 4, 42, 30),
+                _ => new Rectangle(297, 4, 43, 30)
             };
             using var hoverPath = new GraphicsPath();
             hoverPath.AddRoundedRectangle(hover, new Size(9, 9));
             using var hoverBrush = new SolidBrush(Color.FromArgb(54, 91, 131));
             e.Graphics.FillPath(hoverBrush, hoverPath);
         }
-        TextRenderer.DrawText(e.Graphics, Localization.T("⚙  Settings", "⚙  Optionen"), Font,
+        TextRenderer.DrawText(e.Graphics, Localization.T("Settings", "Optionen"), Font,
             new Rectangle(4, 3, 88, 31), Color.White,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         TextRenderer.DrawText(e.Graphics, "◉", Font, new Rectangle(97, 3, 46, 31), Color.White,
@@ -135,6 +139,13 @@ sealed class AltSettingsButton : Form
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         TextRenderer.DrawText(e.Graphics, "MIC", small, new Rectangle(248, 3, 42, 31), Color.White,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        using var workspacePen = new Pen(Color.FromArgb(224, 238, 255), 1.5f);
+        using var backWindow = new GraphicsPath();
+        backWindow.AddRoundedRectangle(new Rectangle(310, 10, 17, 15), new Size(4, 4));
+        e.Graphics.DrawPath(workspacePen, backWindow);
+        using var frontWindow = new GraphicsPath();
+        frontWindow.AddRoundedRectangle(new Rectangle(304, 14, 17, 15), new Size(4, 4));
+        e.Graphics.DrawPath(workspacePen, frontWindow);
         if (microphoneMuted is bool muted)
         {
             using var dot = new SolidBrush(muted ? Color.FromArgb(245, 116, 121) : Color.FromArgb(96, 220, 171));
@@ -149,6 +160,7 @@ sealed class AltSettingsButton : Form
             e.X < 146 ? Localization.T("Start a focus session", "Fokuszeit starten") :
             e.X < 197 ? Localization.T("Choose power mode", "Energiemodus wählen") :
             e.X < 246 ? Localization.T("Scroll to change volume · Click for sound settings", "Scrollen für Lautstärke · Klick für Toneinstellungen") :
+            e.X >= 295 ? Localization.T("Restore or manage a workspace", "Arbeitsbereich wiederherstellen oder verwalten") :
             microphoneMuted is null ? Localization.T("No default microphone found", "Kein Standardmikrofon gefunden") :
             microphoneMuted is true ? Localization.T("Microphone muted · Click to unmute", "Mikrofon stumm · Klick zum Aktivieren") :
             Localization.T("Microphone active · Click to mute", "Mikrofon aktiv · Klick zum Stummschalten");
@@ -169,6 +181,7 @@ sealed class AltSettingsButton : Form
     protected override void OnMouseClick(MouseEventArgs e)
     {
         if (e.Button != MouseButtons.Left) return;
+        if (e.X >= 295) { Hide(); showWorkspaces(); return; }
         if (e.X >= 246)
         {
             microphoneMuted = AudioEndpointControl.ToggleMicrophone();
