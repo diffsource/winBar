@@ -32,6 +32,13 @@ dotnet publish -c Release -o publish -p:PublishSingleFile=true --self-contained 
 ```
 Needs the .NET 10 SDK and MSVC x64 (for `tap\TaskbarTap.dll`). Keep both output files together.
 
+## Release
+
+Bump `<Version>` in `TaskbarTweaker.csproj`, optionally add `docs/release-notes/<version>.md`, push to `main`,
+then run **Actions → Release → Run workflow** with that version. It builds on Windows, packs `TaskbarTweaker.zip`
+(only `TaskbarTweaker.exe` and `TaskbarTap.dll`, as the updater requires) and publishes `v<version>`.
+A published release reaches every user with automatic updates; tick "draft" to check it first.
+
 ## settings.json fields
 
 Integers unless noted. Defaults in brackets.
