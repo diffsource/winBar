@@ -34,10 +34,10 @@ Needs the .NET 10 SDK and MSVC x64 (for `tap\TaskbarTap.dll`). Keep both output 
 
 ## Release
 
-Bump `<Version>` in `TaskbarTweaker.csproj`, optionally add `docs/release-notes/<version>.md`, push to `main`,
-then run **Actions → Release → Run workflow** with that version. It builds on Windows, packs `TaskbarTweaker.zip`
-(only `TaskbarTweaker.exe` and `TaskbarTap.dll`, as the updater requires) and publishes `v<version>`.
-A published release reaches every user with automatic updates; tick "draft" to check it first.
+Releases are automatic: every push to `main` whose `<Version>` in `TaskbarTweaker.csproj` has no GitHub release yet
+builds on Windows, packs `TaskbarTweaker.zip` (only `TaskbarTweaker.exe` and `TaskbarTap.dll`, as the updater requires)
+and publishes `v<version>` with notes from `docs/release-notes/<version>.md` if present. A published release reaches
+every user with automatic updates, so bump the version only when `main` is ready to ship.
 
 ## settings.json fields
 
