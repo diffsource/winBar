@@ -21,13 +21,13 @@ This tracks the large set of ideas accepted for winBar. “In branch” means co
 | 15 | Folder shortcut | In branch; optional Ctrl + Alt + F1–F12. |
 | 16 | Recent app mark in a folder | In branch. |
 | 17 | Wheel over an icon to cycle windows | In branch, opt-in for desktop apps with two or more windows; Explorer sends only wheel events and winBar discovers windows on demand. Native interaction still needs testing. |
-| 18 | Preview actions | Partial; minimize, close and always-on-top are on legacy window previews. Identity folders need window actions. |
+| 18 | Preview actions | In branch for desktop apps: choose Window overview as the folder app click action, then minimize, close or pin an open window. Packaged apps remain unsupported. |
 | 19 | Drag preview to another monitor | Partial; legacy previews support this. |
 | 20 | App pair side by side | In branch; on-demand chooser with Undo. |
-| 21 | Last window versus overview on click | Planned. |
+| 21 | Last window versus overview on click | In branch for folder app tiles, configurable per folder; closed apps still launch. Ordinary Windows taskbar buttons remain native. |
 | 22 | Window parking shelf | Planned. |
 | 23 | Virtual desktop taskbar filter | Planned; must preserve Windows' own desktop behavior. |
-| 24 | Always on top from preview | Partial; legacy previews support this. |
+| 24 | Always on top from preview | In branch for desktop folder apps through their window overview. |
 | 25 | Workspace capsule item | In branch; opens saved workspaces from the Alt quick-action capsule. |
 | 26 | Restore workspace on monitor connect | In branch, opt-in. |
 | 27 | Virtual desktop strip | Planned. |

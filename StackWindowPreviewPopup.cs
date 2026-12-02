@@ -62,6 +62,15 @@ sealed class StackWindowPreviewPopup : Form, IStackPopup
         return popup;
     }
 
+    public static bool ShowForApp(StackAppMember member, Rectangle anchor)
+    {
+        if (string.IsNullOrWhiteSpace(member.LaunchPath) ||
+            !AppWindows.List().Any(window => string.Equals(window.Path, member.LaunchPath, StringComparison.OrdinalIgnoreCase)))
+            return false;
+        ShowFor(new AppStackGroup { Name = member.Name ?? "App", LaunchPaths = [member.LaunchPath] }, anchor);
+        return true;
+    }
+
     static string? ResolvePath(string? path)
     {
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) || !File.Exists(path)) return null;

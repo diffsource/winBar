@@ -71,4 +71,15 @@ internal static class WindowCycle
         ShowWindowAsync(target, 9); // SW_RESTORE
         SetForegroundWindow(target);
     }
+
+    public static bool ActivateMostRecent(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        var target = AppWindows.List().FirstOrDefault(window =>
+            string.Equals(window.Path, path, StringComparison.OrdinalIgnoreCase));
+        if (target == null) return false;
+        ShowWindowAsync(target.Handle, 9);
+        SetForegroundWindow(target.Handle);
+        return true;
+    }
 }

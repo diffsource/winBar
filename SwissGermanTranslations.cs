@@ -15,6 +15,10 @@ internal static class SwissGermanTranslations
         ("Optional. Funktioniert bei Desktop-Apps mit mindestens zwei offenen Fenstern; feine Mausräder zählen eine ganze Rastung.", "Optional. Funktioniert bi Desktop-Apps mit mindestens zwei offne Fänschter; fiini Muusräder zähled e ganzi Raschtig."),
         ("Diese App konnte die Datei nicht öffnen.", "Die App het d Datei nöd chöne öffne."),
         ("Datei hier ablegen, um sie mit dieser App zu öffnen.", "Datei da ablegge, zum sie mit dere App z öffne."),
+        ("Klick auf App-Kachel", "Klick uf d App-Kachle"),
+        ("Letztes Fenster", "Letschts Fänschter"),
+        ("Fensterübersicht", "Fänschterübersicht"),
+        ("Wenn die App geschlossen ist, startet ein Klick sie. Fensterübersichten funktionieren bei Desktop-Apps.", "Wänn d App zue isch, startet en Klick sie. Fänschterübersichte funktioniered bi Desktop-Apps."),
         // App colors, stacks and folders
         ("winBar · App-Akzentfarben", "winBar · App-Akzäntfarbe"),
         ("Farbe pro App merken", "Farb pro App merke"),

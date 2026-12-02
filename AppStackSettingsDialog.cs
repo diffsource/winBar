@@ -162,7 +162,7 @@ sealed class StackSettingsDialog : Form
 
     Control CreateCard(AppStackGroup group, int index)
     {
-        var card = new StackCard { Height = 318, Width = Math.Max(500, cards.ClientSize.Width - 65), Margin = new Padding(0, 0, 0, 11) };
+        var card = new StackCard { Height = 388, Width = Math.Max(500, cards.ClientSize.Width - 65), Margin = new Padding(0, 0, 0, 11) };
         card.Controls.Add(new Label
         {
             Text = $"{Localization.T("Stack", "Stapel")} {index + 1}", Font = new Font("Segoe UI Semibold", 11, FontStyle.Bold),
@@ -276,10 +276,28 @@ sealed class StackSettingsDialog : Form
             UpdatePaths(); preview.Invalidate();
         };
         card.Controls.Add(reorder);
+        card.Controls.Add(Caption(Localization.T("App tile click", "Klick auf App-Kachel"), 18, 277));
+        var appClick = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(18, 298), Width = 210
+        };
+        appClick.Items.AddRange([
+            Localization.T("Recent window", "Letztes Fenster"),
+            Localization.T("Window overview", "Fensterübersicht")
+        ]);
+        appClick.SelectedIndex = Math.Clamp(group.AppClickMode, 0, 1);
+        appClick.SelectedIndexChanged += (_, _) => group.AppClickMode = appClick.SelectedIndex;
+        card.Controls.Add(appClick);
+        card.Controls.Add(new Label
+        {
+            Text = Localization.T("If the app is closed, clicking launches it. Window overviews support desktop apps.",
+                "Wenn die App geschlossen ist, startet ein Klick sie. Fensterübersichten funktionieren bei Desktop-Apps."),
+            ForeColor = Color.FromArgb(107, 122, 142), Location = new Point(247, 301), Size = new Size(290, 42)
+        });
         var openOnClick = new CheckBox
         {
             Text = Localization.T("Open this folder on click", "Diesen Ordner per Klick öffnen"),
-            Checked = group.OpenOnClick, AutoSize = true, Location = new Point(18, 279)
+            Checked = group.OpenOnClick, AutoSize = true, Location = new Point(18, 348)
         };
         openOnClick.CheckedChanged += (_, _) => group.OpenOnClick = openOnClick.Checked;
         card.Controls.Add(openOnClick);

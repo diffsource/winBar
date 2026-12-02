@@ -163,10 +163,10 @@ sealed class StackFolderPopup : Form, IStackPopup
             };
             tile.Click += (_, _) =>
             {
-                if (OpenApp(member))
-                {
-                    RememberLastUsed(settings, group.Id, member.AppId);
-                }
+                bool opened = Math.Clamp(group.AppClickMode, 0, 1) == 1
+                    ? StackWindowPreviewPopup.ShowForApp(member, tile.RectangleToScreen(tile.ClientRectangle)) || OpenApp(member)
+                    : WindowCycle.ActivateMostRecent(member.LaunchPath) || OpenApp(member);
+                if (opened) RememberLastUsed(settings, group.Id, member.AppId);
                 Close();
             };
             tile.AllowDrop = CanReceiveFile(member);
