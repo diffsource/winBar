@@ -17,7 +17,7 @@ This tracks the large set of ideas accepted for winBar. “In branch” means co
 | 11 | Running indicators in folders | In branch. |
 | 12 | Folder open behavior | In branch; per-folder hover or click. |
 | 13 | Folder search | In branch for five or more apps. |
-| 14 | Drop a file on a folder and choose an app | Planned. |
+| 14 | Drop a file on a folder and choose an app | In branch for desktop EXE apps: open the folder and drop one file onto the desired app tile. Taskbar drag-to-open still needs native interaction testing. |
 | 15 | Folder shortcut | In branch; optional Ctrl + Alt + F1–F12. |
 | 16 | Recent app mark in a folder | In branch. |
 | 17 | Wheel over an icon to cycle windows | In branch, opt-in for desktop apps with two or more windows; Explorer sends only wheel events and winBar discovers windows on demand. Native interaction still needs testing. |

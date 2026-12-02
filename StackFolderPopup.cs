@@ -165,15 +165,24 @@ sealed class StackFolderPopup : Form, IStackPopup
             {
                 if (OpenApp(member))
                 {
-                    var saved = settings.AppStacks.Groups.FirstOrDefault(item => item.Id == group.Id);
-                    if (saved != null && saved.LastUsedAppId != member.AppId)
-                    {
-                        saved.LastUsedAppId = member.AppId;
-                        try { settings.Save(); }
-                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-                    }
+                    RememberLastUsed(settings, group.Id, member.AppId);
                 }
                 Close();
+            };
+            tile.AllowDrop = CanReceiveFile(member);
+            tile.DragEnter += (sender, e) =>
+            {
+                e.Effect = TryGetFile(e.Data, out _) ? DragDropEffects.Copy : DragDropEffects.None;
+                if (e.Effect != DragDropEffects.None) CancelClose();
+            };
+            tile.DragDrop += (_, e) =>
+            {
+                if (!TryGetFile(e.Data, out var file)) return;
+                if (OpenFileWithApp(member, file))
+                {
+                    RememberLastUsed(settings, group.Id, member.AppId);
+                    Close();
+                }
             };
             items.Controls.Add(tile);
         }
@@ -213,6 +222,48 @@ sealed class StackFolderPopup : Form, IStackPopup
             try { Process.Start(new ProcessStartInfo(member.LaunchPath) { UseShellExecute = true }); return true; }
             catch (Exception fallback) when (fallback is System.ComponentModel.Win32Exception or InvalidOperationException) { return false; }
         }
+    }
+
+    static bool CanReceiveFile(StackAppMember member) => member.LaunchPath is { } path &&
+        Path.IsPathFullyQualified(path) && string.Equals(Path.GetExtension(path), ".exe", StringComparison.OrdinalIgnoreCase) &&
+        File.Exists(path);
+
+    static bool TryGetFile(IDataObject? data, out string file)
+    {
+        file = "";
+        if (data?.GetDataPresent(DataFormats.FileDrop) != true ||
+            data.GetData(DataFormats.FileDrop) is not string[] paths || paths.Length != 1) return false;
+        string candidate = paths[0];
+        if (!Path.IsPathFullyQualified(candidate) || !File.Exists(candidate)) return false;
+        file = candidate;
+        return true;
+    }
+
+    static bool OpenFileWithApp(StackAppMember member, string file)
+    {
+        if (!CanReceiveFile(member)) return false;
+        try
+        {
+            var start = new ProcessStartInfo(member.LaunchPath!) { UseShellExecute = true };
+            start.ArgumentList.Add(file);
+            Process.Start(start);
+            return true;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            MessageBox.Show(Localization.T("This app could not open the file.", "Diese App konnte die Datei nicht öffnen."),
+                "winBar", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+    }
+
+    static void RememberLastUsed(Settings settings, Guid groupId, string appId)
+    {
+        var saved = settings.AppStacks.Groups.FirstOrDefault(item => item.Id == groupId);
+        if (saved == null || saved.LastUsedAppId == appId) return;
+        saved.LastUsedAppId = appId;
+        try { settings.Save(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     protected override bool ShowWithoutActivation => !keyboardOpened;
@@ -273,6 +324,9 @@ sealed class StackFolderPopup : Form, IStackPopup
             this.running = running;
             this.recent = recent;
             AccessibleName = member.Name;
+            AccessibleDescription = CanReceiveFile(member)
+                ? Localization.T("Drop a file here to open it with this app.", "Datei hier ablegen, um sie mit dieser App zu öffnen.")
+                : null;
             TabStop = true;
             Cursor = Cursors.Hand;
             DoubleBuffered = true;

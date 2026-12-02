@@ -13,6 +13,8 @@ internal static class SwissGermanTranslations
         ("Arbeitsbereich wiederherstellen oder verwalten", "Arbetsbriich wiederherstelle oder verwalte"),
         ("Mit dem Mausrad über einem App-Symbol durch dessen Fenster wechseln", "Mit em Muusrad über eme App-Symbol dur sini Fänschter wächsle"),
         ("Optional. Funktioniert bei Desktop-Apps mit mindestens zwei offenen Fenstern; feine Mausräder zählen eine ganze Rastung.", "Optional. Funktioniert bi Desktop-Apps mit mindestens zwei offne Fänschter; fiini Muusräder zähled e ganzi Raschtig."),
+        ("Diese App konnte die Datei nicht öffnen.", "Die App het d Datei nöd chöne öffne."),
+        ("Datei hier ablegen, um sie mit dieser App zu öffnen.", "Datei da ablegge, zum sie mit dere App z öffne."),
         // App colors, stacks and folders
         ("winBar · App-Akzentfarben", "winBar · App-Akzäntfarbe"),
         ("Farbe pro App merken", "Farb pro App merke"),
