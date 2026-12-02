@@ -796,7 +796,7 @@ static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
                     // The folder tile owns a click, so Explorer does not open
                     // the anchor app behind it. Right-click stays native.
                     std::weak_ptr<PinnedItem> weak = item;
-                    badge.PointerPressed([weak](IInspectable const&, Input::PointerRoutedEventArgs const& args)
+                    badge.PointerPressed([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
                     {
                         if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) return;
                         args.Handled(true);
@@ -810,7 +810,7 @@ static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
                         }
                         PostStackHover(receiver, bar, current->stackIndex, true);
                     });
-                    badge.PointerReleased([](IInspectable const&, Input::PointerRoutedEventArgs const& args)
+                    badge.PointerReleased([](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
                     {
                         args.Handled(true);
                     });
