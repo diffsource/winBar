@@ -16,7 +16,7 @@
 
 A short welcome tour appears on first use. To reopen settings later, **hold Alt and move your pointer onto the taskbar**, press **Ctrl + Alt + S**, or use the **winBar tray icon**. Closing Settings leaves winBar running. Choose **Exit** from the tray icon menu to stop it and restore the taskbar.
 
-Settings open in **English** on new installations. Use the language selector at the bottom of the sidebar for **Deutsch** or **System**. System follows the Windows UI language when it is German or English and uses English for other languages.
+Settings open in **English** on new installations. Use the language selector at the bottom of the sidebar for **Deutsch**, **Schwiizerdütsch** (Swiss German dialect) or **System**. System follows the Windows UI language when it is German or English and uses English for other languages.
 
 ### Settings you can scan
 
@@ -48,7 +48,7 @@ Each page has a small visual explanation: compare the normal and maximized taskb
 | **Presentation mode** | Hide the right side and selected private app buttons with **Ctrl + Alt + P** while sharing your screen. |
 | **Hide app buttons** | Choose running programs or EXE files whose taskbar buttons should be hidden. Their windows remain open and accessible with Alt + Tab. |
 | **Automatic updates** | Check stable GitHub releases in the background, verify the download, and use the new version on the next normal launch. No forced restart. |
-| **Illustrated settings** | Compare normal and Alt views, preview clock styles and display layouts, and drag the opacity bar from anywhere. Appearance, Taskbar, Clock, Apps, System area, Layouts, Help, and Updates each have their own page. Switch English, German, or system language without restarting. |
+| **Illustrated settings** | Compare normal and Alt views, preview clock styles and display layouts, and drag the opacity bar from anywhere. Appearance, Taskbar, Clock, Apps, System area, Layouts, Help, and Updates each have their own page. Switch English, German, Swiss German, or system language without restarting. |
 
 You can also set taskbar alignment, grouping, auto-hide, Search, Widgets, Copilot, Chat/Teams, the desktop corner, and other Windows taskbar options. Some Windows settings need an Explorer restart before they appear.
 
@@ -76,7 +76,7 @@ The winBar shortcuts above are defaults; change them under **Settings → Help a
 - **Clarity theme:** Its contrast decision samples five screen pixels just above each taskbar at most once every two seconds. It does not scan the whole screen, and it needs no background service. The automatic tint is intentional; select another theme for manual color and opacity.
 - **Automatic light/dark themes:** winBar reads the Windows system theme when it changes. Pearl and Glass are the initial light and dark choices; you can choose other built-in themes for either mode. Selecting a theme or changing its color manually turns off automatic switching. The optional per-app color list reads an app's EXE path only when its foreground process changes.
 - **Wallpaper tint:** winBar asks Windows for the wallpaper assigned to each display and reduces each image to a 12×12 color sample. It caches the result until Windows reports a desktop change; a display without a readable image keeps the existing tint. There is no wallpaper scan in the idle loop.
-- Settings, the welcome tour, and built-in dialogs support English and German. The **System** language option uses English as a fallback for other Windows UI languages. Names you create for stacks, scenes, and workspaces stay as you wrote them.
+- Settings, the welcome tour, and built-in dialogs support English, German, and Swiss German. The **System** language option uses English as a fallback for other Windows UI languages. Names you create for stacks, scenes, and workspaces stay as you wrote them.
 - **App stacks and on-demand pinned apps** use Windows 11 XAML internals and are experimental. New stacks use the taskbar's app IDs, including for running apps. Existing position-based stacks remain readable until you choose apps for them in the editor. Stacks take precedence over the older pinned-app reveal option.
 - **Icon hover motion** also uses the Explorer helper. After updating from an older release, restart Explorer when convenient so it loads the new helper. Off is the default.
 - **Folder contents** use Windows' AppsFolder icons when available and show app initials as a fallback. Older position-based stacks retain their live DWM window previews. Taskbar app discovery runs when you open the editor or finish a drag; it does not scan in the background.

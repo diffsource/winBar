@@ -88,7 +88,6 @@ internal static class MainSettingsTranslations
             ("Input indicator", "Sprachanzeige"),
             ("On Alt or nearby pointer", "Bei Alt oder Mausnähe"),
             ("Only with Alt", "Nur mit Alt"),
-            ("Choose Alt, pointer proximity, or both for each area. winBar hides the icons promptly after you leave the taskbar.", "Wähle pro Bereich Alt, Mausnähe oder beides. Nach dem Verlassen der Taskleiste blendet winBar die Symbole zügig wieder aus."),
             ("Keep important icons visible. On-demand items appear with Alt or near the taskbar's right edge and stay open while in use.", "Wichtige Symbole können sichtbar bleiben. Elemente auf Abruf erscheinen mit Alt oder am rechten Taskleistenrand und bleiben während der Bedienung offen."),
             ("Restore previous view", "Vorherige Ansicht wiederherstellen"),
             ("Activate clean profile", "Clean-Profil aktivieren"),

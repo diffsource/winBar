@@ -47,7 +47,7 @@ internal sealed class SettingsShell : UserControl
             Text = Localization.T("Language", "Sprache"), ForeColor = Ui.SidebarText,
             Location = new Point(S(22), S(14)), AutoSize = true
         });
-        LanguageChoice.Items.AddRange(["English", "Deutsch", "System"]);
+        LanguageChoice.Items.AddRange(["English", "Deutsch", "Schwiizerdütsch", "System"]);
         LanguageChoice.Location = new Point(S(18), S(44));
         LanguageChoice.Width = S(212);
         language.Controls.Add(LanguageChoice);

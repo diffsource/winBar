@@ -32,6 +32,15 @@ dotnet publish -c Release -o publish -p:PublishSingleFile=true --self-contained 
 ```
 Needs the .NET 10 SDK and MSVC x64 (for `tap\TaskbarTap.dll`). Keep both output files together.
 
+## Test
+
+```powershell
+dotnet test tests\winBar.Tests.csproj -c Release
+```
+Run before every release; CI runs it on every push. The tests cover settings loading, themes, app stacks, shortcuts,
+scene rules, tray modes and translations. New German UI text fails the test until it also has a Swiss German line in
+`SwissGermanTranslations.cs`.
+
 ## settings.json fields
 
 Integers unless noted. Defaults in brackets.
@@ -66,7 +75,7 @@ Integers unless noted. Defaults in brackets.
 | `FolderStackPaths` (string[]) | Up to 20 folders for the folder shelf (Ctrl+Alt+O) |
 | `Shortcuts` (object) | Five winBar actions. Each `HotkeyChord` stores `Modifiers` (3 Ctrl+Alt, 5 Ctrl+Shift, 6 Alt+Shift) and `Key` (A–Z, 0–9, F1–F12); combinations must be unique. See `ShortcutConfig.cs`. |
 | `AutoUpdates` (bool) [true] | Background updates from GitHub releases |
-| `Language` (string) | `"English"`, `"Deutsch"` or `"System"` |
+| `Language` (string) | `"English"`, `"Deutsch"`, `"Schwiizerdütsch"` (Swiss German dialect, see `SwissGermanTranslations.cs`) or `"System"` |
 | `WelcomeSeen` (bool) | Set true to skip the welcome tour |
 
 Ready-made themes set `Style`, `Color`, `AutoContrast`, `ContextStyle`, `MaximizedStyle` together. Also set `AppAccent` to false.

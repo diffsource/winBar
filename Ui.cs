@@ -53,6 +53,62 @@ internal static class Ui
     }
 }
 
+// Eases a hover highlight in and out (ease-out cubic) instead of switching it instantly.
+// Time-based like ToggleSwitch, and instant when Windows animation effects are off.
+internal sealed class HoverFade : IDisposable
+{
+    const double DurationMs = 120;
+    [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint parameter, out bool value, uint flags);
+    readonly Control owner;
+    readonly System.Windows.Forms.Timer timer = new() { Interval = 10 };
+    float from, target;
+    long start;
+
+    public HoverFade(Control owner) { this.owner = owner; timer.Tick += (_, _) => Step(); }
+
+    // 0 = resting look, 1 = full hover look.
+    public float Value { get; private set; }
+
+    public void To(bool hovering)
+    {
+        float goal = hovering ? 1 : 0;
+        if (goal == target) return;
+        target = goal;
+        bool animate = owner.IsHandleCreated && owner.Visible &&
+            (!SystemParametersInfo(0x1042, 0, out bool effects, 0) || effects); // SPI_GETCLIENTAREAANIMATION
+        if (!animate) { timer.Stop(); Value = goal; owner.Invalidate(); return; }
+        from = Value;
+        start = System.Diagnostics.Stopwatch.GetTimestamp();
+        timer.Start();
+    }
+
+    void Step()
+    {
+        double t = Math.Min(1, System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds / DurationMs);
+        Value = from + (target - from) * (float)(1 - Math.Pow(1 - t, 3));
+        if (t >= 1) { Value = target; timer.Stop(); }
+        owner.Invalidate();
+    }
+
+    public void Dispose() => timer.Dispose();
+}
+
+// The mouse wheel over a closed drop-down scrolls the page instead of changing the choice.
+// An open list still scrolls normally: its wheel messages go to the list window, not the combo box.
+internal sealed class ComboWheelFilter : IMessageFilter
+{
+    const int WM_MOUSEWHEEL = 0x020A;
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    public bool PreFilterMessage(ref Message m)
+    {
+        if (m.Msg != WM_MOUSEWHEEL || Control.FromHandle(m.HWnd) is not ComboBox { DroppedDown: false } combo ||
+            combo.Parent is not { IsHandleCreated: true } parent) return false;
+        SendMessage(parent.Handle, WM_MOUSEWHEEL, m.WParam, m.LParam); // Windows passes it on up to the scrolling page
+        return true;
+    }
+}
+
 // Full-width settings row: wrapped text on the left, animated switch on the right.
 internal sealed class ToggleSwitch : CheckBox
 {
@@ -151,7 +207,8 @@ internal sealed class ToggleSwitch : CheckBox
 internal class ModernButton : Button
 {
     Color? fill;
-    bool hover, down;
+    bool down;
+    readonly HoverFade hover;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool Primary { get; set; }
@@ -169,6 +226,7 @@ internal class ModernButton : Button
         FlatAppearance.BorderSize = 0;
         Cursor = Cursors.Hand;
         Margin = new Padding(3, 4, 6, 4);
+        hover = new HoverFade(this);
     }
 
     public override Size GetPreferredSize(Size proposedSize)
@@ -177,8 +235,9 @@ internal class ModernButton : Button
         return new Size(text.Width + LogicalToDeviceUnits(32), Math.Max(text.Height + LogicalToDeviceUnits(14), LogicalToDeviceUnits(34)));
     }
 
-    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { hover = down = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseEnter(EventArgs e) { hover.To(true); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { down = false; hover.To(false); Invalidate(); base.OnMouseLeave(e); }
+    protected override void Dispose(bool disposing) { if (disposing) hover.Dispose(); base.Dispose(disposing); }
     protected override void OnMouseDown(MouseEventArgs e) { down = e.Button == MouseButtons.Left; Invalidate(); base.OnMouseDown(e); }
     protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
 
@@ -190,7 +249,7 @@ internal class ModernButton : Button
         var surface = fill ?? (Primary ? Ui.Accent : Ui.Control);
         if (!Enabled) surface = Ui.Blend(surface, Ui.Card, 0.55f);
         else if (down) surface = Ui.Blend(surface, Color.Black, 0.14f);
-        else if (hover) surface = Ui.Blend(surface, Color.Black, 0.06f);
+        else surface = Ui.Blend(surface, Color.Black, 0.06f * hover.Value);
         var bounds = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
         float radius = LogicalToDeviceUnits(8);
         using (var shape = Ui.Rounded(bounds, radius))
@@ -199,7 +258,7 @@ internal class ModernButton : Button
             g.FillPath(brush, shape);
             if (fill == null && !Primary)
             {
-                using var border = new Pen(hover && Enabled ? Ui.Blend(Ui.ControlBorder, Ui.Accent, 0.4f) : Ui.ControlBorder);
+                using var border = new Pen(Enabled ? Ui.Blend(Ui.ControlBorder, Ui.Accent, 0.4f * hover.Value) : Ui.ControlBorder);
                 g.DrawPath(border, shape);
             }
         }
@@ -218,7 +277,7 @@ internal class ModernButton : Button
 // Drop-down list drawn as a rounded field with a chevron; the list itself uses owner-drawn rows.
 internal sealed class ModernCombo : ComboBox
 {
-    bool hover;
+    readonly HoverFade hover;
 
     public ModernCombo()
     {
@@ -229,14 +288,16 @@ internal sealed class ModernCombo : ComboBox
         ItemHeight = LogicalToDeviceUnits(28);
         ForeColor = Ui.Ink;
         Cursor = Cursors.Hand;
+        hover = new HoverFade(this);
     }
 
     // The field is painted on the parent's color; the list keeps the field color.
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public Color FieldColor { get; set; } = Ui.Control;
 
-    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseEnter(EventArgs e) { hover.To(true); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover.To(false); base.OnMouseLeave(e); }
+    protected override void Dispose(bool disposing) { if (disposing) hover.Dispose(); base.Dispose(disposing); }
     protected override void OnDropDownClosed(EventArgs e) { Invalidate(); base.OnDropDownClosed(e); }
     protected override void OnSelectedIndexChanged(EventArgs e) { Invalidate(); base.OnSelectedIndexChanged(e); }
     protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
@@ -248,7 +309,7 @@ internal sealed class ModernCombo : ComboBox
         ButtonRenderer.DrawParentBackground(g, ClientRectangle, this); // includes the section card painted by the parent
         g.SmoothingMode = SmoothingMode.AntiAlias;
         var bounds = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-        var surface = Enabled && (hover || DroppedDown) ? Ui.Blend(FieldColor, Color.Black, 0.04f) : FieldColor;
+        var surface = Enabled ? Ui.Blend(FieldColor, Color.Black, 0.04f * (DroppedDown ? 1 : hover.Value)) : FieldColor;
         bool dark = FieldColor.GetBrightness() < 0.4f;
         using (var shape = Ui.Rounded(bounds, LogicalToDeviceUnits(8)))
         using (var brush = new SolidBrush(surface))
@@ -286,11 +347,13 @@ internal sealed class ModernCombo : ComboBox
 internal sealed class NavButton : Button
 {
     readonly string glyph;
-    bool hover, active;
+    readonly HoverFade hover;
+    bool active;
 
     public NavButton(string glyph)
     {
         this.glyph = glyph;
+        hover = new HoverFade(this);
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
@@ -304,18 +367,19 @@ internal sealed class NavButton : Button
         set { active = value; AccessibleDescription = value ? Localization.T("Current page", "Aktuelle Seite") : null; Invalidate(); }
     }
 
-    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseEnter(EventArgs e) { hover.To(true); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover.To(false); base.OnMouseLeave(e); }
+    protected override void Dispose(bool disposing) { if (disposing) hover.Dispose(); base.Dispose(disposing); }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         g.Clear(Ui.Sidebar);
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        if (active || hover)
+        if (active || hover.Value > 0)
         {
             using var shape = Ui.Rounded(new RectangleF(0, 0, Width - 1, Height - 1), Px(8));
-            using var brush = new SolidBrush(active ? Ui.SidebarActive : Ui.SidebarHover);
+            using var brush = new SolidBrush(active ? Ui.SidebarActive : Ui.Blend(Ui.Sidebar, Ui.SidebarHover, hover.Value));
             g.FillPath(brush, shape);
         }
         if (active)
@@ -325,7 +389,7 @@ internal sealed class NavButton : Button
             using var brush = new SolidBrush(Ui.SidebarAccent);
             g.FillPath(brush, shape);
         }
-        var color = active ? Color.White : hover ? Color.FromArgb(225, 232, 245) : Ui.SidebarText;
+        var color = active ? Color.White : Ui.Blend(Ui.SidebarText, Color.FromArgb(225, 232, 245), hover.Value);
         int iconWidth = Px(46);
         using (var icon = Ui.IconFont(11.5f))
             TextRenderer.DrawText(g, glyph, icon, new Rectangle(Px(4), 0, iconWidth, Height),

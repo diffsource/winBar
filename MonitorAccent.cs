@@ -122,6 +122,9 @@ internal static class MonitorAccent
         foreach (var stale in applied.Keys.Where(handle => !current.Contains(handle)).ToArray()) applied.Remove(stale);
     }
 
+    // Next Apply sets every taskbar again, without clearing the current look first.
+    public static void Forget() => applied.Clear();
+
     public static void Reset()
     {
         foreach (var handle in applied.Keys.ToArray()) Set(handle, 0, 0);

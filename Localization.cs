@@ -6,10 +6,13 @@ internal static class Localization
 {
     internal const string English = "English";
     internal const string German = "Deutsch";
+    internal const string SwissGerman = "Schwiizerdütsch";
     internal const string System = "System";
 
     internal static string Preference { get; private set; } = English;
+    // True for German and Swiss German: both use the German copy, Swiss German then maps it to dialect.
     internal static bool IsGerman { get; private set; }
+    internal static bool IsSwissGerman { get; private set; }
     private static readonly object Gate = new();
     private static readonly Dictionary<string, string> EnglishToGerman = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, string> GermanToEnglish = new(StringComparer.Ordinal);
@@ -19,18 +22,23 @@ internal static class Localization
         Preference = preference?.Trim() switch
         {
             German or "German" => German,
+            SwissGerman or "Swiss German" => SwissGerman,
             System => System,
             _ => English
         };
-        IsGerman = Preference == German ||
+        IsSwissGerman = Preference == SwissGerman;
+        IsGerman = Preference is German or SwissGerman ||
             (Preference == System && CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "de");
     }
 
     internal static string T(string english, string german)
     {
         Register(english, german);
-        return IsGerman ? german : english;
+        return IsGerman ? Local(german) : english;
     }
+
+    // German copy as shown in the current German variant: unchanged, or in Swiss German dialect.
+    internal static string Local(string german) => IsSwissGerman ? SwissGermanTranslations.Of(german) : german;
 
     internal static void Register(string english, string german)
     {
@@ -45,8 +53,11 @@ internal static class Localization
     {
         lock (Gate)
         {
-            if (IsGerman) return EnglishToGerman.TryGetValue(text, out var german) ? german : text;
-            return GermanToEnglish.TryGetValue(text, out var english) ? english : text;
+            // Bring any variant back to German first, then render it in the current language.
+            string german = SwissGermanTranslations.ToGerman(text);
+            if (EnglishToGerman.TryGetValue(german, out var fromEnglish)) german = fromEnglish;
+            if (IsGerman) return Local(german);
+            return GermanToEnglish.TryGetValue(german, out var english) ? english : german;
         }
     }
 

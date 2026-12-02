@@ -23,7 +23,9 @@ sealed class WelcomeForm : Form
         ("Keep essentials close", "Hold Alt over the taskbar: the settings button and extra icons appear when you need them.", "Ctrl + Alt + S opens settings even when the taskbar is hidden."),
         ("Your setup, one click away", "Group apps into stacks, save windows as a workspace, and customize each monitor. Everything stays local.", "Start with a theme. You can set up stacks, workspaces and monitors later.")
     ];
-    static (string Heading, string Description, string Hint)[] Pages => Localization.IsGerman ? GermanPages : EnglishPages;
+    static (string Heading, string Description, string Hint)[] Pages => Localization.IsGerman
+        ? [.. GermanPages.Select(page => (Localization.Local(page.Heading), Localization.Local(page.Description), Localization.Local(page.Hint)))]
+        : EnglishPages;
 
     public WelcomeForm()
     {

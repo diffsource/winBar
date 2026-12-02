@@ -10,7 +10,12 @@ static class Program
     {
         if (ReleaseUpdater.LaunchStagedUpdate(args)) return;
         Debug.Assert(Taskbar.ToAbgr(unchecked((int)0x80112233)) == unchecked((int)0x80332211));
+        Debug.Assert(SwissGermanTranslations.Of("Fenster öffnen") == "Fänschter öffne");
+        Debug.Assert(SwissGermanTranslations.Of("Mail · 3 Fenster (erste 2)") == "Mail · 3 Fänschter (erschti 2)");
+        Debug.Assert(SwissGermanTranslations.ToGerman("Mail · 3 Fänschter (erschti 2)") == "Mail · 3 Fenster (erste 2)");
+        Debug.Assert(SwissGermanTranslations.ToGerman("Profil") == "Profil");
         ApplicationConfiguration.Initialize();
+        Application.AddMessageFilter(new ComboWheelFilter());
         if (args.Contains("--folders")) { FolderStackTaskbarLauncher.RunPopup(); return; }
         if (args.Contains("--exit")) { ExitRunning(); return; }
         if (args.Length == 2 && args[0] == "--workspace" && Guid.TryParse(args[1], out var workspaceId))
@@ -30,6 +35,7 @@ static class Program
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessage(string name);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
     public static readonly uint ExitMessage = RegisterWindowMessage("winBar.Exit");
+    public static readonly uint TaskbarCreatedMessage = RegisterWindowMessage("TaskbarCreated");
 
     // Lets scripts and agents stop the tray instance cleanly (taskbar restored), e.g. before editing settings.json.
     static void ExitRunning()
@@ -100,6 +106,7 @@ static class Taskbar
     static int injecting;
     static uint injectedPid;
     static long nextInject;
+    static long fastInjectUntil = Environment.TickCount64 + 30_000;
     static IntPtr lastTapWindow;
     static IntPtr previewReceiver, lastPreviewRegisteredWindow;
     static bool? lastBackground, lastPinned;
@@ -238,6 +245,12 @@ static class Taskbar
         foreach (var stale in entranceShowPendingSince.Keys.Except(handles).ToArray()) entranceShowPendingSince.Remove(stale);
         foreach (var h in handles) ObserveEntrance(h, animate: false);
     }
+    public static void ExplorerRestarted()
+    {
+        nextInject = 0;
+        fastInjectUntil = Environment.TickCount64 + 30_000;
+    }
+
     public static bool SupportsMonitorLayouts => Environment.OSVersion.Version.Build >= 22000 && File.Exists(TapDll);
 
     public static void SetPreviewReceiver(IntPtr handle)
@@ -283,7 +296,8 @@ static class Taskbar
         if ((!requireHelper && !hideBackground && trayMask == 0 && !hidePinned && stackRanges == 0) ||
             Environment.OSVersion.Version.Build < 22000 || !File.Exists(TapDll)) return;
         if (Environment.TickCount64 < nextInject || Interlocked.Exchange(ref injecting, 1) == 1) return;
-        nextInject = Environment.TickCount64 + 5000; // explorer may still be starting; retry later
+        // Explorer may still be starting: retry every second just after sign-in or a restart, later every 5 s.
+        nextInject = Environment.TickCount64 + (Environment.TickCount64 < fastInjectUntil ? 1000 : 5000);
         GetWindowThreadProcessId(FindWindow("Shell_TrayWnd", null), out var pid);
         // Injected fine but no window: an old DLL from the same path is loaded. Re-injecting would only stack it up.
         if (pid == 0 || pid == injectedPid) { injecting = 0; return; }
@@ -426,9 +440,15 @@ class Settings
     static string FilePath => Path.Combine(Dir, "settings.json");
     public static Settings Load()
     {
-        try
+        try { return Parse(File.ReadAllText(FilePath)); }
+        catch { return new() { RightModes = RightAreaModes.Default() }; }
+    }
+
+    // Reads settings JSON and repairs out-of-range or missing values. Throws on invalid JSON.
+    internal static Settings Parse(string json)
+    {
         {
-            var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new();
+            var s = JsonSerializer.Deserialize<Settings>(json) ?? new();
             if (s.ShowDesignClock && s.ClockLayout == 0) s.ClockLayout = 2;
             s.ClockLayout = Math.Clamp(s.ClockLayout, 0, 2);
             s.HoverAnimation = Math.Clamp(s.HoverAnimation, 0, 3);
@@ -456,7 +476,6 @@ class Settings
             if (s.Profiles.Count > 2) s.Profiles.RemoveRange(2, s.Profiles.Count - 2);
             return s;
         }
-        catch { return new() { RightModes = RightAreaModes.Default() }; }
     }
     public void Save() { Directory.CreateDirectory(Dir); File.WriteAllText(FilePath, JsonSerializer.Serialize(this)); }
 }
@@ -521,6 +540,22 @@ class MainForm : Form
         new("Taskleiste auf allen Monitoren", Adv, "MMTaskbarEnabled", 1),
         new("\"Task beenden\" im Rechtsklickmenü", Adv + @"\TaskbarDeveloperSettings", "TaskbarEndTask", 0),
     ];
+    static readonly Dictionary<string, (string English, string German)> TweakHints = new()
+    {
+        ["TaskbarAl"] = ("Where the app icons sit: on the left like Windows 10, or centered.", "Wo die App-Symbole sitzen: links wie bei Windows 10 oder mittig."),
+        ["SearchboxTaskbarMode"] = ("How Windows Search appears on the taskbar.", "Wie die Windows-Suche auf der Taskleiste erscheint."),
+        ["TaskbarGlomLevel"] = ("Whether the windows of one app share a single button, and when window names are shown.", "Ob die Fenster einer App einen gemeinsamen Button teilen und wann Fensternamen angezeigt werden."),
+        ["ShowTaskViewButton"] = ("Button for Task View, the overview of open windows and desktops.", "Button für die Aufgabenansicht, die Übersicht über offene Fenster und Desktops."),
+        ["TaskbarDa"] = ("Weather and news panel on the left of the taskbar.", "Wetter- und Newsbereich links auf der Taskleiste."),
+        ["ShowCopilotButton"] = ("Button that opens Copilot.", "Button, der Copilot öffnet."),
+        ["TaskbarMn"] = ("Teams chat button on older Windows 11 versions.", "Teams-Chat-Button auf älteren Windows-11-Versionen."),
+        ["TaskbarBadges"] = ("Small counters on app icons, for example for unread mail.", "Kleine Zähler auf App-Symbolen, zum Beispiel für ungelesene Mails."),
+        ["TaskbarFlashing"] = ("Apps that need your attention blink orange.", "Apps, die deine Aufmerksamkeit brauchen, blinken orange."),
+        ["ShowSecondsInSystemClock"] = ("Shows seconds in the Windows clock. Uses a little more power.", "Zeigt Sekunden in der Windows-Uhr. Braucht etwas mehr Energie."),
+        ["TaskbarSd"] = ("Clicking the far right edge of the taskbar shows the desktop.", "Ein Klick auf den äußersten rechten Rand der Taskleiste zeigt den Desktop."),
+        ["MMTaskbarEnabled"] = ("Shows a taskbar on every monitor, not only on the main one.", "Zeigt auf jedem Monitor eine Taskleiste, nicht nur auf dem Hauptmonitor."),
+        ["TaskbarEndTask"] = ("Adds \"End task\" to the right-click menu of taskbar apps, to close apps that stopped responding.", "Fügt dem Rechtsklickmenü von Taskleisten-Apps \"Task beenden\" hinzu, um hängende Apps zu schließen."),
+    };
     static readonly Dictionary<string, int> CleanValues = new()
     {
         ["SearchboxTaskbarMode"] = 0,
@@ -563,6 +598,7 @@ class MainForm : Form
     int appliedStackFlags = -1;
     bool stackCollapseActive = true;
     bool nativeLayoutReady;
+    IntPtr seenTapWindow;
     long nextMonitorRefresh;
     long nextSceneCheck;
     long pendingDisplayCheckUntil;
@@ -578,6 +614,7 @@ class MainForm : Form
         clock.Update(screen =>
         {
         var visual = MonitorLayouts.Resolve(screen, s, s.MonitorLayouts, nativeLayoutReady);
+        if (visual.ClockLayout == 0) return new MonitorClock(0, visual.SecondaryTimeZoneId); // nothing to place
         var overrideLayout = nativeLayoutReady ? MonitorLayouts.ForScreen(screen, s.MonitorLayouts) : null;
         var modes = overrideLayout?.NativeVisibilityEnabled == true && overrideLayout.RightModes is { Length: 4 }
             ? overrideLayout.RightModes : s.RightModes!;
@@ -636,8 +673,11 @@ class MainForm : Form
                 s.HidePinnedUntilAlt && !pinnedRevealed;
             if (spans != 0 || stacks.IdentityMask != 0) hidePinned = false;
             uint keepPinned = (uint)(layout?.NativePinnedEnabled == true ? Math.Clamp(layout.KeepPinnedCount, 0, 5) : s.KeepPinnedCount);
-            uint flags = (uint)((style > 0 ? 1 : 0) | (hidePinned ? 2 : 0) | (altDown ? 4 : 0) |
-                (pointerOnBar ? 8 : 0) | (stackCollapseActive ? 16 : 0));
+            // Alt, pointer and collapse only matter to stacks; leaving them out for bars without stacks
+            // keeps the tap from reapplying every taskbar item each time the pointer crosses the bar.
+            bool stacksHere = spans != 0 || stacks.IdentityMask != 0;
+            uint flags = (uint)((style > 0 ? 1 : 0) | (hidePinned ? 2 : 0) | (stacksHere && altDown ? 4 : 0) |
+                (stacksHere && pointerOnBar ? 8 : 0) | (stacksHere && stackCollapseActive ? 16 : 0));
             entries.Add(new MonitorTapEntry(bar.Handle, spans, trayMask, flags, keepPinned,
                 (uint)accentState, unchecked((uint)accentColor), (uint)stacks.IdentityMask));
         }
@@ -706,6 +746,8 @@ class MainForm : Form
         Section("Automatic light and dark", "Automatisch hell und dunkel");
         var followWindowsTheme = Check("Follow Windows light/dark mode", s.FollowWindowsTheme);
         followThemeToggle = followWindowsTheme;
+        Hint("When Windows switches between light and dark mode, winBar switches to the matching theme below.",
+            "Wenn Windows zwischen hellem und dunklem Modus wechselt, wechselt winBar zum passenden Design darunter.");
         var themeChoices = ThemeCatalog.All.Take(6).Select(theme => theme.Name).ToArray();
         var themeIds = ThemeCatalog.All.Take(6).Select(theme => theme.Id).ToArray();
         var lightTheme = Combo("Light mode theme", themeChoices,
@@ -780,6 +822,16 @@ class MainForm : Form
         Section("Fine-tune your look", "Design anpassen");
         Guide(SettingsIllustrationKind.Appearance);
         var style = Combo("Stil", ["Standard", "Komplett transparent", "Farbe (getönt)", "Blur", "Acrylic", "Kontrast-Transparent"], s.Style);
+        (string, string)[] styleHints =
+        [
+            ("Windows draws the taskbar as usual.", "Windows zeichnet die Taskleiste wie gewohnt."),
+            ("No background at all; only icons and text stay visible.", "Gar kein Hintergrund; nur Symbole und Text bleiben sichtbar."),
+            ("A flat color layer in the color and opacity below.", "Eine flache Farbfläche in der Farbe und Deckkraft darunter."),
+            ("Blurs whatever is behind the taskbar and adds a light tint.", "Zeichnet alles hinter der Taskleiste unscharf und tönt es leicht."),
+            ("Frosted glass like Windows menus: blur plus a stronger tint.", "Milchglas wie in Windows-Menüs: Unschärfe plus kräftigere Tönung."),
+            ("Transparent, but darkens on bright wallpapers so icons stay readable.", "Transparent, wird aber auf hellen Hintergründen dunkler, damit Symbole lesbar bleiben."),
+        ];
+        OptionHint(style, styleHints);
         var colorBtn = new ModernButton { FlatStyle = FlatStyle.Flat, AutoSize = true };
         colorBtn.Click += (_, _) =>
         {
@@ -853,7 +905,10 @@ class MainForm : Form
         }
 
         var autoContrast = Check("Tönung an Windows-Akzent und hell/dunkel anpassen", s.AutoContrast);
+        Hint("Takes the tint from your Windows accent color and adjusts it when Windows switches between light and dark.",
+            "Übernimmt die Tönung aus deiner Windows-Akzentfarbe und passt sie an, wenn Windows zwischen hell und dunkel wechselt.");
         var wallpaperAccent = Check(Localization.T("Tint from each display's wallpaper", "Tönung aus dem Hintergrundbild je Monitor"), s.WallpaperAccent);
+        Hint("Each monitor gets a calm tint taken from its own wallpaper.", "Jeder Monitor bekommt eine ruhige Tönung aus seinem eigenen Hintergrundbild.");
         var appAccent = Check("Tönung aus dem Symbol der aktiven App ableiten", s.AppAccent);
         autoContrast.CheckedChanged += (_, _) =>
         {
@@ -917,7 +972,10 @@ class MainForm : Form
             looks.Controls.Add(button);
         }
         Add(looks, Caption("Schnell-Looks"));
+        Hint("Each button sets style, color and opacity in one click.", "Jeder Button setzt Stil, Farbe und Deckkraft mit einem Klick.");
         var contextStyle = Check("Bei maximierten Fenstern anderen Stil verwenden", s.ContextStyle);
+        Hint("While a window fills the screen, the taskbar uses the style below, for example solid instead of transparent.",
+            "Solange ein Fenster maximiert ist, nutzt die Taskleiste den Stil darunter, zum Beispiel deckend statt transparent.");
         var maximizedStyle = Combo("Stil bei maximiertem Fenster", ["Standard", "Transparent", "Farbe (getönt)", "Blur", "Acrylic", "Kontrast-Transparent"], s.MaximizedStyle);
         maximizedStyle.Enabled = s.ContextStyle;
         contextStyle.CheckedChanged += (_, _) => { if (reverting) return; s.ContextStyle = contextStyle.Checked; maximizedStyle.Enabled = s.ContextStyle; s.Save(); ShowStyle(); RefreshIllustrations(); nextVisualRefresh = 0; };
@@ -933,14 +991,20 @@ class MainForm : Form
         Section("Visibility", "Sichtbarkeit");
         var autoHide = Check("Automatisch ausblenden", Taskbar.AutoHide);
         autoHide.CheckedChanged += (_, _) => { if (!reverting) Taskbar.AutoHide = autoHide.Checked; };
+        Hint("Windows hides the taskbar until you move the pointer to the screen edge.",
+            "Windows blendet die Taskleiste aus, bis du den Mauszeiger an den Bildschirmrand bewegst.");
         var animationLink = new ModernButton { Text = "Entrance and icon animations…", AutoSize = true };
         animationLink.Click += (_, _) => settingsShell.ShowPage("motion");
         Add(animationLink);
         var hide = Check("Taskleiste komplett verstecken (solange App läuft)", s.HideTaskbar);
         hide.CheckedChanged += (_, _) => { if (reverting) return; s.HideTaskbar = hide.Checked; if (!hide.Checked) Taskbar.Show(true); s.Save(); };
+        Hint("The taskbar stays hidden, even at the screen edge. Turn this off or quit winBar to bring it back.",
+            "Die Taskleiste bleibt versteckt, auch am Bildschirmrand. Schalte dies aus oder beende winBar, um sie zurückzuholen.");
         Guide(SettingsIllustrationKind.Taskbar);
         var auto = Check("Mit Windows starten (im Tray)", Autostart);
         auto.CheckedChanged += (_, _) => Autostart = auto.Checked;
+        Hint("winBar starts hidden in the notification area when you sign in, so your settings apply right away.",
+            "winBar startet beim Anmelden unsichtbar im Infobereich, damit deine Einstellungen sofort gelten.");
         Section("One-click cleanup", "Aufräumen mit einem Klick");
         var cleanControls = new List<Control>();
         var refreshControls = new List<Action>();
@@ -962,6 +1026,11 @@ class MainForm : Form
             Enabled = s.EntranceAnimation != 0
         };
         var entranceAnimation = Combo("Entrance animation", ["Windows default", "Rise", "Fade", "Glide and fade"], s.EntranceAnimation);
+        OptionHint(entranceAnimation,
+            ("Windows slides the taskbar in as usual.", "Windows schiebt die Taskleiste wie gewohnt herein."),
+            ("The taskbar rises up from the screen edge.", "Die Taskleiste gleitet vom Bildschirmrand nach oben."),
+            ("The taskbar fades in.", "Die Taskleiste wird sanft eingeblendet."),
+            ("The taskbar glides in while it fades in.", "Die Taskleiste gleitet herein und wird dabei eingeblendet."));
         entranceAnimation.SelectedIndexChanged += (_, _) =>
         {
             if (reverting) return;
@@ -988,6 +1057,11 @@ class MainForm : Form
         Add(previewEntrance);
         Section("Icon hover", "Icon-Hover");
         var hoverAnimation = Combo("Hover animation", ["Off", "Magnify", "Lift", "Quick pop"], s.HoverAnimation);
+        OptionHint(hoverAnimation,
+            ("Icons stay still when you point at them.", "Symbole bleiben still, wenn du darauf zeigst."),
+            ("The icon under the pointer smoothly zooms in.", "Das Symbol unter dem Mauszeiger zoomt sanft heran."),
+            ("The icon under the pointer floats up a little.", "Das Symbol unter dem Mauszeiger schwebt ein Stück nach oben."),
+            ("The icon under the pointer pops up with a soft bounce.", "Das Symbol unter dem Mauszeiger springt mit einem weichen Federn hervor."));
         hoverAnimation.SelectedIndexChanged += (_, _) =>
         {
             if (reverting) return;
@@ -1001,6 +1075,10 @@ class MainForm : Form
         Guide(SettingsIllustrationKind.Clock);
         Section("Clock", "Uhr");
         var clockLayout = Combo("Design-Uhr", ["Aus", "Nur Uhrzeit", "Uhrzeit und Datum"], s.ClockLayout);
+        OptionHint(clockLayout,
+            ("Windows shows its normal clock.", "Windows zeigt seine normale Uhr."),
+            ("winBar draws a larger, styled clock with the time only.", "winBar zeichnet eine größere, gestaltete Uhr nur mit der Uhrzeit."),
+            ("winBar draws a styled clock with time and date.", "winBar zeichnet eine gestaltete Uhr mit Uhrzeit und Datum."));
         clockLayout.SelectedIndexChanged += (_, _) =>
         {
             if (reverting) return;
@@ -1045,6 +1123,8 @@ class MainForm : Form
         Section("Media", "Medien");
         var mediaToggle = Check("Schmale Musik-Leiste bei Wiedergabe zeigen", s.ShowMediaRail);
         mediaToggle.CheckedChanged += (_, _) => { if (reverting) return; s.ShowMediaRail = mediaToggle.Checked; s.Save(); mediaRail.Update(s.ShowMediaRail, s.HideTaskbar); };
+        Hint("While music or video plays, a thin progress line sits on the taskbar. Point at it for playback controls.",
+            "Während Musik oder Video läuft, liegt eine dünne Fortschrittslinie auf der Taskleiste. Zeige darauf für die Wiedergabe-Tasten.");
 
         Header("Apps");
         Guide(SettingsIllustrationKind.Apps);
@@ -1180,6 +1260,7 @@ class MainForm : Form
                 refreshControls.Add(() => c.Checked = t.Get() != 0);
                 if (CleanValues.ContainsKey(t.Name)) cleanControls.Add(c);
             }
+            if (TweakHints.TryGetValue(t.Name, out var tweakHint)) Hint(tweakHint.English, tweakHint.German);
         }
         Add(new Label { Text = "Manche Änderungen greifen erst nach Explorer-Neustart.", AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(3, 8, 3, 0) });
 
@@ -1212,7 +1293,8 @@ class MainForm : Form
             refreshControls.Add(() => c.SelectedIndex = RightAreaModes.ToUiIndex(s.RightModes![index]));
             if (i is 2 or 3) cleanControls.Add(c);
         }
-        Add(new Label { Text = "Wähle pro Bereich Alt, Mausnähe oder beides. Nach dem Verlassen der Taskleiste blendet winBar die Symbole zügig wieder aus.", AutoSize = true, MaximumSize = new Size(LogicalToDeviceUnits(520), 0), ForeColor = SystemColors.GrayText });
+        Hint("Always visible: shown all the time. On Alt or nearby pointer: appears while you hold Alt or move the pointer close. Only with Alt: appears only while you hold Alt. Off: never shown.",
+            "Immer sichtbar: wird ständig gezeigt. Bei Alt oder Mausnähe: erscheint, solange du Alt hältst oder die Maus in der Nähe ist. Nur mit Alt: erscheint nur, solange du Alt hältst. Aus: wird nie gezeigt.");
         UpdateCleanUi();
         void UpdateCleanUi()
         {
@@ -1270,6 +1352,8 @@ class MainForm : Form
         Header("Profile");
         Guide(SettingsIllustrationKind.Layouts);
         var profileSlot = Combo("Profil", ["Arbeit", "Privat"], 0);
+        Hint("A profile stores your whole look and taskbar options. Save one per slot, then switch between them in one step.",
+            "Ein Profil speichert dein ganzes Aussehen und deine Taskleisten-Optionen. Speichere eins pro Platz und wechsle dann mit einem Schritt.");
         var profileStatus = new Label { AutoSize = true, ForeColor = SystemColors.GrayText };
         Add(profileStatus);
         void ShowProfileStatus() => profileStatus.Text = s.Profiles[profileSlot.SelectedIndex] == null
@@ -1620,7 +1704,7 @@ class MainForm : Form
         Add(holmButtons);
         var holmStatus = new Label { AutoSize = true, MaximumSize = new Size(LogicalToDeviceUnits(520), 0), ForeColor = SystemColors.GrayText };
         Add(holmStatus);
-        string Lang(string english, string german) => Localization.IsGerman ? german : english;
+        string Lang(string english, string german) => Localization.T(english, german);
         void ShowHolmState()
         {
             bool installed = HolmInstaller.IsInstalled;
@@ -1693,6 +1777,8 @@ class MainForm : Form
 
         Header("Updates");
         var autoUpdates = Check("Updates automatisch installieren", s.AutoUpdates);
+        Hint("winBar checks GitHub for new stable versions in the background and installs them the next time it starts.",
+            "winBar sucht im Hintergrund auf GitHub nach neuen stabilen Versionen und installiert sie beim nächsten Start.");
         var updateStatus = new Label
         {
             Text = Localization.T($"Version {typeof(Program).Assembly.GetName().Version?.ToString(3)} · Updates install while this window is closed; winBar restarts in a second.",
@@ -1811,7 +1897,8 @@ class MainForm : Form
         settingsShell.LanguageChoice.SelectedIndex = s.Language switch
         {
             Localization.German => 1,
-            Localization.System => 2,
+            Localization.SwissGerman => 2,
+            Localization.System => 3,
             _ => 0
         };
         settingsShell.LanguageChoice.SelectedIndexChanged += (_, _) =>
@@ -1820,7 +1907,8 @@ class MainForm : Form
             s.Language = settingsShell.LanguageChoice.SelectedIndex switch
             {
                 1 => Localization.German,
-                2 => Localization.System,
+                2 => Localization.SwissGerman,
+                3 => Localization.System,
                 _ => Localization.English
             };
             s.Save();
@@ -1842,6 +1930,10 @@ class MainForm : Form
             // Restart only while winBar sits in the tray, so nobody loses an open settings page.
             if (updateReady && s.AutoUpdates && !Visible && !exiting) InstallUpdate();
             long now = Environment.TickCount64;
+            // The helper just loaded (or Explorer restarted): send the full look now instead of within 1-2 s,
+            // so the taskbar switches once to the right background instead of passing through stages.
+            var tapWindow = Taskbar.NativeTapWindow;
+            if (tapWindow != seenTapWindow) { seenTapWindow = tapWindow; nextVisualRefresh = nextMonitorRefresh = 0; }
             if (focusSessionEnd is { } focusEnd && DateTimeOffset.UtcNow >= focusEnd) EndFocusSession();
             if (now >= nextSceneCheck) EvaluateAutomaticScenes();
             altButton.Update(!s.HideTaskbar);
@@ -1882,6 +1974,20 @@ class MainForm : Form
                 (altDown ? 1 : 0) | (bars.Any(bar => bar.Contains(pointer)) ? 2 : 0) |
                 (stackCollapseActive ? 4 : 0) | (s.AppStacks.IdentityMask << 3);
             bool maximized = Taskbar.ActiveWindowMaximized;
+            // Before the visual pass, so the first native layout and the matching window accent land in one tick.
+            if (now >= nextMonitorRefresh || maximized != lastMaximized)
+            {
+                bool ready = SendMonitorLayouts(altDown, pointer);
+                // 200 ms only for features that follow Alt, the pointer or the active app; otherwise once a second.
+                bool fastPoll = hasStacks || anyRightPeek || s.HidePinnedUntilAlt || s.ContextStyle || s.AppAccent ||
+                    s.AppAccentColors.Count > 0 || HasNativeLayoutOverrides();
+                nextMonitorRefresh = now + (!ready ? 2000 : fastPoll ? 200 : 1000);
+                if (ready != nativeLayoutReady)
+                {
+                    nativeLayoutReady = ready;
+                    nextVisualRefresh = nextClockRefresh = 0;
+                }
+            }
             if (now >= nextVisualRefresh || pinnedHidden != lastPinnedHidden || maximized != lastMaximized ||
                 effectiveTrayMask != lastEffectiveTrayMask || stackRanges != appliedStackRanges || stackFlags != appliedStackFlags)
             {
@@ -1909,20 +2015,10 @@ class MainForm : Form
                 Taskbar.SetXamlBrush(globalState, globalColor);
                 MonitorAccent.Apply(MonitorTaskbars.Enumerate(),
                     screen => MonitorLayouts.Resolve(screen, s, s.MonitorLayouts, nativeLayoutReady),
-                    foregroundScreen, maximized, appTint, nativeLayoutReady);
+                    foregroundScreen, maximized, appTint, nativeLayoutReady || tapWindow != IntPtr.Zero);
                 if (s.HideTaskbar) Taskbar.Show(false);
             }
             Taskbar.PollEntrance(s.EntranceAnimation, s.EntranceDurationMs, !s.HideTaskbar);
-            if (now >= nextMonitorRefresh)
-            {
-                bool ready = SendMonitorLayouts(altDown, pointer);
-                nextMonitorRefresh = now + (ready ? 200 : 2000);
-                if (ready != nativeLayoutReady)
-                {
-                    nativeLayoutReady = ready;
-                    nextVisualRefresh = nextClockRefresh = 0;
-                }
-            }
             if (now >= nextClockRefresh)
             {
                 nextClockRefresh = now + 500;
@@ -2009,11 +2105,20 @@ class MainForm : Form
             nextSceneCheck = 0; // WM_DISPLAYCHANGE
             pendingDisplayCheckUntil = Environment.TickCount64 + 10_000;
         }
+        if ((uint)message.Msg == Program.TaskbarCreatedMessage && Program.TaskbarCreatedMessage != 0)
+        {
+            // Explorer restarted: new taskbar windows, no helper yet. Reapply everything as soon as it is back.
+            Taskbar.ExplorerRestarted();
+            MonitorAccent.Forget();
+            nextVisualRefresh = nextMonitorRefresh = nextClockRefresh = 0;
+        }
         if (message.Msg is 0x0320 or 0x031A or 0x001A)
         {
             Taskbar.InvalidateSystemTint();
-            WallpaperAccent.Invalidate();
+            // Decode the wallpaper again only when it changed (SPI_SETDESKWALLPAPER) or the theme did.
+            if (message.Msg != 0x001A || message.WParam == (IntPtr)0x0014) WallpaperAccent.Invalidate();
             SyncWindowsTheme();
+            MonitorAccent.Forget(); // Windows may reset the accent on a theme change; set it again
             nextVisualRefresh = 0;
         }
         base.WndProc(ref message);
@@ -2417,5 +2522,24 @@ class MainForm : Form
         var c = new ToggleSwitch { Text = label, Checked = on, Margin = new Padding(3, 0, 3, 0) };
         Add(c);
         return c;
+    }
+
+    // Grey line right under a setting that says what it does.
+    Label Hint(string english, string german)
+    {
+        var hint = new Label { Text = Localization.T(english, german), AutoSize = true, ForeColor = SystemColors.GrayText,
+            Margin = new Padding(3, 0, 3, LogicalToDeviceUnits(10)) };
+        Add(hint);
+        return hint;
+    }
+
+    // Hint that describes the option currently chosen in a drop-down.
+    void OptionHint(ComboBox combo, params (string English, string German)[] options)
+    {
+        foreach (var (english, german) in options) Localization.Register(english, german);
+        var hint = Hint(options[0].English, options[0].German);
+        void Show() { var (english, german) = options[Math.Clamp(combo.SelectedIndex, 0, options.Length - 1)]; hint.Text = Localization.T(english, german); }
+        combo.SelectedIndexChanged += (_, _) => Show();
+        Show();
     }
 }
