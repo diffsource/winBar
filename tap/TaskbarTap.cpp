@@ -1617,10 +1617,14 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
             {
                 if (auto current = weak.lock()) ApplyPinned(current);
             });
-            button.PointerPressed([weak](IInspectable const&, Input::PointerRoutedEventArgs const&)
+            // A folder badge handles the routed press so Explorer cannot open
+            // its anchor app. Observe that handled press on the parent too;
+            // Explorer skips ordinary PointerPressed subscribers in this case.
+            button.AddHandler(UIElement::PointerPressedEvent(), winrt::box_value(Input::PointerEventHandler(
+                [weak](IInspectable const&, Input::PointerRoutedEventArgs const&)
             {
                 BeginStackDrag(weak.lock());
-            });
+            })), true);
             button.PointerReleased([weak](IInspectable const&, Input::PointerRoutedEventArgs const&)
             {
                 if (auto current = weak.lock()) FinishStackDrag(current);
