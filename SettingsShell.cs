@@ -15,6 +15,9 @@ internal sealed class SettingsShell : UserControl
     string? selectedKey;
 
     public ComboBox LanguageChoice { get; } = new ModernCombo { FieldColor = Ui.SidebarHover, ForeColor = Color.White, BackColor = Ui.SidebarHover };
+    // Always reachable from every page; Program wires the click to Taskbar.RestartExplorer.
+    public NavButton RestartExplorerButton { get; } = new("") { Text = Localization.T("Restart Explorer", "Explorer neu starten") };
+    readonly ToolTip tips = new();
 
     int S(int value) => LogicalToDeviceUnits(value);
 
@@ -32,7 +35,7 @@ internal sealed class SettingsShell : UserControl
         var sidebar = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = Ui.Sidebar, Margin = Padding.Empty };
         sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, S(104)));
         sidebar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, S(104)));
+        sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, S(156)));
         layout.Controls.Add(sidebar, 0, 0);
         layout.Controls.Add(host, 1, 0);
 
@@ -42,13 +45,19 @@ internal sealed class SettingsShell : UserControl
         sidebar.Controls.Add(navigation, 0, 1);
 
         var language = new Panel { Dock = DockStyle.Fill, BackColor = Ui.Sidebar, Margin = Padding.Empty };
+        RestartExplorerButton.Bounds = new Rectangle(S(12), S(6), S(224), S(42));
+        // Set on hover so the tip follows a language switch.
+        RestartExplorerButton.MouseEnter += (_, _) => tips.SetToolTip(RestartExplorerButton, Localization.T(
+            "Reloads the taskbar and winBar's helper. Open File Explorer windows close.",
+            "Lädt die Taskleiste und den winBar-Helfer neu. Offene Explorer-Fenster werden geschlossen."));
+        language.Controls.Add(RestartExplorerButton);
         language.Controls.Add(new Label
         {
             Text = Localization.T("Language", "Sprache"), ForeColor = Ui.SidebarText,
-            Location = new Point(S(22), S(14)), AutoSize = true
+            Location = new Point(S(22), S(66)), AutoSize = true
         });
         LanguageChoice.Items.AddRange(["English", "Deutsch", "Schwiizerdütsch", "System"]);
-        LanguageChoice.Location = new Point(S(18), S(44));
+        LanguageChoice.Location = new Point(S(18), S(96));
         LanguageChoice.Width = S(212);
         language.Controls.Add(LanguageChoice);
         sidebar.Controls.Add(language, 0, 2);

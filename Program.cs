@@ -1901,6 +1901,13 @@ class MainForm : Form
             Localization.System => 3,
             _ => 0
         };
+        settingsShell.RestartExplorerButton.Click += async (_, _) =>
+        {
+            var button = settingsShell.RestartExplorerButton;
+            button.Enabled = false; // one restart at a time
+            try { await Taskbar.RestartExplorer(); }
+            finally { button.Enabled = true; }
+        };
         settingsShell.LanguageChoice.SelectedIndexChanged += (_, _) =>
         {
             if (reverting) return;

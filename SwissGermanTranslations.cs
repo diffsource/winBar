@@ -409,6 +409,7 @@ internal static class SwissGermanTranslations
 
         // Help, maintenance, shortcuts, updates
         ("Explorer neu starten", "Explorer neu starte"),
+        ("Lädt die Taskleiste und den winBar-Helfer neu. Offene Explorer-Fenster werden geschlossen.", "Ladt d Taskleischte und de winBar-Helfer neu. Offeni Explorer-Fänschter gönd zue."),
         ("Alle angehefteten Apps lösen (mit Backup)…", "Alli aaghefteten Apps löse (mit Backup)…"),
         ("Alles zurücksetzen…", "Alles zruggsetze…"),
         ("Kurzanleitung anzeigen", "Churzaaleitig zeige"),
