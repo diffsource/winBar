@@ -1033,7 +1033,7 @@ class MainForm : Form
             if (reverting) return;
             s.EdgeHandle = edgeHandleToggle.Checked;
             s.Save();
-            edgeHandle.Update(s.EdgeHandle, s.HideTaskbar, s);
+            edgeHandle.Update(s.EdgeHandle && !presentationMode, s.HideTaskbar, s);
         };
         Hint("Only appears with Windows auto-hide. The handle never blocks the screen edge.",
             "Erscheint nur beim automatischen Ausblenden. Der Griff blockiert den Bildschirmrand nicht.");
@@ -2165,7 +2165,7 @@ class MainForm : Form
             {
                 nextClockRefresh = now + 500;
                 UpdateClocks();
-                edgeHandle.Update(s.EdgeHandle, s.HideTaskbar, s);
+                edgeHandle.Update(s.EdgeHandle && !presentationMode, s.HideTaskbar, s);
                 mediaRail.Update(s.ShowMediaRail && !presentationMode && !focusActive, s.HideTaskbar);
             }
             bool openHotkeyDown = AltSettingsButton.HotkeyDown(s.Shortcuts.OpenSettings);
