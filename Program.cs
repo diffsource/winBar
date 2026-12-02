@@ -2338,6 +2338,8 @@ class MainForm : Form
     {
         if (!entered)
         {
+            // A drag needs the folder out of the pointer path immediately.
+            if (clicked) { stackPreview?.Close(); return; }
             if (stackPreviewBar == ownerBar && stackPreviewSlot == slot) stackPreview?.ScheduleClose();
             return;
         }

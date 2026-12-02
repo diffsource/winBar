@@ -886,7 +886,16 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                                 std::lock_guard lock(g_lock);
                                 dragging = g_stackDrag.active;
                             }
-                            if (!dragging) BeginStackDrag(current);
+                            if (!dragging && BeginStackDrag(current))
+                            {
+                                HWND receiver = nullptr, bar = nullptr;
+                                {
+                                    std::lock_guard lock(g_lock);
+                                    receiver = g_hoverReceiver;
+                                    bar = OwnerForRoot(current->rootIdentity);
+                                }
+                                PostStackHover(receiver, bar, current->stackIndex, false, true);
+                            }
                             std::lock_guard lock(g_lock);
                             if (g_stackDrag.active) return;
                         }
@@ -918,7 +927,7 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                             receiver = g_hoverReceiver;
                             bar = OwnerForRoot(current->rootIdentity);
                         }
-                        PostStackHover(receiver, bar, current->stackIndex, false);
+                        PostStackHover(receiver, bar, current->stackIndex, false, PrimaryButtonDown());
                     });
                     badge.PointerPressed([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
                     {
