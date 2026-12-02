@@ -204,6 +204,11 @@ static std::atomic<int> g_dragStarts{ 0 };
 static std::atomic<int> g_dragTargets{ 0 };
 static std::atomic<int> g_dragFinishes{ 0 };
 static std::atomic<int> g_dragPosts{ 0 };
+static std::atomic<int> g_dragThreadRuns{ 0 };
+static std::atomic<int> g_dragExplicitTargets{ 0 };
+static std::atomic<int> g_dragSendSucceeded{ 0 };
+static std::atomic<int> g_dragReplies{ 0 };
+static std::atomic<int> g_dragSendError{ 0 };
 static std::unordered_map<void*, uint64_t> g_entranceGeneration;
 static std::atomic<int> g_entranceCalls{ 0 };
 static std::atomic<int> g_entranceStarted{ 0 };
@@ -1161,8 +1166,10 @@ static bool FinishStackDrag(std::shared_ptr<PinnedItem> const& released)
     // The managed receiver gets one last bounded UIA hit test if needed.
     std::thread([receiver, bar = drag.bar, point, source = std::move(drag.sourceId), target = std::move(target)]
     {
+        ++g_dragThreadRuns;
         if (!IsWindow(receiver)) return;
         if (source.size() > 256 || target.size() > 256) return;
+        if (!target.empty()) ++g_dragExplicitTargets;
         std::vector<uint8_t> payload(4 + 8 + 8 + 2 + source.size() * sizeof(wchar_t) + 2 + target.size() * sizeof(wchar_t));
         auto cursor = payload.data();
         uint32_t version = 2;
@@ -1180,8 +1187,11 @@ static bool FinishStackDrag(std::shared_ptr<PinnedItem> const& released)
         std::memcpy(cursor, target.data(), target.size() * sizeof(wchar_t));
         COPYDATASTRUCT data{ 0x57424431, static_cast<DWORD>(payload.size()), payload.data() }; // WBD1
         DWORD_PTR reply = 0;
-        SendMessageTimeoutW(receiver, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data),
+        auto sent = SendMessageTimeoutW(receiver, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data),
             SMTO_ABORTIFHUNG | SMTO_BLOCK, 300, &reply);
+        if (sent) ++g_dragSendSucceeded;
+        else g_dragSendError = static_cast<int>(GetLastError());
+        if (reply) ++g_dragReplies;
     }).detach();
     ++g_dragPosts;
     return true;
@@ -1453,6 +1463,11 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
         case 5: return g_dragPosts.load();
         case 6: return g_folderExits.load();
         case 7: return g_buttonPresses.load();
+        case 8: return g_dragThreadRuns.load();
+        case 9: return g_dragExplicitTargets.load();
+        case 10: return g_dragSendSucceeded.load();
+        case 11: return g_dragReplies.load();
+        case 12: return g_dragSendError.load();
         default: return -1;
         }
     }
