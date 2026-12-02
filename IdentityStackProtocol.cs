@@ -28,6 +28,7 @@ internal static class IdentityStackProtocol
         buffer.Write(header);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         Span<byte> length = stackalloc byte[2];
+        Span<byte> appearance = stackalloc byte[12];
         for (int slot = 0; slot < 4; slot++)
         {
             var members = slot < config.Groups.Count ? config.Groups[slot].Members ?? [] : [];
@@ -36,7 +37,7 @@ internal static class IdentityStackProtocol
             buffer.Write(length);
             var group = slot < config.Groups.Count ? config.Groups[slot] : null;
             int color = group == null ? 0 : StackFolderPalette.For(settings, group).Folder.ToArgb();
-            Span<byte> appearance = stackalloc byte[12];
+            appearance.Clear();
             BinaryPrimitives.WriteInt32LittleEndian(appearance[..4], color);
             for (int glyph = 0; glyph < 4; glyph++)
             {
