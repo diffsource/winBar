@@ -28,7 +28,7 @@ This tracks the large set of ideas accepted for winBar. “In branch” means co
 | 22 | Window parking shelf | Planned. |
 | 23 | Virtual desktop taskbar filter | Planned; must preserve Windows' own desktop behavior. |
 | 24 | Always on top from preview | Partial; legacy previews support this. |
-| 25 | Workspace capsule item | Partial; a workspace shortcut can be pinned to the taskbar, but there is no native capsule. |
+| 25 | Workspace capsule item | In branch; opens saved workspaces from the Alt quick-action capsule. |
 | 26 | Restore workspace on monitor connect | In branch, opt-in. |
 | 27 | Virtual desktop strip | Planned. |
 | 30 | Focus session picker | In branch; 25, 50 and 90 minutes. |
@@ -43,7 +43,7 @@ This tracks the large set of ideas accepted for winBar. “In branch” means co
 | 41 | Individual tray icon visibility and pinning | Planned; Windows owns individual notification icons. |
 | 42 | Tray favorites capsule | Planned. |
 | 43 | Tray search | Planned. |
-| 44 | Quick actions capsule | In branch; Settings, Focus, Power, Sound and Mic. |
+| 44 | Quick actions capsule | In branch; Settings, Focus, Power, Sound, Mic and Workspaces. |
 | 45 | Audio output picker | Planned; a supported Windows route is needed to change the default output. |
 | 46 | Volume wheel | Partial; scrolling over the quick action capsule changes volume. Taskbar icon wheel remains. |
 | 47 | Microphone mute/status | In branch; current default capture endpoint. |

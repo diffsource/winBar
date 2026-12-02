@@ -7,6 +7,10 @@ internal static class SwissGermanTranslations
 {
     static readonly (string German, string Swiss)[] Entries =
     [
+        ("Arbeitsbereiche verwalten…", "Arbetsbriich verwalte…"),
+        ("Einstellungen · Fokus · Energie · Ton · Mikrofon · Arbeitsbereiche", "Iistellige · Fokus · Energie · Ton · Mikrofon · Arbetsbriich"),
+        ("Optionen", "Optione"),
+        ("Arbeitsbereich wiederherstellen oder verwalten", "Arbetsbriich wiederherstelle oder verwalte"),
         // App colors, stacks and folders
         ("winBar · App-Akzentfarben", "winBar · App-Akzäntfarbe"),
         ("Farbe pro App merken", "Farb pro App merke"),
