@@ -44,10 +44,13 @@ Integers unless noted. Defaults in brackets.
 | `MaximizedStyle` [2] | Same values as `Style` |
 | `AutoContrast` (bool) | Adapt the tint to the Windows accent / wallpaper |
 | `AppAccent` (bool) | Sample a subtle tint from the active app icon |
+| `AppAccentColors` (object) | Optional remembered RGB tint (integer) by fully qualified EXE path; sampled only when the foreground process changes |
+| `FollowWindowsTheme` (bool), `LightThemeId` / `DarkThemeId` (strings) | Apply a selected built-in theme when Windows changes its system light/dark mode |
 | `HideTaskbar` (bool) | Hide the taskbar completely |
 | `ClockLayout` [0] | Styled clock: 0 off, 1 time, 2 time and date |
 | `ClockOnPrimaryOnly` (bool) | Styled clock only on the primary monitor |
 | `SecondaryTimeZoneId` (string/null) | Windows time zone id shown on clock hover, e.g. `"Pacific Standard Time"` |
+| `WorldTimeZoneIds` (string[]) | Up to two additional Windows time zone IDs on the clock hover card; empty slots are allowed |
 | `ShowMediaRail` (bool) | Slim media progress line with controls on hover |
 | `RightModes` (int[4]) | Clock, Quick Settings, tray icons, language indicator. Each: 0 always, 1 Alt or nearby pointer, 2 off, 3 only with Alt |
 | `HidePinnedUntilAlt` (bool) | Hide pinned apps until Alt is held |
@@ -56,10 +59,11 @@ Integers unless noted. Defaults in brackets.
 | `HoverAnimation` [0] | Icon hover: 0 off, 1 magnify, 2 lift, 3 quick pop |
 | `EntranceAnimation` [0] | Auto-hide reveal: 0 Windows default, 1 rise, 2 fade, 3 glide and fade |
 | `EntranceDurationMs` [200] | Duration of winBar's visual entrance in milliseconds, clamped to 80–450; Windows controls its own auto-hide slide |
-| `AppStacks` (object) | Up to four groups. New groups store `Members` with taskbar `AppId`, display `Name`, and optional safe `LaunchPath`; `Start`/`Count` remain only for older positional groups. The first member anchors the folder. `FolderColor` is a nullable opaque ARGB int; null follows the theme. Do not write host executables such as `ApplicationFrameHost.exe` as launch paths. |
+| `AppStacks` (object) | Up to four groups. New groups store `Members` with taskbar `AppId`, display `Name`, and optional safe `LaunchPath`; `Start`/`Count` remain only for older positional groups. The first member anchors the folder. `FolderColor` is a nullable opaque ARGB int; null follows the theme. `ContentMode` is 0 for all selected favorites, 1 for selected apps only while running, or 2 for running first and closed favorites below. `ShortcutFunctionKey` is 0 (off) or F1–F12 with Ctrl+Alt; `LastUsedAppId` marks the last launched member. Do not write host executables such as `ApplicationFrameHost.exe` as launch paths. |
 | `HiddenPrograms` (string[]) | Full EXE paths whose taskbar buttons are hidden |
 | `PresentationHiddenPrograms` (string[]) | Full EXE paths hidden only in presentation mode (Ctrl+Alt+P) |
 | `FolderStackPaths` (string[]) | Up to 20 folders for the folder shelf (Ctrl+Alt+O) |
+| `Shortcuts` (object) | Five winBar actions. Each `HotkeyChord` stores `Modifiers` (3 Ctrl+Alt, 5 Ctrl+Shift, 6 Alt+Shift) and `Key` (A–Z, 0–9, F1–F12); combinations must be unique. See `ShortcutConfig.cs`. |
 | `AutoUpdates` (bool) [true] | Background updates from GitHub releases |
 | `Language` (string) | `"English"`, `"Deutsch"` or `"System"` |
 | `WelcomeSeen` (bool) | Set true to skip the welcome tour |

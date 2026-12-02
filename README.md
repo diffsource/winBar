@@ -2,11 +2,11 @@
 
 [![Build](https://github.com/diffsource/winBar/actions/workflows/build.yml/badge.svg)](https://github.com/diffsource/winBar/actions/workflows/build.yml) [![Latest release](https://img.shields.io/github/v/release/diffsource/winBar?label=release)](https://github.com/diffsource/winBar/releases/latest)
 
-**Make the Windows 11 taskbar feel quieter.** winBar is a lightweight taskbar customizer with glass themes, taskbar app folders, one-click window workspaces, per-monitor layouts, a focus lens, an on-demand system tray, and a styled clock. The Clarity theme stays legible over bright windows without giving up a clear look on dark backgrounds. It runs locally, with no account or telemetry.
+**Make the Windows 11 taskbar feel quieter.** winBar is a lightweight taskbar customizer with glass themes, taskbar app folders, one-click window workspaces, per-monitor layouts, a focus lens, an on-demand system tray, and a styled clock. Pearl follows a light Windows desktop, while Clarity stays legible over bright windows without giving up a clear look on dark backgrounds. It runs locally, with no account or telemetry.
 
 [Download the latest release](https://github.com/diffsource/winBar/releases/latest/download/TaskbarTweaker.zip) · [See all releases](https://github.com/diffsource/winBar/releases) · [Report an issue](https://github.com/diffsource/winBar/issues)
 
-![Four winBar glass taskbar themes for Windows 11: Glass, Glacier, Ink, and Adaptive](docs/themes.png)
+![Six winBar taskbar themes for Windows 11: Pearl, Glass, Glacier, Ink, Adaptive, and Clarity](docs/themes.png)
 
 ## Get started
 
@@ -28,18 +28,21 @@ Each page has a small visual explanation: compare the normal and maximized taskb
 
 | Feature | What it does |
 | --- | --- |
-| **Glass themes** | Choose Glass, Glacier, Ink, Adaptive, or Clarity. Clarity automatically adds a dark, readable tint over bright content and becomes much clearer over dark content. Fine-tune the other themes' color and opacity, sample a subtle tint from the active app icon, or share a visual-only theme as JSON. |
-| **App folders** | Drag one taskbar app onto another to create a folder, or choose running and pinned apps in Settings. A tiny four-app tile takes the anchor's place. Hover opens a compact pill for small folders or a scrollable grid for larger ones; Alt reveals the original taskbar buttons. Choose a folder color or follow the selected theme. Up to four folders are supported. |
+| **Glass themes** | Choose Pearl, Glass, Glacier, Ink, Adaptive, or Clarity. Let winBar follow Windows light/dark mode with a theme for each, fine-tune color and opacity, sample a subtle tint from the active app icon, remember custom colors for selected apps, or share a visual-only theme as JSON. |
+| **App folders** | Drag one taskbar app onto another to create a folder, or choose running and pinned apps in Settings. A tiny four-app tile takes the anchor's place. Hover opens a compact pill for small folders or a searchable, scrollable grid for larger ones; Alt reveals the original taskbar buttons. Set each folder to Favorites, Running only, or Mixed; arrange its apps, color and optional keyboard shortcut. Up to four folders are supported. |
 | **Icon hover motion** | Open **Settings → Animations** and pick Off, Magnify, Lift, or Quick pop. The compositor animates only while you hover an app icon, and follows Windows reduced-motion settings. |
 | **Taskbar entrance** | Open **Settings → Animations** and choose Windows default, Rise, Fade, or Glide and fade. Drag the speed control and preview it even while the bar is hidden. winBar starts its visual effect with Windows' auto-hide reveal, so the two movements no longer play one after the other. The slider changes winBar's effect duration; Windows controls its own slide. Reduced-motion settings are respected. |
-| **Window workspaces** | Save selected apps and their visible window positions. Restore the arrangement on demand from Settings or the tray menu, including across connected monitors. |
+| **Window workspaces** | Save selected apps and their visible window positions. Restore the arrangement from Settings, the tray menu, or your own pinned taskbar shortcut. Optionally restore a workspace when an external monitor connects. |
 | **Per-monitor layouts** | Give each connected display its own appearance, clock, right-side visibility, pinned-app behavior, and selection of app stacks. |
 | **Focus lens** | Keep the active app prominent and reveal other running app buttons with Alt. Pinned favorites remain within reach. |
+| **Focus sessions** | Choose 25, 50, or 90 minutes to quiet the system area and keep the active app prominent. The view restores automatically when time is up, and Alt can still reveal hidden apps. |
 | **Right side on demand** | Set clock, Quick Settings, tray icons, and language indicator independently to **Always**, **Alt or nearby pointer**, **Only with Alt**, or **Off**. Tray items fade and glide softly when revealed; Alt-only items hide again about half a second after you leave the tray. |
 | **Clean preset** | Hide Search, Widgets, Task View, badges, and tray clutter together. Click again to restore the previous values. |
-| **Clock and media** | Show a styled time display, reveal a second time zone on hover, and optionally show a slim media progress line with controls on hover. |
+| **Clock and media** | Show a styled clock with a hover card for up to three remote time zones and battery status. An optional slim media line opens a compact player with cover art, source switching, playback and seek controls. |
 | **Folder shelf** | Open up to 20 selected folders from a compact popup with **Ctrl + Alt + O**, the tray menu, or your own pinned taskbar button. |
-| **Scenes** | Save complete taskbar arrangements and switch manually, by monitor count, a specific connected display, or a local time window. Existing Work/Personal profiles and **Ctrl + Alt + 1/2** still work. |
+| **Scenes** | Save complete taskbar arrangements and switch manually, by monitor count, a specific connected display, a local time window, the active app, or fullscreen use. Existing Work/Personal profiles remain available. |
+| **Keyboard shortcuts** | Change the shortcuts for Settings, the folder shelf, presentation mode, and Work/Personal profiles under **Settings → Help and maintenance**. |
+| **Power mode** | Choose Windows efficiency, balanced, or performance from the winBar tray menu. On compatible Samsung laptops, open Samsung Settings from the same menu for the separate Samsung performance mode. |
 | **Presentation mode** | Hide the right side and selected private app buttons with **Ctrl + Alt + P** while sharing your screen. |
 | **Hide app buttons** | Choose running programs or EXE files whose taskbar buttons should be hidden. Their windows remain open and accessible with Alt + Tab. |
 | **Automatic updates** | Check stable GitHub releases in the background, verify the download, and use the new version on the next normal launch. No forced restart. |
@@ -49,7 +52,7 @@ You can also set taskbar alignment, grouping, auto-hide, Search, Widgets, Copilo
 
 ### App stacks in action
 
-Drag one taskbar icon onto another, or open **Settings → Apps → App stacks** and choose running or pinned apps. No installation path or pin position is needed. The icon you drop onto becomes the folder anchor. Hover the folder tile to open a compact app strip; five or more apps use a scrollable grid. Choose a color in the stack editor, or let the folder follow the current theme. Hold Alt to reveal the native taskbar buttons directly.
+Drag one taskbar icon onto another, or open **Settings → Apps → App stacks** and choose running or pinned apps. No installation path or pin position is needed. The icon you drop onto becomes the folder anchor. Hover the folder tile to open a compact app strip; five or more apps use a searchable, scrollable grid. Choose a color in the stack editor, or let the folder follow the current theme. Each folder has a **Folder contents** selector: **Favorites** keeps every selected app ready to launch, **Running apps** shows selected apps only while they are open, and **Mixed** puts open apps first and keeps closed favorites below them. A small dot marks an app that is running; a slim underline marks the last launched app. Reorder folder members in the editor or assign **Ctrl + Alt + F1–F12** to open a folder from the keyboard. Hold Alt to reveal the native taskbar buttons directly.
 
 ### Useful shortcuts
 
@@ -62,22 +65,26 @@ Drag one taskbar icon onto another, or open **Settings → Apps → App stacks**
 | **Ctrl + Alt + P** | Toggle presentation mode |
 | **Win + A / Win + N** | Open Windows Quick Settings / notifications directly |
 
+The winBar shortcuts above are defaults; change them under **Settings → Help and maintenance → Keyboard shortcuts**.
+
 ## A few practical details
 
 - **Windows 11 x64** is the target. The Explorer helper uses Windows 11 XAML internals, so a Windows update may temporarily break some effects. If a new version changes the helper, restart Explorer when convenient to load the new DLL.
 - **Acrylic and blur:** Choose **Glass** or select **Acrylic** under Appearance for the normal taskbar. **Blur** uses a lightly tinted backdrop; **Acrylic** uses a stronger frosted tint. Both respond to the opacity slider on Windows 11 through the Explorer helper. The separate maximized-window style applies only while an app is maximized. Switching from a fully transparent color to Acrylic starts with a visible tint; dragging opacity to 0% keeps the effect nearly transparent. The Settings window requests Windows 11 Desktop Acrylic for its frame; the controls use a matching lightweight painted surface.
 - **Clarity theme:** Its contrast decision samples five screen pixels just above each taskbar at most once every two seconds. It does not scan the whole screen, and it needs no background service. The automatic tint is intentional; select another theme for manual color and opacity.
+- **Automatic light/dark themes:** winBar reads the Windows system theme when it changes. Pearl and Glass are the initial light and dark choices; you can choose other built-in themes for either mode. Selecting a theme or changing its color manually turns off automatic switching. The optional per-app color list reads an app's EXE path only when its foreground process changes.
 - Settings, the welcome tour, and built-in dialogs support English and German. The **System** language option uses English as a fallback for other Windows UI languages. Names you create for stacks, scenes, and workspaces stay as you wrote them.
 - **App stacks and on-demand pinned apps** use Windows 11 XAML internals and are experimental. New stacks use the taskbar's app IDs, including for running apps. Existing position-based stacks remain readable until you choose apps for them in the editor. Stacks take precedence over the older pinned-app reveal option.
 - **Icon hover motion** also uses the Explorer helper. After updating from an older release, restart Explorer when convenient so it loads the new helper. Off is the default.
 - **Folder contents** use Windows' AppsFolder icons when available and show app initials as a fallback. Older position-based stacks retain their live DWM window previews. Taskbar app discovery runs when you open the editor or finish a drag; it does not scan in the background.
-- **Window workspaces** launch only apps you select. They save window titles, EXE paths, and positions in local settings, then make a bounded window search after you click Restore. They do not close other windows; apps that block external positioning may need manual adjustment.
+- **Window workspaces** launch only apps you select. They save window titles, EXE paths, and positions in local settings, then make a bounded window search after you click Restore or when an explicitly enabled external-monitor rule fires. They do not close other windows; apps that block external positioning may need manual adjustment. A pinned workspace button is a Windows shortcut created by winBar and pinned by you through Explorer.
 - **Per-monitor layouts** use Windows display device names such as `\\.\DISPLAY1`. A changed dock or display arrangement may require you to choose the display again. If winBar cannot identify an Explorer element's taskbar unambiguously, that element keeps the global setting.
 - **Folder shelf taskbar button:** In Settings, add folders and choose **Create taskbar shortcut**. winBar creates a Start-menu shortcut and shows it in Explorer so you can pin it to the Windows taskbar. Clicking the pinned shortcut opens the folder shelf near that position; its small helper process exits when you close the popup. Windows controls where the pinned button appears.
 - **Auto compact** estimates crowding from taskbar width, configured stacks, and running windows. It does not rearrange your Windows pins.
 - **Hiding an app** affects its running taskbar buttons by full EXE path. It does not unpin the app, and some programs manage their own buttons.
 - **Individual tray app icons** still follow Windows Taskbar Settings. winBar controls the clock, Quick Settings cluster, app-icon area, and language indicator as groups; Windows does not expose the Wi-Fi, volume, and battery icons there as separate controls.
-- **The clock** sits over the Windows clock and lets clicks reach Windows. It scales with each monitor's display setting and stays hidden while an auto-hidden taskbar is offscreen or during full-screen use. The second time zone appears only on hover.
+- **The clock** sits over the Windows clock and lets clicks reach Windows. It scales with each monitor's display setting and stays hidden while an auto-hidden taskbar is offscreen or during full-screen use. World times and battery information appear only on hover; remaining battery time depends on what Windows reports.
+- **Power modes** use the Windows 11 power-mode API, which is separate from the active power plan. Samsung Settings manages its own thermal/performance modes; winBar detects its registered entry point but does not change Samsung's private mode directly. Other vendors keep their own hardware controls.
 - **Presentation mode** changes taskbar visibility only. It does not hide open windows or replace your screen-sharing app's privacy controls.
 - **Scenes** can react to the number of connected monitors or the Windows device name of a specific display; they apply one taskbar arrangement at a time. A display renamed or reconnected under another device name may need its rule updated. The music line and folder shelf are optional and do no media or folder work while disabled.
 - **Automatic updates** download from this repository's stable GitHub Releases. They are enabled by default and can be switched off in Settings. The first release with this feature is v1.0.2; earlier versions need one manual update. A staged update starts next time you launch winBar, so the current session is uninterrupted.

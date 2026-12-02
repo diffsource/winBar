@@ -23,6 +23,12 @@ internal sealed class SceneManagerDialog : Form
     readonly DateTimePicker startTime = new();
     readonly DateTimePicker endTime = new();
     readonly ComboBox days = new();
+    readonly ComboBox foregroundApp = new();
+    readonly CheckBox fullscreenOnly = new();
+    sealed record AppChoice(string Name, string? Path)
+    {
+        public override string ToString() => Name;
+    }
     SceneSnapshot? selectedScene;
     bool loading;
 
@@ -147,6 +153,9 @@ internal sealed class SceneManagerDialog : Form
         Localization.Register("Days", "Tage");
         Localization.Register("Without a rule, switch scenes manually. Time ranges may cross midnight.",
             "Ohne Regel wechselst du Szenen manuell. Zeitfenster dürfen über Mitternacht gehen.");
+        Localization.Register("App and display", "App und Anzeige");
+        Localization.Register("Active app", "Aktive App");
+        Localization.Register("Only while the active app is fullscreen", "Nur wenn die aktive App im Vollbild ist");
     }
 
     void BuildSceneList(TableLayoutPanel body)
@@ -251,6 +260,22 @@ internal sealed class SceneManagerDialog : Form
         days.SelectedIndexChanged += (_, _) => RuleChanged();
         Add(Label("Tage"), 0, row);
         Add(days, 1, row++);
+        AddFull(Title("App and display"), row++);
+        foregroundApp.DropDownStyle = ComboBoxStyle.DropDownList;
+        foregroundApp.Width = 205;
+        foregroundApp.Items.Add(new AppChoice(Localization.T("Any app", "Beliebige App"), null));
+        foreach (var path in AppWindows.List().Select(window => window.Path)
+            .Concat(Rules.Select(rule => rule.ForegroundAppPath).OfType<string>())
+            .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(Path.GetFileName, StringComparer.CurrentCultureIgnoreCase))
+            foregroundApp.Items.Add(new AppChoice(Path.GetFileNameWithoutExtension(path), path));
+        foregroundApp.SelectedIndex = 0;
+        foregroundApp.SelectedIndexChanged += (_, _) => RuleChanged();
+        Add(Label("Active app"), 0, row);
+        Add(foregroundApp, 1, row++);
+        fullscreenOnly.Text = "Only while the active app is fullscreen";
+        fullscreenOnly.AutoSize = true;
+        fullscreenOnly.CheckedChanged += (_, _) => RuleChanged();
+        AddFull(fullscreenOnly, row++);
         AddFull(new Label
         {
             Text = "Ohne Regel wechselst du Szenen manuell. Zeitfenster dürfen über Mitternacht gehen.",
@@ -344,6 +369,9 @@ internal sealed class SceneManagerDialog : Form
                 [0, 6] => 2,
                 _ => 0
             };
+            foregroundApp.SelectedIndex = Math.Max(0, foregroundApp.Items.Cast<AppChoice>().ToList().FindIndex(choice =>
+                string.Equals(choice.Path, rule?.ForegroundAppPath, StringComparison.OrdinalIgnoreCase)));
+            fullscreenOnly.Checked = rule?.FullscreenOnly == true;
         }
         finally { loading = false; }
         EnableRuleFields();
@@ -351,7 +379,7 @@ internal sealed class SceneManagerDialog : Form
 
     void EnableRuleFields()
     {
-        monitorOnly.Enabled = timed.Enabled = automatic.Checked;
+        monitorOnly.Enabled = timed.Enabled = foregroundApp.Enabled = fullscreenOnly.Enabled = automatic.Checked;
         monitorCount.Enabled = automatic.Checked && monitorOnly.Checked;
         monitorDevice.Enabled = automatic.Checked;
         startTime.Enabled = endTime.Enabled = days.Enabled = automatic.Checked && timed.Checked;
@@ -380,6 +408,8 @@ internal sealed class SceneManagerDialog : Form
         rule.StartLocalTime = timed.Checked ? TimeOnly.FromDateTime(startTime.Value) : null;
         rule.EndLocalTime = timed.Checked ? TimeOnly.FromDateTime(endTime.Value) : null;
         rule.DaysOfWeek = !timed.Checked || days.SelectedIndex == 0 ? null : days.SelectedIndex == 1 ? [1, 2, 3, 4, 5] : [0, 6];
+        rule.ForegroundAppPath = (foregroundApp.SelectedItem as AppChoice)?.Path;
+        rule.FullscreenOnly = fullscreenOnly.Checked;
     }
 
     void Complete(bool activate)

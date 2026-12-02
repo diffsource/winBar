@@ -12,6 +12,7 @@ sealed class MediaRail : IDisposable
     readonly MediaCard card;
     GlobalSystemMediaTransportControlsSessionManager? manager;
     GlobalSystemMediaTransportControlsSession? session;
+    string? selectedSourceId;
     bool requested, disposed, mediaEnabled;
     long nextConnectAttempt;
     int generation;
@@ -21,7 +22,7 @@ sealed class MediaRail : IDisposable
     public MediaRail(Control owner)
     {
         this.owner = owner;
-        card = new MediaCard(() => _ = ToggleAsync());
+        card = new MediaCard(() => _ = ToggleAsync(), CycleSource, fraction => _ = SeekAsync(fraction));
     }
 
     public void Update(bool enabled, bool taskbarHidden)
@@ -116,9 +117,14 @@ sealed class MediaRail : IDisposable
     {
         if (disposed || manager == null) return;
         GlobalSystemMediaTransportControlsSession? next;
-        try { next = manager.GetCurrentSession(); }
+        try
+        {
+            next = selectedSourceId == null ? null : manager.GetSessions().FirstOrDefault(candidate =>
+                candidate.SourceAppUserModelId == selectedSourceId);
+            next ??= manager.GetCurrentSession();
+        }
         catch (COMException) { next = null; }
-        if (ReferenceEquals(next, session)) return;
+        if (ReferenceEquals(next, session)) { UpdateSourceLabel(); return; }
         if (session != null)
         {
             session.MediaPropertiesChanged -= OnMediaChanged;
@@ -128,7 +134,9 @@ sealed class MediaRail : IDisposable
         session = next;
         generation++;
         title = artist = "";
+        card.SetCover(null);
         if (session == null) { rail.Hide(); card.Hide(); return; }
+        UpdateSourceLabel();
         session.MediaPropertiesChanged += OnMediaChanged;
         session.PlaybackInfoChanged += OnPlaybackChanged;
         session.TimelinePropertiesChanged += OnTimelineChanged;
@@ -146,6 +154,23 @@ sealed class MediaRail : IDisposable
             if (disposed || version != generation) return;
             title = properties?.Title ?? "";
             artist = properties?.Artist ?? "";
+            Bitmap? cover = null;
+            if (properties?.Thumbnail != null)
+            {
+                try
+                {
+                    using var stream = await properties.Thumbnail.OpenReadAsync().AsTask();
+                    if (stream.Size is > 0 and <= 2_000_000)
+                    {
+                        using var data = stream.AsStreamForRead();
+                        using var image = Image.FromStream(data);
+                        cover = new Bitmap(image, new Size(64, 64));
+                    }
+                }
+                catch (Exception ex) when (ex is COMException or IOException or ArgumentException or InvalidOperationException) { }
+            }
+            if (disposed || version != generation) { cover?.Dispose(); return; }
+            card.SetCover(cover);
             card.SetTrack(title, artist, playing, rail.CurrentProgress());
         }
         catch (Exception ex) when (ex is COMException or InvalidOperationException) { }
@@ -156,6 +181,49 @@ sealed class MediaRail : IDisposable
         var current = session;
         if (current == null) return;
         try { await current.TryTogglePlayPauseAsync().AsTask(); }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException) { }
+    }
+
+    void CycleSource()
+    {
+        if (manager == null) return;
+        try
+        {
+            var sessions = manager.GetSessions().Where(item => !string.IsNullOrWhiteSpace(item.SourceAppUserModelId))
+                .GroupBy(item => item.SourceAppUserModelId, StringComparer.OrdinalIgnoreCase)
+                .Select(group => group.First()).ToArray();
+            if (sessions.Length < 2) return;
+            int current = Array.FindIndex(sessions, item => item.SourceAppUserModelId == session?.SourceAppUserModelId);
+            selectedSourceId = sessions[(current + 1) % sessions.Length].SourceAppUserModelId;
+            ReconnectSession();
+        }
+        catch (COMException) { }
+    }
+
+    void UpdateSourceLabel()
+    {
+        if (session == null || manager == null) return;
+        string source = session.SourceAppUserModelId ?? "";
+        string display = source.Contains('!') ? source.Split('!')[0].Split('_')[0] :
+            Path.GetFileNameWithoutExtension(source);
+        int count;
+        try { count = manager.GetSessions().Count; }
+        catch (COMException) { count = 1; }
+        card.SetSource(string.IsNullOrWhiteSpace(display) ? source : display, count);
+    }
+
+    async Task SeekAsync(double fraction)
+    {
+        var current = session;
+        if (current == null) return;
+        try
+        {
+            var timeline = current.GetTimelineProperties();
+            var duration = timeline.EndTime - timeline.StartTime;
+            if (duration <= TimeSpan.Zero || duration > TimeSpan.FromDays(1)) return;
+            long ticks = timeline.StartTime.Ticks + (long)(duration.Ticks * Math.Clamp(fraction, 0, 1));
+            await current.TryChangePlaybackPositionAsync(ticks).AsTask();
+        }
         catch (Exception ex) when (ex is COMException or InvalidOperationException) { }
     }
 
@@ -184,6 +252,7 @@ sealed class MediaRail : IDisposable
         }
         manager = null;
         session = null;
+        selectedSourceId = null;
         requested = false;
     }
 
@@ -228,19 +297,29 @@ sealed class MediaRail : IDisposable
     sealed class MediaCard : Form
     {
         readonly Action toggle;
+        readonly Action cycleSource;
+        readonly Action<double> seek;
         string title = "", artist = "";
+        string source = "";
+        int sourceCount;
+        Bitmap? cover;
         bool playing;
+        bool seeking;
         double progress;
-        readonly Rectangle playArea = new(220, 23, 42, 42);
+        readonly Rectangle playArea = new(283, 27, 40, 40);
+        readonly Rectangle sourceArea = new(91, 77, 188, 23);
+        readonly Rectangle seekArea = new(16, 108, 308, 18);
 
-        public MediaCard(Action toggle)
+        public MediaCard(Action toggle, Action cycleSource, Action<double> seek)
         {
             this.toggle = toggle;
+            this.cycleSource = cycleSource;
+            this.seek = seek;
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             ShowInTaskbar = false;
             TopMost = true;
-            Size = new Size(280, 94);
+            Size = new Size(340, 130);
             BackColor = Color.FromArgb(27, 37, 54);
             DoubleBuffered = true;
             Opacity = 0.98;
@@ -251,11 +330,28 @@ sealed class MediaRail : IDisposable
 
         public void SetTrack(string name, string by, bool active, double value)
         {
+            if (seeking) value = progress;
             if (title == name && artist == by && playing == active && Math.Abs(progress - value) < 0.004) return;
             title = name;
             artist = by;
             playing = active;
             progress = value;
+            Invalidate();
+        }
+
+        public void SetSource(string value, int count)
+        {
+            if (source == value && sourceCount == count) return;
+            source = value;
+            sourceCount = count;
+            Invalidate();
+        }
+
+        public void SetCover(Bitmap? value)
+        {
+            var old = cover;
+            cover = value;
+            old?.Dispose();
             Invalidate();
         }
 
@@ -265,8 +361,35 @@ sealed class MediaRail : IDisposable
             get { var p = base.CreateParams; p.ExStyle |= 0x80 | 0x08000000; return p; }
         }
 
-        protected override void OnMouseMove(MouseEventArgs e) => Cursor = playArea.Contains(e.Location) ? Cursors.Hand : Cursors.Default;
-        protected override void OnMouseClick(MouseEventArgs e) { if (e.Button == MouseButtons.Left && playArea.Contains(e.Location)) toggle(); }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            Cursor = playArea.Contains(e.Location) || seekArea.Contains(e.Location) ||
+                (sourceCount > 1 && sourceArea.Contains(e.Location)) ? Cursors.Hand : Cursors.Default;
+            if (seeking) { progress = SeekFraction(e.X); Invalidate(); }
+        }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left && seekArea.Contains(e.Location))
+            { seeking = true; Capture = true; progress = SeekFraction(e.X); Invalidate(); }
+            base.OnMouseDown(e);
+        }
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (seeking)
+            {
+                seeking = false;
+                Capture = false;
+                seek(SeekFraction(e.X));
+            }
+            base.OnMouseUp(e);
+        }
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            if (playArea.Contains(e.Location)) toggle();
+            else if (sourceCount > 1 && sourceArea.Contains(e.Location)) cycleSource();
+        }
+        double SeekFraction(int x) => Math.Clamp((x - seekArea.Left) / (double)seekArea.Width, 0, 1);
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -280,26 +403,60 @@ sealed class MediaRail : IDisposable
             using var titleFont = new Font("Segoe UI Semibold", 10, FontStyle.Bold);
             using var artistFont = new Font("Segoe UI", 8.5f);
             var flags = TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter;
+            var coverBounds = new Rectangle(16, 19, 62, 62);
+            using (var coverShape = new GraphicsPath())
+            {
+                coverShape.AddRoundedRectangle(coverBounds, new Size(10, 10));
+                using var coverFill = new SolidBrush(Color.FromArgb(49, 68, 96));
+                e.Graphics.FillPath(coverFill, coverShape);
+                if (cover != null)
+                {
+                    var state = e.Graphics.Save();
+                    e.Graphics.SetClip(coverShape);
+                    e.Graphics.DrawImage(cover, coverBounds);
+                    e.Graphics.Restore(state);
+                }
+                else
+                {
+                    using var symbolFont = new Font("Segoe UI Symbol", 27);
+                    TextRenderer.DrawText(e.Graphics, "♫", symbolFont, coverBounds,
+                        Color.FromArgb(177, 205, 241), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                }
+            }
             TextRenderer.DrawText(e.Graphics, string.IsNullOrWhiteSpace(title) ? Localization.T("Now playing", "Wiedergabe") : title, titleFont,
-                new Rectangle(17, 16, 193, 26), Color.White, flags);
-            TextRenderer.DrawText(e.Graphics, artist, artistFont, new Rectangle(17, 43, 193, 21), Color.FromArgb(171, 193, 225), flags);
+                new Rectangle(91, 17, 183, 26), Color.White, flags);
+            TextRenderer.DrawText(e.Graphics, artist, artistFont, new Rectangle(91, 43, 183, 21), Color.FromArgb(171, 193, 225), flags);
+            using var sourceFill = new SolidBrush(Color.FromArgb(43, 64, 90));
+            using var sourceShape = new GraphicsPath();
+            sourceShape.AddRoundedRectangle(sourceArea, new Size(10, 10));
+            e.Graphics.FillPath(sourceFill, sourceShape);
+            TextRenderer.DrawText(e.Graphics, sourceCount > 1 ? $"{source}  ▾" : source, artistFont,
+                new Rectangle(sourceArea.X + 9, sourceArea.Y + 1, sourceArea.Width - 17, sourceArea.Height - 2),
+                Color.FromArgb(189, 213, 244), flags);
             using var controlFill = new SolidBrush(Color.FromArgb(57, 83, 119));
             e.Graphics.FillEllipse(controlFill, playArea);
             using var icon = new SolidBrush(Color.White);
             if (playing)
             {
-                e.Graphics.FillRectangle(icon, playArea.X + 14, playArea.Y + 12, 5, 18);
-                e.Graphics.FillRectangle(icon, playArea.X + 23, playArea.Y + 12, 5, 18);
+                e.Graphics.FillRectangle(icon, playArea.X + 13, playArea.Y + 11, 5, 18);
+                e.Graphics.FillRectangle(icon, playArea.X + 22, playArea.Y + 11, 5, 18);
             }
             else
             {
-                var points = new[] { new Point(playArea.X + 16, playArea.Y + 11), new Point(playArea.X + 16, playArea.Y + 31), new Point(playArea.X + 29, playArea.Y + 21) };
+                var points = new[] { new Point(playArea.X + 15, playArea.Y + 10), new Point(playArea.X + 15, playArea.Y + 30), new Point(playArea.X + 28, playArea.Y + 20) };
                 e.Graphics.FillPolygon(icon, points);
             }
             using var track = new SolidBrush(Color.FromArgb(64, 82, 109));
             using var elapsed = new SolidBrush(Color.FromArgb(148, 195, 255));
-            e.Graphics.FillRectangle(track, 17, 78, Width - 34, 3);
-            e.Graphics.FillRectangle(elapsed, 17, 78, (int)((Width - 34) * progress), 3);
+            e.Graphics.FillRectangle(track, seekArea.Left, 115, seekArea.Width, 4);
+            e.Graphics.FillRectangle(elapsed, seekArea.Left, 115, (int)(seekArea.Width * progress), 4);
+            e.Graphics.FillEllipse(elapsed, seekArea.Left + (int)(seekArea.Width * progress) - 3, 113, 8, 8);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { cover?.Dispose(); cover = null; }
+            base.Dispose(disposing);
         }
     }
 }

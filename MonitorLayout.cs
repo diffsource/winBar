@@ -91,7 +91,8 @@ internal static class MonitorLayouts
             appearance ? Math.Clamp(layout!.Style, 0, 5) : settings.Style,
             appearance ? layout!.Color : settings.Color,
             appearance ? layout!.AutoContrast : settings.AutoContrast,
-            appearance ? layout!.AppAccent : settings.AppAccent,
+            appearance ? layout!.AppAccent || settings.AppAccentColors.Count > 0 :
+                settings.AppAccent || settings.AppAccentColors.Count > 0,
             appearance ? layout!.ContextStyle : settings.ContextStyle,
             appearance ? Math.Clamp(layout!.MaximizedStyle, 0, 5) : settings.MaximizedStyle,
             layout?.ClockEnabled == true ? Math.Clamp(layout.ClockLayout, 0, 2) : settings.ClockLayout,

@@ -49,6 +49,7 @@ internal sealed class ThemePicker : UserControl
 
     private static string Description(ThemeDefinition theme) => theme.Id switch
     {
+        "pearl" => Localization.T("Soft glass for light Windows mode", "Weiches Glas für den hellen Windows-Modus"),
         "glass" => Localization.T("Cool smoked glass", "Kühles Rauchglas"),
         "glacier" => Localization.T("Soft frosted glass", "Weiches Milchglas"),
         "ink" => Localization.T("Dark, crisp gray", "Dunkles, klares Grau"),

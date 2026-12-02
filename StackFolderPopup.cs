@@ -8,23 +8,45 @@ sealed class StackFolderPopup : Form, IStackPopup
     readonly Rectangle anchor;
     readonly StackFolderPalette palette;
     readonly FlowLayoutPanel items;
+    readonly bool keyboardOpened;
     int closeGeneration;
 
     public Guid GroupId { get; }
 
-    public static StackFolderPopup ShowFor(AppStackGroup group, Settings settings, Rectangle anchor)
+    public static StackFolderPopup ShowFor(AppStackGroup group, Settings settings, Rectangle anchor,
+        bool keyboardOpened = false)
     {
-        var popup = new StackFolderPopup(group, StackFolderPalette.For(settings, group), anchor);
+        var popup = new StackFolderPopup(group, settings, StackFolderPalette.For(settings, group), anchor, keyboardOpened);
         popup.Show();
+        if (keyboardOpened)
+            (popup.Controls.OfType<TextBox>().FirstOrDefault() ??
+                popup.items.Controls.Cast<Control>().FirstOrDefault(control => control.TabStop))?.Focus();
         return popup;
     }
 
-    StackFolderPopup(AppStackGroup group, StackFolderPalette palette, Rectangle anchor)
+    StackFolderPopup(AppStackGroup group, Settings settings, StackFolderPalette palette, Rectangle anchor, bool keyboardOpened)
     {
         GroupId = group.Id;
         this.palette = palette;
         this.anchor = anchor;
-        var members = (group.Members ?? []).Take(12).ToArray();
+        this.keyboardOpened = keyboardOpened;
+        KeyPreview = true;
+        KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) Close(); };
+        if (keyboardOpened) Deactivate += (_, _) => Close();
+        // Discover only when the folder opens. No taskbar or process scan runs in the background.
+        var saved = (group.Members ?? []).Take(12).ToArray();
+        var runningIds = new HashSet<string>(TaskbarAppDiscovery.List().Where(app => app.Running)
+            .Select(app => app.AppId), StringComparer.OrdinalIgnoreCase);
+        var runningPaths = AppWindows.List().Select(window => window.Path)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        bool IsRunning(StackAppMember member) => runningIds.Contains(member.AppId) ||
+            (!string.IsNullOrWhiteSpace(member.LaunchPath) && runningPaths.Contains(member.LaunchPath));
+        var members = Math.Clamp(group.ContentMode, 0, 2) switch
+        {
+            1 => saved.Where(IsRunning).ToArray(),
+            2 => saved.OrderByDescending(IsRunning).ToArray(),
+            _ => saved
+        };
         bool compact = members.Length <= 4;
         Font = new Font("Segoe UI", 9.5f);
         Text = $"winBar · {group.Name}";
@@ -55,22 +77,66 @@ sealed class StackFolderPopup : Form, IStackPopup
         };
         Controls.Add(count);
 
+        TextBox? search = null;
+        if (!compact)
+        {
+            search = new TextBox
+            {
+                PlaceholderText = Localization.T("Find an app…", "App suchen…"),
+                BorderStyle = BorderStyle.None, BackColor = palette.Surface, ForeColor = palette.Text,
+                Font = new Font("Segoe UI", 10), Bounds = new Rectangle(19, 50, ClientSize.Width - 38, 29)
+            };
+            Controls.Add(search);
+        }
+
         items = new FlowLayoutPanel
         {
-            Bounds = new Rectangle(12, 46, ClientSize.Width - 24, ClientSize.Height - 57),
+            Bounds = new Rectangle(12, compact ? 46 : 84, ClientSize.Width - 24,
+                ClientSize.Height - (compact ? 57 : 95)),
             AutoScroll = !compact, WrapContents = !compact, FlowDirection = FlowDirection.LeftToRight,
             Margin = Padding.Empty, Padding = new Padding(3), BackColor = Color.Transparent
         };
         Controls.Add(items);
+        if (members.Length == 0)
+        {
+            items.Controls.Add(new Label
+            {
+                Text = Localization.T("No selected apps are running yet.", "Noch keine ausgewählte App läuft."),
+                ForeColor = palette.Text, TextAlign = ContentAlignment.MiddleCenter,
+                Size = new Size(items.ClientSize.Width - 9, items.ClientSize.Height - 8)
+            });
+        }
         foreach (var member in members)
         {
-            var tile = new FolderAppTile(member, palette, compact)
+            var tile = new FolderAppTile(member, palette, compact, IsRunning(member),
+                string.Equals(group.LastUsedAppId, member.AppId, StringComparison.OrdinalIgnoreCase))
             {
                 Size = compact ? new Size(82, 70) : new Size(182, 63),
                 Margin = compact ? new Padding(1, 0, 5, 0) : new Padding(1, 0, 7, 8)
             };
-            tile.Click += (_, _) => { OpenApp(member); Close(); };
+            tile.Click += (_, _) =>
+            {
+                if (OpenApp(member))
+                {
+                    var saved = settings.AppStacks.Groups.FirstOrDefault(item => item.Id == group.Id);
+                    if (saved != null && saved.LastUsedAppId != member.AppId)
+                    {
+                        saved.LastUsedAppId = member.AppId;
+                        try { settings.Save(); }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                    }
+                }
+                Close();
+            };
             items.Controls.Add(tile);
+        }
+        if (search != null)
+        {
+            search.TextChanged += (_, _) =>
+            {
+                foreach (var tile in items.Controls.OfType<FolderAppTile>())
+                    tile.Visible = tile.AppName.Contains(search.Text, StringComparison.CurrentCultureIgnoreCase);
+            };
         }
         using var shape = new GraphicsPath();
         shape.AddRoundedRectangle(new Rectangle(0, 0, Width, Height), new Size(compact ? 24 : 20, compact ? 24 : 20));
@@ -86,27 +152,29 @@ sealed class StackFolderPopup : Form, IStackPopup
         Location = new Point(x, Math.Clamp(y, area.Top + 8, area.Bottom - Height - 8));
     }
 
-    static void OpenApp(StackAppMember member)
+    static bool OpenApp(StackAppMember member)
     {
         try
         {
             // AppsFolder resolves packaged apps and ordinary taskbar AppIDs.
             Process.Start(new ProcessStartInfo($"shell:AppsFolder\\{member.AppId}") { UseShellExecute = true });
+            return true;
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            if (string.IsNullOrWhiteSpace(member.LaunchPath) || !File.Exists(member.LaunchPath)) return;
-            try { Process.Start(new ProcessStartInfo(member.LaunchPath) { UseShellExecute = true }); }
-            catch (Exception fallback) when (fallback is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+            if (string.IsNullOrWhiteSpace(member.LaunchPath) || !File.Exists(member.LaunchPath)) return false;
+            try { Process.Start(new ProcessStartInfo(member.LaunchPath) { UseShellExecute = true }); return true; }
+            catch (Exception fallback) when (fallback is System.ComponentModel.Win32Exception or InvalidOperationException) { return false; }
         }
     }
 
-    protected override bool ShowWithoutActivation => true;
+    protected override bool ShowWithoutActivation => !keyboardOpened;
 
     public void CancelClose() => closeGeneration++;
 
     public void ScheduleClose()
     {
+        if (keyboardOpened && ContainsFocus) return;
         int generation = ++closeGeneration;
         _ = CloseAfterGraceAsync(generation);
     }
@@ -136,14 +204,19 @@ sealed class StackFolderPopup : Form, IStackPopup
         readonly StackAppMember member;
         readonly StackFolderPalette palette;
         readonly bool compact;
+        readonly bool running;
+        readonly bool recent;
         readonly Icon? icon;
         bool hovering;
+        public string AppName => member.Name ?? "";
 
-        public FolderAppTile(StackAppMember member, StackFolderPalette palette, bool compact)
+        public FolderAppTile(StackAppMember member, StackFolderPalette palette, bool compact, bool running, bool recent)
         {
             this.member = member;
             this.palette = palette;
             this.compact = compact;
+            this.running = running;
+            this.recent = recent;
             AccessibleName = member.Name;
             TabStop = true;
             Cursor = Cursors.Hand;
@@ -189,6 +262,16 @@ sealed class StackFolderPopup : Form, IStackPopup
             var text = compact ? new Rectangle(5, 44, Width - 10, 21) : new Rectangle(57, 8, Width - 65, Height - 16);
             TextRenderer.DrawText(e.Graphics, member.Name ?? "", Font, text, palette.Text,
                 TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | (compact ? TextFormatFlags.HorizontalCenter : TextFormatFlags.Left));
+            if (running)
+            {
+                using var dot = new SolidBrush(palette.Folder);
+                e.Graphics.FillEllipse(dot, compact ? Width - 13 : Width - 15, compact ? 6 : (Height - 7) / 2, 7, 7);
+            }
+            if (recent)
+            {
+                using var marker = new SolidBrush(palette.Folder);
+                e.Graphics.FillRectangle(marker, 10, Height - 5, Width - 20, 2);
+            }
         }
 
         protected override void Dispose(bool disposing)
