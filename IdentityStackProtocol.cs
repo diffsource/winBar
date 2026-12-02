@@ -23,7 +23,7 @@ internal static class IdentityStackProtocol
         if (tapWindow == IntPtr.Zero || config.Groups.Count > 4) return false;
         using var buffer = new MemoryStream(8192);
         Span<byte> header = stackalloc byte[8];
-        BinaryPrimitives.WriteUInt32LittleEndian(header[..4], 2);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[..4], 3);
         BinaryPrimitives.WriteUInt32LittleEndian(header[4..], 4);
         buffer.Write(header);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -47,6 +47,7 @@ internal static class IdentityStackProtocol
                 BinaryPrimitives.WriteUInt16LittleEndian(appearance.Slice(4 + glyph * 2, 2), char.ToUpperInvariant(initial));
             }
             buffer.Write(appearance);
+            buffer.WriteByte(group?.OpenOnClick == true ? (byte)1 : (byte)0);
             foreach (var member in members)
             {
                 string id = member.AppId?.Trim() ?? "";

@@ -68,8 +68,8 @@ sealed class StackSettingsDialog : Form
         threshold.ValueChanged += (_, _) => draft.CompactAtPercent = (int)threshold.Value;
         options.Controls.Add(new Label
         {
-            Text = Localization.T("Drag one taskbar icon onto another to make a folder, or select apps below.\nHover opens the folder; Alt shows its taskbar buttons.",
-                "Ziehe ein Taskbar-Icon auf ein anderes oder wähle unten Apps aus.\nHover öffnet den Ordner; Alt zeigt seine Taskbar-Buttons."),
+            Text = Localization.T("Drag one taskbar icon onto another to make a folder, or select apps below.\nOpen each folder on hover or click; Alt shows its taskbar buttons.",
+                "Ziehe ein Taskbar-Icon auf ein anderes oder wähle unten Apps aus.\nWähle pro Ordner Hover oder Klick; Alt zeigt seine Taskbar-Buttons."),
             ForeColor = Color.FromArgb(80, 97, 122), Location = new Point(28, 76), Size = new Size(650, 72),
             Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top
         });
@@ -162,7 +162,7 @@ sealed class StackSettingsDialog : Form
 
     Control CreateCard(AppStackGroup group, int index)
     {
-        var card = new StackCard { Height = 286, Width = Math.Max(500, cards.ClientSize.Width - 65), Margin = new Padding(0, 0, 0, 11) };
+        var card = new StackCard { Height = 318, Width = Math.Max(500, cards.ClientSize.Width - 65), Margin = new Padding(0, 0, 0, 11) };
         card.Controls.Add(new Label
         {
             Text = $"{Localization.T("Stack", "Stapel")} {index + 1}", Font = new Font("Segoe UI Semibold", 11, FontStyle.Bold),
@@ -276,6 +276,13 @@ sealed class StackSettingsDialog : Form
             UpdatePaths(); preview.Invalidate();
         };
         card.Controls.Add(reorder);
+        var openOnClick = new CheckBox
+        {
+            Text = Localization.T("Open this folder on click", "Diesen Ordner per Klick öffnen"),
+            Checked = group.OpenOnClick, AutoSize = true, Location = new Point(18, 279)
+        };
+        openOnClick.CheckedChanged += (_, _) => group.OpenOnClick = openOnClick.Checked;
+        card.Controls.Add(openOnClick);
         card.Resize += (_, _) => remove.Left = card.Width - remove.Width - 10;
         return card;
     }

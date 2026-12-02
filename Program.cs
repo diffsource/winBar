@@ -676,7 +676,7 @@ class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         Icon = SystemIcons.Application;
         Controls.Add(settingsShell);
-        altButton = new AltSettingsButton(OpenWindow);
+        altButton = new AltSettingsButton(OpenWindow, ChooseFocusSession, ShowPowerQuickMenu);
         mediaRail = new MediaRail(this);
 
         Header("Aussehen");
@@ -1505,6 +1505,10 @@ class MainForm : Form
         var workspaces = new ModernButton { Text = "Arbeitsbereiche einrichten…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         workspaces.Click += (_, _) => { using var dialog = new WorkspaceManagerDialog(s); dialog.ShowDialog(this); };
         Add(workspaces);
+        var pairWindows = new ModernButton { Text = Localization.T("Pair two open windows…", "Zwei offene Fenster anordnen…"),
+            AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
+        pairWindows.Click += (_, _) => { using var dialog = new WindowPairDialog(); dialog.ShowDialog(this); };
+        Add(pairWindows);
         Add(new Label { Text = "Apps und Fensteranordnung auf Knopfdruck wiederherstellen. Kein Hintergrund-Scan.", AutoSize = true, ForeColor = SystemColors.GrayText });
 
         Header("Aktionen");
@@ -2053,6 +2057,46 @@ class MainForm : Form
         focusSessionEnd = DateTimeOffset.UtcNow + picker.Duration;
         nextVisualRefresh = nextMonitorRefresh = nextClockRefresh = 0;
         programHider.SetFocusLens(true, AltSettingsButton.AltDown, Taskbar.ForegroundWindow);
+    }
+
+    void ShowPowerQuickMenu()
+    {
+        var quickMenu = new ContextMenuStrip();
+        TrayMenuStyle.Apply(quickMenu);
+        quickMenu.Closed += (_, _) => quickMenu.Dispose();
+        var selected = PowerMode.Current();
+        foreach (var (mode, english, german) in new[]
+        {
+            (WindowsPowerMode.Efficiency, "Best efficiency", "Beste Energieeffizienz"),
+            (WindowsPowerMode.Balanced, "Balanced", "Ausbalanciert"),
+            (WindowsPowerMode.Performance, "Best performance", "Beste Leistung")
+        })
+        {
+            var choice = new ToolStripMenuItem(Localization.T(english, german))
+            {
+                Checked = selected == mode,
+                Enabled = selected != null
+            };
+            choice.Click += (_, _) =>
+            {
+                if (!PowerMode.Set(mode))
+                    MessageBox.Show(this, Localization.T("Windows could not change the power mode on this device.",
+                        "Windows konnte den Energiemodus auf diesem Gerät nicht ändern."), "winBar");
+            };
+            quickMenu.Items.Add(choice);
+        }
+        if (PowerMode.SamsungSettingsAvailable())
+        {
+            quickMenu.Items.Add(new ToolStripSeparator());
+            quickMenu.Items.Add(Localization.T("Samsung performance mode…", "Samsung-Leistungsmodus…"), null,
+                (_, _) =>
+                {
+                    try { Process.Start(new ProcessStartInfo("samsungsettings15:") { UseShellExecute = true }); }
+                    catch (System.ComponentModel.Win32Exception) { }
+                });
+        }
+        if (selected == null && !PowerMode.SamsungSettingsAvailable()) { quickMenu.Dispose(); return; }
+        quickMenu.Show(Cursor.Position);
     }
 
     void EndFocusSession()

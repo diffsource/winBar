@@ -8,6 +8,9 @@ sealed class AltSettingsButton : Form
 {
     const int VkAlt = 0x12;
     readonly Action openSettings;
+    readonly Action startFocus;
+    readonly Action showPower;
+    readonly ToolTip tips = new();
 
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out NativePoint point);
@@ -25,14 +28,16 @@ sealed class AltSettingsButton : Form
     }
     public static bool AltDown => GetAsyncKeyState(VkAlt) < 0;
 
-    public AltSettingsButton(Action openSettings)
+    public AltSettingsButton(Action openSettings, Action startFocus, Action showPower)
     {
         this.openSettings = openSettings;
+        this.startFocus = startFocus;
+        this.showPower = showPower;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
         TopMost = true;
-        Size = new Size(148, 36);
+        Size = new Size(198, 38);
         Cursor = Cursors.Hand;
         DoubleBuffered = true;
         Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
@@ -40,6 +45,7 @@ sealed class AltSettingsButton : Form
         using var outline = new GraphicsPath();
         outline.AddRoundedRectangle(new Rectangle(0, 0, Width, Height), new Size(12, 12));
         Region = new Region(outline);
+        tips.SetToolTip(this, Localization.T("Settings · Focus session · Power mode", "Einstellungen · Fokuszeit · Energiemodus"));
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -72,20 +78,49 @@ sealed class AltSettingsButton : Form
     {
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         using var shape = new GraphicsPath();
-        shape.AddRoundedRectangle(new Rectangle(1, 1, Width - 2, Height - 2), new Size(12, 12));
-        using var fill = new SolidBrush(Color.FromArgb(29, 36, 53));
-        using var border = new Pen(Color.FromArgb(111, 147, 207));
+        shape.AddRoundedRectangle(new Rectangle(1, 1, Width - 2, Height - 2), new Size(14, 14));
+        using var fill = new SolidBrush(Color.FromArgb(31, 39, 57));
+        using var border = new Pen(Color.FromArgb(99, 138, 187));
         e.Graphics.FillPath(fill, shape);
         e.Graphics.DrawPath(border, shape);
-        TextRenderer.DrawText(e.Graphics, Localization.T("⚙  Settings", "⚙  Einstellungen"), Font, ClientRectangle, Color.White,
+        using var separator = new Pen(Color.FromArgb(72, 94, 122));
+        e.Graphics.DrawLine(separator, 94, 8, 94, Height - 8);
+        e.Graphics.DrawLine(separator, 145, 8, 145, Height - 8);
+        var over = PointToClient(Cursor.Position);
+        int segment = over.X < 95 ? 0 : over.X < 146 ? 1 : 2;
+        if (ClientRectangle.Contains(over))
+        {
+            var hover = segment switch { 0 => new Rectangle(4, 4, 88, 30), 1 => new Rectangle(97, 4, 46, 30), _ => new Rectangle(148, 4, 46, 30) };
+            using var hoverPath = new GraphicsPath();
+            hoverPath.AddRoundedRectangle(hover, new Size(9, 9));
+            using var hoverBrush = new SolidBrush(Color.FromArgb(54, 91, 131));
+            e.Graphics.FillPath(hoverBrush, hoverPath);
+        }
+        TextRenderer.DrawText(e.Graphics, Localization.T("⚙  Settings", "⚙  Optionen"), Font,
+            new Rectangle(4, 3, 88, 31), Color.White,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(e.Graphics, "◉", Font, new Rectangle(97, 3, 46, 31), Color.White,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(e.Graphics, "⚡", Font, new Rectangle(148, 3, 46, 31), Color.White,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
     }
+
+    protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); Invalidate(); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); Invalidate(); }
 
     protected override void OnMouseClick(MouseEventArgs e)
     {
         if (e.Button != MouseButtons.Left) return;
         Hide();
-        openSettings();
+        if (e.X < 95) openSettings();
+        else if (e.X < 146) startFocus();
+        else showPower();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) tips.Dispose();
+        base.Dispose(disposing);
     }
 }
 

@@ -169,6 +169,7 @@ static uint32_t g_identityMask;
 static std::array<std::vector<std::wstring>, 4> g_identityGroups;
 static std::array<uint32_t, 4> g_identityColors{};
 static std::array<std::array<wchar_t, 4>, 4> g_identityGlyphs{};
+static std::array<uint8_t, 4> g_identityClickModes{};
 static bool g_stackRevealAll;
 static bool g_stackCollapseActive;
 static int g_hoveredStack = -1;
@@ -994,20 +995,23 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
             uint32_t version = 0, count = 0;
             std::memcpy(&version, cursor, 4); cursor += 4;
             std::memcpy(&count, cursor, 4); cursor += 4;
-            if (version != 2 || count != 4) return FALSE;
+            if (version != 3 || count != 4) return FALSE;
             std::array<std::vector<std::wstring>, 4> parsed;
             std::array<uint32_t, 4> parsedColors{};
             std::array<std::array<wchar_t, 4>, 4> parsedGlyphs{};
+            std::array<uint8_t, 4> parsedClickModes{};
             std::vector<std::wstring> seen;
             for (int slot = 0; slot < 4; slot++)
             {
                 auto& group = parsed[slot];
-                if (end - cursor < 14) return FALSE;
+                if (end - cursor < 15) return FALSE;
                 uint16_t members = 0;
                 std::memcpy(&members, cursor, 2); cursor += 2;
                 if (members != 0 && (members < 2 || members > 12)) return FALSE;
                 std::memcpy(&parsedColors[slot], cursor, 4); cursor += 4;
                 std::memcpy(parsedGlyphs[slot].data(), cursor, 8); cursor += 8;
+                parsedClickModes[slot] = *cursor++;
+                if (parsedClickModes[slot] > 1) return FALSE;
                 for (uint16_t i = 0; i < members; i++)
                 {
                     if (end - cursor < 2) return FALSE;
@@ -1032,6 +1036,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
                 g_identityGroups.swap(parsed);
                 g_identityColors = parsedColors;
                 g_identityGlyphs = parsedGlyphs;
+                g_identityClickModes = parsedClickModes;
                 if (g_hoveredStack >= 0)
                 {
                     receiver = g_hoverReceiver;
@@ -1409,6 +1414,11 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
                 }
                 ApplyHoverEffect(current, true);
                 if (current->stackIndex < 0) return;
+                {
+                    std::lock_guard lock(g_lock);
+                    if ((g_identityMask & (1u << current->stackIndex)) != 0 &&
+                        g_identityClickModes[current->stackIndex] != 0) return;
+                }
                 std::vector<std::shared_ptr<PinnedItem>> items;
                 HWND receiver = nullptr;
                 HWND previousReceiver = nullptr;
