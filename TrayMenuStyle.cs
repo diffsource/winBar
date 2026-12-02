@@ -55,6 +55,7 @@ internal static class TrayMenuStyle
         foreach (ToolStripItem item in items)
         {
             item.Padding = new Padding(9, 5, 11, 5);
+            item.ForeColor = colors.Foreground;
             if (item is ToolStripMenuItem child)
             {
                 child.DropDown.BackColor = colors.Background;
