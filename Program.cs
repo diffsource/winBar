@@ -1777,6 +1777,7 @@ class MainForm : Form
                 pinned.Checked = false;
                 favorites.SelectedIndex = 0;
                 focusLens.Checked = false;
+                wheelCycle.Checked = false;
                 s.HiddenPrograms = [];
                 s.PresentationHiddenPrograms = [];
                 s.AppStacks = new AppStackConfig();

@@ -15,6 +15,14 @@ internal static class WindowCycle
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr window, int command);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+
+    // SW_RESTORE would also un-maximize a maximized window, so only minimized windows are restored.
+    static void Bring(IntPtr window)
+    {
+        if (IsIconic(window)) ShowWindowAsync(window, 9); // SW_RESTORE
+        SetForegroundWindow(window);
+    }
 
     public static bool TryRead(IntPtr message, out IntPtr bar, out string appId, out int direction)
     {
@@ -76,8 +84,7 @@ internal static class WindowCycle
             .Select(window => window.Handle).ToArray();
         var target = Select(matching, GetForegroundWindow(), direction);
         if (target == IntPtr.Zero) return;
-        ShowWindowAsync(target, 9); // SW_RESTORE
-        SetForegroundWindow(target);
+        Bring(target);
     }
 
     public static bool ActivateMostRecent(string? path)
@@ -86,8 +93,7 @@ internal static class WindowCycle
         var target = AppWindows.List().FirstOrDefault(window =>
             string.Equals(window.Path, path, StringComparison.OrdinalIgnoreCase));
         if (target == null) return false;
-        ShowWindowAsync(target.Handle, 9);
-        SetForegroundWindow(target.Handle);
+        Bring(target.Handle);
         return true;
     }
 }
