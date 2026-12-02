@@ -10,7 +10,7 @@ This tracks the large set of ideas accepted for winBar. “Shipped” means the 
 | 04 | Density presets | Planned with the island layout. |
 | 05 | Width breakpoints | Planned with the island layout. |
 | 06 | Active-monitor contents | Partial; per-monitor layouts already select appearance, tray groups, pinned behavior and app folders. |
-| 07 | Auto-hide edge handle | Shipped, opt-in. A click-through cue appears only while Windows auto-hide has hidden a horizontal taskbar; no new timer runs. Native interaction still needs testing. |
+| 07 | Auto-hide edge handle | Shipped, opt-in. A click-through cue appears while Windows auto-hide has hidden a horizontal taskbar, including behind a normal maximized window; no new timer runs. Its hidden-state placement and transparent hit test were checked locally. Fullscreen suppression still needs interaction testing. |
 | 08 | Top or side dock | Planned; Windows taskbar positioning needs a safe fallback. |
 | 09 | Reorder folder apps | Shipped; drag and up/down controls in the folder editor. |
 | 10 | Merge and split folders | Partial; taskbar drag adds apps to a folder, and right-clicking an app in the open folder removes it. Removing from a two-app folder restores both native buttons. Folder-to-folder merge remains planned. |

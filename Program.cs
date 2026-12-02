@@ -62,6 +62,7 @@ static class Taskbar
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] static extern int GetWindowLong(IntPtr h, int index);
     [DllImport("dwmapi.dll")] static extern int DwmGetColorizationColor(out uint color, out bool opaqueBlend);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, string l, uint flags, uint timeout, out IntPtr res);
     [DllImport("shell32.dll")] static extern IntPtr SHAppBarMessage(uint msg, ref APPBARDATA d);
@@ -356,7 +357,22 @@ static class Taskbar
         var foreground = GetForegroundWindow();
         if (foreground == IntPtr.Zero || foreground == FindWindow("Shell_TrayWnd", null) || !GetWindowRect(foreground, out var r)) return false;
         var screen = (MonitorTaskbars.ScreenFor(bar) ?? Screen.FromRectangle(bar)).Bounds;
-        return r.Left <= screen.Left + 2 && r.Top <= screen.Top + 2 && r.Right >= screen.Right - 2 && r.Bottom >= screen.Bottom - 2;
+        return LooksFullscreen(Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom), screen,
+            IsZoomed(foreground), GetWindowLong(foreground, -16)); // GWL_STYLE
+    }
+
+    internal static bool LooksFullscreen(Rectangle window, Rectangle screen, bool maximized, int style)
+    {
+        if (window.Left > screen.Left + 2 || window.Top > screen.Top + 2 ||
+            window.Right < screen.Right - 2 || window.Bottom < screen.Bottom - 2) return false;
+        const int wsCaption = 0x00C00000;
+        // A normal maximized window extends its resize frame just past the
+        // monitor edge or retains a caption. F11 and borderless games usually
+        // remove that frame, even when Windows reports them as maximized.
+        bool ordinaryMaximized = maximized && (((style & wsCaption) == wsCaption) ||
+            window.Left < screen.Left - 2 || window.Top < screen.Top - 2 ||
+            window.Right > screen.Right + 2 || window.Bottom > screen.Bottom + 2);
+        return !ordinaryMaximized;
     }
 
     public static bool ActiveWindowMaximized => IsZoomed(GetForegroundWindow());

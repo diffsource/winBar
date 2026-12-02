@@ -1,3 +1,5 @@
+using System.Drawing;
+
 public sealed class AppStackTests
 {
     static AppStackGroup Range(int start, int count, bool enabled = true) => new() { Start = start, Count = count, Enabled = enabled };
@@ -114,6 +116,27 @@ public sealed class ThemeTests
     [Fact]
     public void Oversized_theme_file_is_rejected() =>
         Assert.Throws<InvalidDataException>(() => ThemePackage.Import(new string(' ', 17 * 1024)));
+}
+
+public sealed class FullscreenWindowTests
+{
+    static readonly Rectangle Screen = new(0, 0, 1280, 720);
+
+    [Fact]
+    public void Maximized_desktop_window_does_not_count_as_fullscreen()
+    {
+        Assert.False(Taskbar.LooksFullscreen(Rectangle.FromLTRB(-7, -7, 1288, 728), Screen,
+            maximized: true, style: 0x17cf0000));
+    }
+
+    [Fact]
+    public void Borderless_fullscreen_and_smaller_windows_are_distinguished()
+    {
+        Assert.True(Taskbar.LooksFullscreen(Screen, Screen, maximized: false, style: unchecked((int)0x90000000)));
+        Assert.True(Taskbar.LooksFullscreen(Screen, Screen, maximized: true, style: unchecked((int)0x90000000)));
+        Assert.False(Taskbar.LooksFullscreen(new Rectangle(0, 0, 1200, 700), Screen,
+            maximized: false, style: unchecked((int)0x90000000)));
+    }
 }
 
 public sealed class SceneRuleTests
