@@ -11,7 +11,15 @@ static class AppAccent
     static uint lastProcess;
     static int? lastColor;
 
-    public static int? ForegroundColor(IntPtr window)
+    public static void Invalidate()
+    {
+        cache.Clear();
+        lastProcess = 0;
+        lastColor = null;
+    }
+
+    public static int? ForegroundColor(IntPtr window, bool sampleIcon,
+        IReadOnlyDictionary<string, int>? overrides = null)
     {
         if (window == IntPtr.Zero) return null;
         GetWindowThreadProcessId(window, out uint pid);
@@ -19,7 +27,11 @@ static class AppAccent
         lastProcess = pid;
         if (pid == 0 || pid == (uint)Environment.ProcessId) return lastColor = null;
         if (cache.TryGetValue(pid, out var color)) return lastColor = color;
-        color = Sample(AppWindows.ProcessPath(pid));
+        var file = AppWindows.ProcessPath(pid);
+        if (file != null && overrides != null && overrides.TryGetValue(file, out int remembered))
+            color = remembered & 0xFFFFFF;
+        else
+            color = sampleIcon ? Sample(file) : null;
         if (cache.Count > 48) cache.Clear();
         cache[pid] = color;
         return lastColor = color;

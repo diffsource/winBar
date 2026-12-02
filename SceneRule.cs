@@ -11,11 +11,17 @@ internal sealed class SceneRule
     public TimeOnly? StartLocalTime { get; set; }
     public TimeOnly? EndLocalTime { get; set; }
     public int[]? DaysOfWeek { get; set; } // 0 = Sunday, 1 = Monday, ..., 6 = Saturday
+    public string? ForegroundAppPath { get; set; }
+    public bool FullscreenOnly { get; set; }
 
-    public bool Matches(DateTime localNow, int monitorCount, IReadOnlyCollection<string>? monitorDeviceNames = null)
+    public bool Matches(DateTime localNow, int monitorCount, IReadOnlyCollection<string>? monitorDeviceNames = null,
+        string? foregroundAppPath = null, bool isFullscreen = false)
     {
         if (!Enabled || Version != 1 || string.IsNullOrWhiteSpace(SceneId)) return false;
         if (monitorCount < Math.Max(1, MinMonitorCount) || monitorCount > (MaxMonitorCount ?? int.MaxValue)) return false;
+        if (FullscreenOnly && !isFullscreen) return false;
+        if (!string.IsNullOrWhiteSpace(ForegroundAppPath) &&
+            !string.Equals(ForegroundAppPath, foregroundAppPath, StringComparison.OrdinalIgnoreCase)) return false;
         if (!string.IsNullOrWhiteSpace(MonitorDeviceName) &&
             (monitorDeviceNames == null || !monitorDeviceNames.Contains(MonitorDeviceName, StringComparer.OrdinalIgnoreCase))) return false;
         if (StartLocalTime is not { } start || EndLocalTime is not { } end)
@@ -33,8 +39,9 @@ internal sealed class SceneRule
 internal static class SceneRuleEvaluator
 {
     public static SceneRule? Select(IEnumerable<SceneRule> rules, DateTime localNow, int monitorCount,
-        IReadOnlyCollection<string>? monitorDeviceNames = null) =>
-        rules.Where(rule => rule.Matches(localNow, monitorCount, monitorDeviceNames))
+        IReadOnlyCollection<string>? monitorDeviceNames = null, string? foregroundAppPath = null,
+        bool isFullscreen = false) =>
+        rules.Where(rule => rule.Matches(localNow, monitorCount, monitorDeviceNames, foregroundAppPath, isFullscreen))
             .OrderByDescending(rule => rule.Priority)
             .ThenByDescending(rule => rule.MinMonitorCount)
             .FirstOrDefault();

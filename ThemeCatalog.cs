@@ -18,6 +18,8 @@ internal static class ThemeCatalog
 {
     static readonly List<ThemeDefinition> themes =
     [
+        new("pearl", "Pearl", "Soft glass for light Windows mode", 3, unchecked((int)0xD6E4ECF5), false, false, 2,
+            Color.FromArgb(230, 238, 248), Color.FromArgb(177, 200, 225), Color.FromArgb(60, 98, 148)),
         new("glass", "Glass", "Cool smoked glass", 4, unchecked((int)0xA02A405A), false, true, 2,
             Color.FromArgb(39, 56, 78), Color.FromArgb(134, 165, 197), Color.FromArgb(154, 198, 246)),
         new("glacier", "Glacier", "Soft frosted glass", 3, unchecked((int)0xB05D7895), false, true, 2,
@@ -46,7 +48,7 @@ internal static class ThemeCatalog
         All.FirstOrDefault(theme => string.Equals(theme.Id, id, StringComparison.OrdinalIgnoreCase));
 
     public static ThemeDefinition? Match(Settings settings) => All.FirstOrDefault(theme =>
-        !settings.AppAccent &&
+        !settings.AppAccent && !settings.WallpaperAccent &&
         settings.Style == theme.Style &&
         settings.Color == theme.Color &&
         settings.AutoContrast == theme.AutoContrast &&
@@ -59,6 +61,7 @@ internal static class ThemeCatalog
         settings.Color = theme.Color;
         settings.AutoContrast = theme.AutoContrast;
         settings.AppAccent = false;
+        settings.WallpaperAccent = false;
         settings.ContextStyle = theme.ContextStyle;
         settings.MaximizedStyle = theme.MaximizedStyle;
     }

@@ -68,8 +68,8 @@ sealed class StackSettingsDialog : Form
         threshold.ValueChanged += (_, _) => draft.CompactAtPercent = (int)threshold.Value;
         options.Controls.Add(new Label
         {
-            Text = Localization.T("Drag one taskbar icon onto another to make a stack, or select apps below.\nHover the stack to reveal its members; Alt reveals them too.",
-                "Ziehe ein Taskbar-Icon auf ein anderes oder wähle unten Apps aus.\nHover zeigt die Mitglieder des Stapels; Alt zeigt sie ebenfalls."),
+            Text = Localization.T("Drag one taskbar icon onto another to make a folder, or select apps below.\nOpen each folder on hover or click; Alt shows its taskbar buttons.",
+                "Ziehe ein Taskbar-Icon auf ein anderes oder wähle unten Apps aus.\nWähle pro Ordner Hover oder Klick; Alt zeigt seine Taskbar-Buttons."),
             ForeColor = Color.FromArgb(80, 97, 122), Location = new Point(28, 76), Size = new Size(650, 72),
             Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top
         });
@@ -132,6 +132,7 @@ sealed class StackSettingsDialog : Form
         draft.Groups.Add(new AppStackGroup
         {
             Name = $"{Localization.T("Stack", "Stapel")} {draft.Groups.Count + 1}",
+            ContentMode = 2,
             Members = members,
             LaunchPaths = members.Select(member => member.LaunchPath).OfType<string>()
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToList()
@@ -161,7 +162,7 @@ sealed class StackSettingsDialog : Form
 
     Control CreateCard(AppStackGroup group, int index)
     {
-        var card = new StackCard { Height = 174, Width = Math.Max(500, cards.ClientSize.Width - 65), Margin = new Padding(0, 0, 0, 11) };
+        var card = new StackCard { Height = 318, Width = Math.Max(500, cards.ClientSize.Width - 65), Margin = new Padding(0, 0, 0, 11) };
         card.Controls.Add(new Label
         {
             Text = $"{Localization.T("Stack", "Stapel")} {index + 1}", Font = new Font("Segoe UI Semibold", 11, FontStyle.Bold),
@@ -195,6 +196,7 @@ sealed class StackSettingsDialog : Form
         }
         UpdatePaths();
         card.Controls.Add(paths);
+        ModernButton? reorder = null;
         var choose = new ModernButton { Text = Localization.T("Choose taskbar apps…", "Taskbar-Apps wählen…"), Location = new Point(18, 105), Size = new Size(190, 34), FlatStyle = FlatStyle.Flat };
         choose.FlatAppearance.BorderColor = Color.FromArgb(167, 190, 221);
         choose.Click += (_, _) =>
@@ -205,16 +207,82 @@ sealed class StackSettingsDialog : Form
             group.LaunchPaths = group.Members.Select(member => member.LaunchPath).OfType<string>()
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             UpdatePaths();
+            if (reorder != null) reorder.Enabled = group.Members.Count >= 2;
             preview.Invalidate();
             ValidateDraft();
         };
         card.Controls.Add(choose);
+        var colorButton = new ModernButton
+        {
+            Text = Localization.T("Folder color…", "Ordnerfarbe…"),
+            Location = new Point(247, 105), Size = new Size(155, 34), FlatStyle = FlatStyle.Flat
+        };
+        void RefreshColor()
+        {
+            colorButton.BackColor = group.FolderColor is int rgb ? Color.FromArgb(rgb) : Color.FromArgb(67, 94, 132);
+            colorButton.ForeColor = Color.White;
+        }
+        colorButton.Click += (_, _) =>
+        {
+            using var picker = new ColorDialog { FullOpen = true, Color = group.FolderColor is int rgb ? Color.FromArgb(rgb) : Color.FromArgb(67, 94, 132) };
+            if (picker.ShowDialog(this) != DialogResult.OK) return;
+            group.FolderColor = Color.FromArgb(255, picker.Color).ToArgb();
+            RefreshColor(); preview.Invalidate();
+        };
+        RefreshColor();
+        card.Controls.Add(colorButton);
+        var automaticColor = new ModernButton
+        {
+            Text = Localization.T("Auto", "Auto"), Location = new Point(410, 105), Size = new Size(70, 34), FlatStyle = FlatStyle.Flat
+        };
+        automaticColor.Click += (_, _) => { group.FolderColor = null; RefreshColor(); preview.Invalidate(); };
+        card.Controls.Add(automaticColor);
+        card.Controls.Add(Caption(Localization.T("Folder contents", "Ordnerinhalt"), 18, 147));
+        var contentMode = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(18, 166), Width = 210
+        };
+        contentMode.Items.AddRange([
+            Localization.T("Favorites · always available", "Favoriten · immer verfügbar"),
+            Localization.T("Running apps · only when open", "Laufende Apps · nur wenn offen"),
+            Localization.T("Mixed · running first", "Gemischt · laufende zuerst")
+        ]);
+        contentMode.SelectedIndex = Math.Clamp(group.ContentMode, 0, 2);
+        contentMode.SelectedIndexChanged += (_, _) => group.ContentMode = contentMode.SelectedIndex;
+        card.Controls.Add(contentMode);
         card.Controls.Add(new Label
         {
-            Text = Localization.T("The first app stays visible. Hover or hold Alt for the others.",
-                "Die erste App bleibt sichtbar. Hover oder Alt zeigt die übrigen."),
-            ForeColor = Color.FromArgb(107, 122, 142), Location = new Point(18, 143), Size = new Size(500, 23)
+            Text = Localization.T("Running: open apps only. Mixed: open apps first.",
+                "Laufend: nur offene Apps. Gemischt: offene zuerst."),
+            ForeColor = Color.FromArgb(107, 122, 142), Location = new Point(247, 169), Size = new Size(290, 42)
         });
+        card.Controls.Add(Caption(Localization.T("Folder shortcut", "Ordnerkürzel"), 247, 215));
+        var shortcut = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
+            Location = new Point(247, 237), Width = 190 };
+        shortcut.Items.Add(Localization.T("Off", "Aus"));
+        for (int function = 1; function <= 12; function++)
+            shortcut.Items.Add(Localization.T($"Ctrl + Alt + F{function}", $"Strg + Alt + F{function}"));
+        shortcut.SelectedIndex = Math.Clamp(group.ShortcutFunctionKey, 0, 12);
+        shortcut.SelectedIndexChanged += (_, _) => { group.ShortcutFunctionKey = shortcut.SelectedIndex; ValidateDraft(); };
+        card.Controls.Add(shortcut);
+        reorder = new ModernButton { Text = Localization.T("Arrange folder apps…", "Ordner-Apps anordnen…"),
+            Location = new Point(18, 237), Size = new Size(190, 31), FlatStyle = FlatStyle.Flat,
+            Enabled = group.Members.Count >= 2 };
+        reorder.Click += (_, _) =>
+        {
+            using var dialog = new StackMemberOrderDialog(group.Members);
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            group.Members = dialog.OrderedMembers;
+            UpdatePaths(); preview.Invalidate();
+        };
+        card.Controls.Add(reorder);
+        var openOnClick = new CheckBox
+        {
+            Text = Localization.T("Open this folder on click", "Diesen Ordner per Klick öffnen"),
+            Checked = group.OpenOnClick, AutoSize = true, Location = new Point(18, 279)
+        };
+        openOnClick.CheckedChanged += (_, _) => group.OpenOnClick = openOnClick.Checked;
+        card.Controls.Add(openOnClick);
         card.Resize += (_, _) => remove.Left = card.Width - remove.Width - 10;
         return card;
     }
@@ -288,7 +356,9 @@ sealed class StackSettingsDialog : Form
                 {
                     using var pill = new GraphicsPath();
                     pill.AddRoundedRectangle(new Rectangle(x, 9, 59, 38), new Size(13, 13));
-                    using var pillFill = new SolidBrush(group.Enabled ? Color.FromArgb(90, 117, 153) : Color.FromArgb(72, 86, 110));
+                    using var pillFill = new SolidBrush(group.Enabled
+                        ? group.FolderColor is int rgb ? Color.FromArgb(rgb) : Color.FromArgb(90, 117, 153)
+                        : Color.FromArgb(72, 86, 110));
                     e.Graphics.FillPath(pillFill, pill);
                     using var pillEdge = new Pen(Color.FromArgb(141, 175, 217));
                     e.Graphics.DrawPath(pillEdge, pill);

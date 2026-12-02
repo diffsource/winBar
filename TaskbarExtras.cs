@@ -7,30 +7,40 @@ using System.Text;
 sealed class AltSettingsButton : Form
 {
     const int VkAlt = 0x12;
-    const int VkControl = 0x11;
-    const int VkS = 0x53;
     readonly Action openSettings;
+    readonly Action startFocus;
+    readonly Action showPower;
+    readonly ToolTip tips = new();
+    long nextAudioRead;
+    int? volumePercent;
+    bool? microphoneMuted;
 
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out NativePoint point);
     [StructLayout(LayoutKind.Sequential)] struct NativePoint { public int X, Y; }
 
-    public static bool OpenHotkeyDown => GetAsyncKeyState(VkControl) < 0 && GetAsyncKeyState(VkAlt) < 0 && GetAsyncKeyState(VkS) < 0;
-    public static bool PresentationHotkeyDown => GetAsyncKeyState(VkControl) < 0 && GetAsyncKeyState(VkAlt) < 0 && GetAsyncKeyState(0x50) < 0;
-    public static bool FolderHotkeyDown => GetAsyncKeyState(VkControl) < 0 && GetAsyncKeyState(VkAlt) < 0 && GetAsyncKeyState(0x4F) < 0;
-    public static bool AltDown => GetAsyncKeyState(VkAlt) < 0;
-    public static int ProfileHotkey => GetAsyncKeyState(VkControl) < 0 && AltDown
-        ? GetAsyncKeyState(0x31) < 0 ? 1 : GetAsyncKeyState(0x32) < 0 ? 2 : 0
-        : 0;
+    public static bool HotkeyDown(HotkeyChord chord) => HotkeyDown(chord.Modifiers, chord.Key);
 
-    public AltSettingsButton(Action openSettings)
+    public static bool HotkeyDown(int modifiers, int key)
+    {
+        bool ctrl = GetAsyncKeyState(0x11) < 0;
+        bool alt = GetAsyncKeyState(VkAlt) < 0;
+        bool shift = GetAsyncKeyState(0x10) < 0;
+        return ctrl == ((modifiers & 1) != 0) && alt == ((modifiers & 2) != 0) &&
+            shift == ((modifiers & 4) != 0) && GetAsyncKeyState(key) < 0;
+    }
+    public static bool AltDown => GetAsyncKeyState(VkAlt) < 0;
+
+    public AltSettingsButton(Action openSettings, Action startFocus, Action showPower)
     {
         this.openSettings = openSettings;
+        this.startFocus = startFocus;
+        this.showPower = showPower;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
         TopMost = true;
-        Size = new Size(148, 36);
+        Size = new Size(294, 38);
         Cursor = Cursors.Hand;
         DoubleBuffered = true;
         Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
@@ -38,6 +48,8 @@ sealed class AltSettingsButton : Form
         using var outline = new GraphicsPath();
         outline.AddRoundedRectangle(new Rectangle(0, 0, Width, Height), new Size(12, 12));
         Region = new Region(outline);
+        tips.SetToolTip(this, Localization.T("Settings · Focus · Power · Sound · Microphone",
+            "Einstellungen · Fokus · Energie · Ton · Mikrofon"));
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -56,6 +68,7 @@ sealed class AltSettingsButton : Form
         if (Visible)
         {
             if (taskbar == Rectangle.Empty && !hoverArea.Contains(point)) Hide();
+            else RefreshAudio();
             return; // Keep the button still while the pointer moves onto it.
         }
         if (GetAsyncKeyState(VkAlt) >= 0 || taskbar == Rectangle.Empty) return;
@@ -64,26 +77,120 @@ sealed class AltSettingsButton : Form
         int y = taskbar.Top >= screen.Top + screen.Height / 2 ? taskbar.Top - Height - 8 : taskbar.Bottom + 8;
         Location = new Point(x, y);
         Show();
+        nextAudioRead = 0;
+        RefreshAudio();
+    }
+
+    void RefreshAudio()
+    {
+        if (Environment.TickCount64 < nextAudioRead) return;
+        nextAudioRead = Environment.TickCount64 + 2000;
+        int? nextVolume = AudioEndpointControl.OutputVolumePercent();
+        bool? nextMute = AudioEndpointControl.MicrophoneMuted();
+        if (nextVolume == volumePercent && nextMute == microphoneMuted) return;
+        volumePercent = nextVolume;
+        microphoneMuted = nextMute;
+        Invalidate();
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         using var shape = new GraphicsPath();
-        shape.AddRoundedRectangle(new Rectangle(1, 1, Width - 2, Height - 2), new Size(12, 12));
-        using var fill = new SolidBrush(Color.FromArgb(29, 36, 53));
-        using var border = new Pen(Color.FromArgb(111, 147, 207));
+        shape.AddRoundedRectangle(new Rectangle(1, 1, Width - 2, Height - 2), new Size(14, 14));
+        using var fill = new SolidBrush(Color.FromArgb(31, 39, 57));
+        using var border = new Pen(Color.FromArgb(99, 138, 187));
         e.Graphics.FillPath(fill, shape);
         e.Graphics.DrawPath(border, shape);
-        TextRenderer.DrawText(e.Graphics, Localization.T("⚙  Settings", "⚙  Einstellungen"), Font, ClientRectangle, Color.White,
+        using var separator = new Pen(Color.FromArgb(72, 94, 122));
+        e.Graphics.DrawLine(separator, 94, 8, 94, Height - 8);
+        e.Graphics.DrawLine(separator, 145, 8, 145, Height - 8);
+        e.Graphics.DrawLine(separator, 196, 8, 196, Height - 8);
+        e.Graphics.DrawLine(separator, 245, 8, 245, Height - 8);
+        var over = PointToClient(Cursor.Position);
+        int segment = over.X < 95 ? 0 : over.X < 146 ? 1 : over.X < 197 ? 2 : over.X < 246 ? 3 : 4;
+        if (ClientRectangle.Contains(over))
+        {
+            var hover = segment switch
+            {
+                0 => new Rectangle(4, 4, 88, 30), 1 => new Rectangle(97, 4, 46, 30),
+                2 => new Rectangle(148, 4, 46, 30), 3 => new Rectangle(199, 4, 44, 30),
+                _ => new Rectangle(248, 4, 42, 30)
+            };
+            using var hoverPath = new GraphicsPath();
+            hoverPath.AddRoundedRectangle(hover, new Size(9, 9));
+            using var hoverBrush = new SolidBrush(Color.FromArgb(54, 91, 131));
+            e.Graphics.FillPath(hoverBrush, hoverPath);
+        }
+        TextRenderer.DrawText(e.Graphics, Localization.T("⚙  Settings", "⚙  Optionen"), Font,
+            new Rectangle(4, 3, 88, 31), Color.White,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(e.Graphics, "◉", Font, new Rectangle(97, 3, 46, 31), Color.White,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(e.Graphics, "⚡", Font, new Rectangle(148, 3, 46, 31), Color.White,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        using var small = new Font("Segoe UI", 8, FontStyle.Bold);
+        TextRenderer.DrawText(e.Graphics, volumePercent is int percent ? $"{percent}%" : "VOL", small,
+            new Rectangle(199, 3, 44, 31), Color.White,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(e.Graphics, "MIC", small, new Rectangle(248, 3, 42, 31), Color.White,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        if (microphoneMuted is bool muted)
+        {
+            using var dot = new SolidBrush(muted ? Color.FromArgb(245, 116, 121) : Color.FromArgb(96, 220, 171));
+            e.Graphics.FillEllipse(dot, Width - 11, 6, 5, 5);
+        }
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        string tip = e.X < 95 ? Localization.T("Open settings", "Einstellungen öffnen") :
+            e.X < 146 ? Localization.T("Start a focus session", "Fokuszeit starten") :
+            e.X < 197 ? Localization.T("Choose power mode", "Energiemodus wählen") :
+            e.X < 246 ? Localization.T("Scroll to change volume · Click for sound settings", "Scrollen für Lautstärke · Klick für Toneinstellungen") :
+            microphoneMuted is null ? Localization.T("No default microphone found", "Kein Standardmikrofon gefunden") :
+            microphoneMuted is true ? Localization.T("Microphone muted · Click to unmute", "Mikrofon stumm · Klick zum Aktivieren") :
+            Localization.T("Microphone active · Click to mute", "Mikrofon aktiv · Klick zum Stummschalten");
+        tips.SetToolTip(this, tip);
+        Invalidate();
+    }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); Invalidate(); }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        if (e.X is < 197 or >= 246) return;
+        volumePercent = AudioEndpointControl.AdjustOutput(e.Delta > 0 ? 5 : -5);
+        nextAudioRead = Environment.TickCount64 + 2000;
+        Invalidate();
     }
 
     protected override void OnMouseClick(MouseEventArgs e)
     {
         if (e.Button != MouseButtons.Left) return;
+        if (e.X >= 246)
+        {
+            microphoneMuted = AudioEndpointControl.ToggleMicrophone();
+            nextAudioRead = Environment.TickCount64 + 2000;
+            Invalidate();
+            return;
+        }
         Hide();
-        openSettings();
+        if (e.X < 95) openSettings();
+        else if (e.X < 146) startFocus();
+        else if (e.X < 197) showPower();
+        else
+        {
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:sound") { UseShellExecute = true }); }
+            catch (System.ComponentModel.Win32Exception) { }
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) tips.Dispose();
+        base.Dispose(disposing);
     }
 }
 
@@ -96,6 +203,14 @@ sealed class DesignClock : IDisposable
 
     readonly List<ClockPill> pills = [];
     readonly Dictionary<string, TimeZoneInfo?> zones = new(StringComparer.OrdinalIgnoreCase);
+    List<TimeZoneInfo> worldZones = [];
+
+    public void SetWorldZones(IEnumerable<string> ids)
+    {
+        worldZones = ids.Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.OrdinalIgnoreCase).Take(2)
+            .Select(FindZone).OfType<TimeZoneInfo>().ToList();
+    }
 
     public void Update(int layout, bool primaryOnly, string? secondTimeZoneId = null, string? secondTimeZoneLabel = null)
     {
@@ -123,6 +238,7 @@ sealed class DesignClock : IDisposable
             var bounds = ClockBounds(bar, screen, EffectiveDpi(bar), config.Layout);
             pill.Configure(config.Layout, bounds);
             pill.SetSecondZone(FindZone(config.SecondaryTimeZoneId), config.SecondaryTimeZoneLabel);
+            pill.SetWorldZones(worldZones);
             pill.RefreshTime();
             if (!pill.Visible) pill.Show();
             pill.UpdateHover(bar);
@@ -180,6 +296,7 @@ sealed class DesignClock : IDisposable
         int layout = 2;
         TimeZoneInfo? secondZone;
         string? secondZoneLabel;
+        IReadOnlyList<TimeZoneInfo> worldZones = [];
         ClockHoverCard? hoverCard;
 
         public ClockPill()
@@ -237,20 +354,28 @@ sealed class DesignClock : IDisposable
             if (secondZone == zone && secondZoneLabel == label) return;
             secondZone = zone;
             secondZoneLabel = label;
-            if (zone == null) { hoverCard?.Hide(); return; }
-            hoverCard?.SetZone(zone, label);
+            hoverCard?.Invalidate();
         }
+
+        public void SetWorldZones(IReadOnlyList<TimeZoneInfo> zones) => worldZones = zones;
 
         public void UpdateHover(Rectangle bar)
         {
-            if (secondZone == null) { hoverCard?.Hide(); return; }
             var cursor = Cursor.Position;
             if (!Bounds.Contains(cursor) && (hoverCard == null || !hoverCard.Visible || !hoverCard.Bounds.Contains(cursor)))
             {
                 hoverCard?.Hide();
                 return;
             }
-            hoverCard ??= new ClockHoverCard(secondZone, secondZoneLabel);
+            var battery = SystemInformation.PowerStatus;
+            bool hasBattery = (battery.BatteryChargeStatus & BatteryChargeStatus.NoSystemBattery) == 0;
+            var remotes = new List<(TimeZoneInfo Zone, string? Label)>();
+            if (secondZone != null) remotes.Add((secondZone, secondZoneLabel));
+            foreach (var zone in worldZones)
+                if (!remotes.Any(item => item.Zone.Id == zone.Id)) remotes.Add((zone, null));
+            if (remotes.Count == 0 && !hasBattery) { hoverCard?.Hide(); return; }
+            hoverCard ??= new ClockHoverCard();
+            hoverCard.SetRows(remotes, hasBattery);
             var screen = Screen.FromRectangle(bar).Bounds;
             hoverCard.Configure(EffectiveDpi(bar), screen);
             int x = Math.Clamp(Right - hoverCard.Width, screen.Left + 8, screen.Right - hoverCard.Width - 8);
@@ -299,19 +424,18 @@ sealed class DesignClock : IDisposable
     sealed class ClockHoverCard : Form
     {
         static readonly CultureInfo German = CultureInfo.GetCultureInfo("de-DE");
-        TimeZoneInfo zone;
-        string? label;
+        IReadOnlyList<(TimeZoneInfo Zone, string? Label)> remoteZones = [];
+        bool showBattery;
+        int baseHeight = 95;
 
-        public ClockHoverCard(TimeZoneInfo zone, string? label)
+        public ClockHoverCard()
         {
-            this.zone = zone;
-            this.label = label;
             AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             ShowInTaskbar = false;
             TopMost = true;
-            Size = new Size(220, 104);
+            Size = new Size(250, baseHeight);
             BackColor = Color.FromArgb(27, 37, 54);
             DoubleBuffered = true;
             Opacity = 0.98;
@@ -321,8 +445,8 @@ sealed class DesignClock : IDisposable
         public void Configure(int dpi, Rectangle screen)
         {
             double scale = Math.Min(Math.Clamp(dpi, 96, 384) / 96.0,
-                Math.Min((screen.Width - 16.0) / 220, (screen.Height - 16.0) / 104));
-            var size = new Size((int)Math.Round(220 * scale), (int)Math.Round(104 * scale));
+                Math.Min((screen.Width - 16.0) / 250, (screen.Height - 16.0) / baseHeight));
+            var size = new Size((int)Math.Round(250 * scale), (int)Math.Round(baseHeight * scale));
             if (Size == size) return;
             Size = size;
             UpdateRegion();
@@ -331,7 +455,7 @@ sealed class DesignClock : IDisposable
 
         void UpdateRegion()
         {
-            int radius = Math.Max(4, (int)Math.Round(16 * Width / 220f));
+            int radius = Math.Max(4, (int)Math.Round(16 * Width / 250f));
             using var shape = new GraphicsPath();
             shape.AddRoundedRectangle(new Rectangle(0, 0, Width, Height), new Size(radius, radius));
             var old = Region;
@@ -339,10 +463,13 @@ sealed class DesignClock : IDisposable
             old?.Dispose();
         }
 
-        public void SetZone(TimeZoneInfo value, string? displayLabel)
+        public void SetRows(IReadOnlyList<(TimeZoneInfo Zone, string? Label)> zones, bool battery)
         {
-            zone = value;
-            label = displayLabel;
+            if (showBattery == battery && remoteZones.SequenceEqual(zones)) return;
+            remoteZones = zones;
+            showBattery = battery;
+            int height = 50 + (1 + zones.Count + (battery ? 1 : 0)) * 43;
+            if (baseHeight != height) { baseHeight = height; Height = height; UpdateRegion(); }
             Invalidate();
         }
 
@@ -354,7 +481,7 @@ sealed class DesignClock : IDisposable
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            float scale = Width / 220f;
+            float scale = Width / 250f;
             Rectangle Rect(float x, float y, float width, float height) => new(
                 (int)Math.Round(x * scale), (int)Math.Round(y * scale),
                 (int)Math.Round(width * scale), (int)Math.Round(height * scale));
@@ -366,19 +493,39 @@ sealed class DesignClock : IDisposable
             e.Graphics.FillPath(fill, shape);
             e.Graphics.DrawPath(border, shape);
             using var line = new Pen(Color.FromArgb(62, 82, 111));
-            e.Graphics.DrawLine(line, 18 * scale, 52 * scale, Width - 18 * scale, 52 * scale);
             using var nameFont = new Font("Segoe UI", 12f * scale, FontStyle.Regular, GraphicsUnit.Pixel);
             using var timeFont = new Font("Segoe UI Semibold", 17.3f * scale, FontStyle.Bold, GraphicsUnit.Pixel);
-            var local = DateTimeOffset.Now;
-            var remote = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, zone);
+            using var headingFont = new Font("Segoe UI Semibold", 10f * scale, FontStyle.Bold, GraphicsUnit.Pixel);
             var flags = TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter;
-            TextRenderer.DrawText(e.Graphics, Localization.IsGerman ? "Hier" : "Here", nameFont, Rect(16, 12, 123, 28), Color.FromArgb(171, 193, 225), flags);
-            TextRenderer.DrawText(e.Graphics, local.ToString("HH:mm", German), timeFont, Rect(141, 10, 63, 29), Color.White,
-                TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-            TextRenderer.DrawText(e.Graphics, string.IsNullOrWhiteSpace(label) ? zone.StandardName : label, nameFont,
-                Rect(16, 62, 123, 28), Color.FromArgb(171, 193, 225), flags);
-            TextRenderer.DrawText(e.Graphics, remote.ToString("HH:mm", German), timeFont, Rect(141, 60, 63, 29), Color.White,
-                TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(e.Graphics, Localization.IsGerman ? "WELTZEIT" : "WORLD TIME", headingFont,
+                Rect(17, 12, 216, 18), Color.FromArgb(125, 162, 211), flags);
+            void DrawRow(int row, string label, string value)
+            {
+                int y = 39 + row * 43;
+                if (row > 0) e.Graphics.DrawLine(line, 17 * scale, (y - 4) * scale, Width - 17 * scale, (y - 4) * scale);
+                TextRenderer.DrawText(e.Graphics, label, nameFont, Rect(17, y, 150, 30), Color.FromArgb(177, 201, 231), flags);
+                TextRenderer.DrawText(e.Graphics, value, timeFont, Rect(172, y, 60, 30), Color.White,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            }
+            DrawRow(0, Localization.IsGerman ? "Hier" : "Here", DateTime.Now.ToString("HH:mm", German));
+            for (int i = 0; i < remoteZones.Count; i++)
+            {
+                var (zone, label) = remoteZones[i];
+                var remote = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, zone);
+                DrawRow(i + 1, string.IsNullOrWhiteSpace(label) ? zone.StandardName : label,
+                    remote.ToString("HH:mm", German));
+            }
+            if (showBattery)
+            {
+                var battery = SystemInformation.PowerStatus;
+                int percent = (int)Math.Round(Math.Clamp(battery.BatteryLifePercent, 0, 1) * 100);
+                string detail = battery.PowerLineStatus == PowerLineStatus.Online
+                    ? (Localization.IsGerman ? "Lädt" : "Charging")
+                    : battery.BatteryLifeRemaining > 0
+                        ? $"{battery.BatteryLifeRemaining / 3600}h {(battery.BatteryLifeRemaining / 60) % 60}m"
+                        : (Localization.IsGerman ? "Akku" : "Battery");
+                DrawRow(remoteZones.Count + 1, detail, $"{percent}%");
+            }
         }
     }
 }
@@ -444,6 +591,13 @@ static class AppWindows
             return null;
         }
         finally { CloseHandle(process); }
+    }
+
+    public static string? ForegroundPath(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return null;
+        GetWindowThreadProcessId(hwnd, out uint pid);
+        return pid == 0 ? null : ProcessPath(pid);
     }
 }
 

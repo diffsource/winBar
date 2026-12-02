@@ -95,6 +95,9 @@ struct Item
     uint32_t appliedColor = 0;
     uint32_t appliedState = 0;
     bool changingFill = false; // UI thread only
+    bool trayInitialized = false;
+    bool trayHidden = false;
+    uint64_t trayGeneration = 0;
 };
 
 struct PinnedItem
@@ -103,6 +106,7 @@ struct PinnedItem
     weak_ref<FrameworkElement> button;
     weak_ref<FrameworkElement> iconPanel;
     weak_ref<winrt::Windows::UI::Xaml::Controls::Border> stackBadge;
+    bool folderTile = false;
     weak_ref<VisualStateGroup> runningStates;
     void* parentIdentity = nullptr; // UI-thread parent identity, used only for sibling ordering
     winrt::Windows::System::DispatcherQueue queue{ nullptr };
@@ -163,6 +167,9 @@ static int g_keepPinned;
 static uint64_t g_stackSpans;
 static uint32_t g_identityMask;
 static std::array<std::vector<std::wstring>, 4> g_identityGroups;
+static std::array<uint32_t, 4> g_identityColors{};
+static std::array<std::array<wchar_t, 4>, 4> g_identityGlyphs{};
+static std::array<uint8_t, 4> g_identityClickModes{};
 static bool g_stackRevealAll;
 static bool g_stackCollapseActive;
 static int g_hoveredStack = -1;
@@ -311,6 +318,64 @@ static bool RememberOwner(void* root, HWND owner)
     return true;
 }
 
+// Keep Explorer's tray layout in place for one short compositor transition.
+// This only runs when a part actually changes visibility, never on a frame loop.
+static void ApplyTrayVisibility(std::shared_ptr<Item> const& item, UIElement const& element, bool hidden)
+{
+    if (item->trayInitialized && item->trayHidden == hidden) return;
+    bool first = !item->trayInitialized;
+    item->trayInitialized = true;
+    item->trayHidden = hidden;
+    uint64_t generation = ++item->trayGeneration;
+    auto direct = [&] { element.Visibility(hidden ? Visibility::Collapsed : Visibility::Visible); };
+    if (first) { direct(); return; }
+    try
+    {
+        auto framework = element.try_as<FrameworkElement>();
+        if (!framework || !winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled())
+        { direct(); return; }
+        Hosting::ElementCompositionPreview::SetIsTranslationEnabled(framework, true);
+        auto visual = Hosting::ElementCompositionPreview::GetElementVisual(framework);
+        if (!visual) { direct(); return; }
+        auto compositor = visual.Compositor();
+        visual.StopAnimation(L"Opacity");
+        visual.StopAnimation(L"Translation");
+        if (!hidden)
+        {
+            element.Visibility(Visibility::Visible);
+            visual.Opacity(0.0f);
+            visual.Properties().InsertVector3(L"Translation", { 4.0f, 0, 0 });
+        }
+        auto easing = compositor.CreateCubicBezierEasingFunction({ 0.22f, 0.72f }, { 0.28f, 1.0f });
+        auto batch = compositor.CreateScopedBatch(winrt::Windows::UI::Composition::CompositionBatchTypes::Animation);
+        std::weak_ptr<Item> weak = item;
+        batch.Completed([weak, visual, element, hidden, generation](auto const&, auto const&)
+        {
+            auto current = weak.lock();
+            if (!current || current->trayGeneration != generation) return;
+            try
+            {
+                visual.StopAnimation(L"Opacity");
+                visual.StopAnimation(L"Translation");
+                if (hidden) element.Visibility(Visibility::Collapsed);
+                visual.Opacity(1.0f);
+                visual.Properties().InsertVector3(L"Translation", { 0, 0, 0 });
+            }
+            catch (...) {}
+        });
+        auto fade = compositor.CreateScalarKeyFrameAnimation();
+        fade.InsertKeyFrame(1.0f, hidden ? 0.0f : 1.0f, easing);
+        fade.Duration(std::chrono::milliseconds(hidden ? 115 : 180));
+        visual.StartAnimation(L"Opacity", fade);
+        auto glide = compositor.CreateVector3KeyFrameAnimation();
+        glide.InsertKeyFrame(1.0f, { hidden ? 4.0f : 0.0f, 0, 0 }, easing);
+        glide.Duration(std::chrono::milliseconds(hidden ? 115 : 180));
+        visual.StartAnimation(L"Translation", glide);
+        batch.End();
+    }
+    catch (...) { direct(); }
+}
+
 // Runs on the element's XAML UI thread. A single system brush uses the existing
 // background rectangle, with no extra window, timer or image surface.
 static void ApplyItem(std::shared_ptr<Item> const& item)
@@ -323,7 +388,7 @@ static void ApplyItem(std::shared_ptr<Item> const& item)
         { std::lock_guard lock(g_lock); config = ConfigForRoot(item->rootIdentity); }
         if (item->bit != 0)
         {
-            element.Visibility((config.trayMask & item->bit) ? Visibility::Collapsed : Visibility::Visible);
+            ApplyTrayVisibility(item, element, (config.trayMask & item->bit) != 0);
             return;
         }
         bool customFill = config.hideBackground && item->backgroundFill &&
@@ -589,6 +654,8 @@ static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
     uint64_t spans;
     uint32_t identityMask;
     std::array<std::vector<std::wstring>, 4> identityGroups;
+    std::array<uint32_t, 4> identityColors{};
+    std::array<std::array<wchar_t, 4>, 4> identityGlyphs{};
     bool revealAll;
     bool collapseActive;
     bool pointerOnBar;
@@ -602,7 +669,12 @@ static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
         keep = config.keepPinned;
         spans = config.stackRanges;
         identityMask = config.identityMask;
-        if (identityMask) identityGroups = g_identityGroups;
+        if (identityMask)
+        {
+            identityGroups = g_identityGroups;
+            identityColors = g_identityColors;
+            identityGlyphs = g_identityGlyphs;
+        }
         revealAll = config.revealStacks;
         collapseActive = config.collapseStacks;
         pointerOnBar = config.pointerOnBar;
@@ -681,7 +753,10 @@ static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
         }
     }
     item->stackIndex = stack;
-    bool stackExpanded = revealAll || (pointerOnBar && stack >= 0 && stack == hoveredStack && item->parentIdentity == hoveredParent);
+    // Identity stacks open their compact folder popup on hover. Alt still
+    // reveals native buttons for keyboard users and as a safe fallback.
+    bool stackExpanded = revealAll || (!identityStack && pointerOnBar && stack >= 0 &&
+        stack == hoveredStack && item->parentIdentity == hoveredParent);
     bool stackAnchor = stack >= 0 && (identityStack ? identityAnchor : position == anchor);
     // A stack anchor stays visible even when the on-demand pinned-app setting is enabled.
     bool hideOnDemand = enabled && pinnedOnly && pinnedBefore >= keep && !stackAnchor && !stackExpanded;
@@ -689,6 +764,15 @@ static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
     bool shouldHide = hideOnDemand || hideInStack;
     // The badge is part of the native icon panel, so it needs no separate window or timer.
     auto badge = item->stackBadge.get();
+    if (badge && stackAnchor && item->folderTile != identityStack)
+    {
+        if (auto panel = item->iconPanel.get().try_as<winrt::Windows::UI::Xaml::Controls::Grid>())
+        {
+            uint32_t index = 0;
+            if (panel.Children().IndexOf(badge, index)) panel.Children().RemoveAt(index);
+        }
+        badge = nullptr;
+    }
     if (!badge && stackAnchor)
     {
         auto iconPanel = item->iconPanel.get();
@@ -699,30 +783,96 @@ static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
                 using namespace winrt::Windows::UI::Xaml::Controls;
                 using namespace winrt::Windows::UI::Xaml::Media;
                 badge = Border{};
-                badge.Width(15);
-                badge.Height(15);
-                badge.CornerRadius(CornerRadius{ 8, 8, 8, 8 });
+                badge.Width(identityStack ? 34 : 15);
+                badge.Height(identityStack ? 34 : 15);
+                badge.CornerRadius(identityStack ? CornerRadius{ 9, 9, 9, 9 } : CornerRadius{ 8, 8, 8, 8 });
                 badge.Background(SolidColorBrush{ winrt::Windows::UI::Color{ 220, 38, 55, 79 } });
                 badge.BorderBrush(SolidColorBrush{ winrt::Windows::UI::Color{ 180, 196, 219, 249 } });
                 badge.BorderThickness(Thickness{ 1, 1, 1, 1 });
-                badge.HorizontalAlignment(HorizontalAlignment::Right);
-                badge.VerticalAlignment(VerticalAlignment::Top);
-                badge.IsHitTestVisible(false);
-                auto count = TextBlock{};
-                count.FontSize(9);
-                count.Foreground(SolidColorBrush{ winrt::Windows::UI::Color{ 255, 255, 255, 255 } });
-                count.HorizontalAlignment(HorizontalAlignment::Center);
-                count.VerticalAlignment(VerticalAlignment::Center);
-                badge.Child(count);
+                badge.HorizontalAlignment(identityStack ? HorizontalAlignment::Center : HorizontalAlignment::Right);
+                badge.VerticalAlignment(identityStack ? VerticalAlignment::Center : VerticalAlignment::Top);
+                badge.IsHitTestVisible(identityStack);
+                if (identityStack)
+                {
+                    // The folder tile owns a click, so Explorer does not open
+                    // the anchor app behind it. Right-click stays native.
+                    std::weak_ptr<PinnedItem> weak = item;
+                    badge.PointerPressed([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
+                    {
+                        if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) return;
+                        args.Handled(true);
+                        auto current = weak.lock();
+                        if (!current || current->stackIndex < 0) return;
+                        HWND receiver = nullptr, bar = nullptr;
+                        {
+                            std::lock_guard lock(g_lock);
+                            receiver = g_hoverReceiver;
+                            bar = OwnerForRoot(current->rootIdentity);
+                        }
+                        PostStackHover(receiver, bar, current->stackIndex, true);
+                    });
+                    badge.PointerReleased([](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
+                    {
+                        args.Handled(true);
+                    });
+                    auto canvas = Canvas{};
+                    for (int glyph = 0; glyph < 4; glyph++)
+                    {
+                        auto cell = Border{};
+                        cell.Width(12); cell.Height(12);
+                        cell.CornerRadius(CornerRadius{ 3, 3, 3, 3 });
+                        cell.Background(SolidColorBrush{ winrt::Windows::UI::Color{ 82, 255, 255, 255 } });
+                        auto letter = TextBlock{};
+                        letter.FontSize(8);
+                        letter.HorizontalAlignment(HorizontalAlignment::Center);
+                        letter.VerticalAlignment(VerticalAlignment::Center);
+                        cell.Child(letter);
+                        Canvas::SetLeft(cell, glyph % 2 ? 18 : 4);
+                        Canvas::SetTop(cell, glyph / 2 ? 18 : 4);
+                        canvas.Children().Append(cell);
+                    }
+                    badge.Child(canvas);
+                }
+                else
+                {
+                    auto count = TextBlock{};
+                    count.FontSize(9);
+                    count.Foreground(SolidColorBrush{ winrt::Windows::UI::Color{ 255, 255, 255, 255 } });
+                    count.HorizontalAlignment(HorizontalAlignment::Center);
+                    count.VerticalAlignment(VerticalAlignment::Center);
+                    badge.Child(count);
+                }
                 grid.Children().Append(badge);
                 item->stackBadge = make_weak(badge);
+                item->folderTile = identityStack;
             }
         }
     }
     if (badge)
     {
-        badge.Visibility(stackAnchor && !stackExpanded ? Visibility::Visible : Visibility::Collapsed);
-        if (stackAnchor) badge.Child().as<winrt::Windows::UI::Xaml::Controls::TextBlock>().Text(winrt::to_hstring(stackSize));
+        badge.Visibility(stackAnchor && (identityStack || !stackExpanded) ? Visibility::Visible : Visibility::Collapsed);
+        if (stackAnchor && identityStack)
+        {
+            uint32_t color = identityColors[stack];
+            winrt::Windows::UI::Color tint{ 255, static_cast<uint8_t>(color >> 16),
+                static_cast<uint8_t>(color >> 8), static_cast<uint8_t>(color) };
+            badge.Background(winrt::Windows::UI::Xaml::Media::SolidColorBrush{ tint });
+            bool light = tint.R * 0.2126 + tint.G * 0.7152 + tint.B * 0.0722 > 143;
+            auto foreground = winrt::Windows::UI::Xaml::Media::SolidColorBrush{ light
+                ? winrt::Windows::UI::Color{ 255, 25, 39, 57 } : winrt::Windows::UI::Color{ 255, 255, 255, 255 } };
+            auto canvas = badge.Child().as<winrt::Windows::UI::Xaml::Controls::Canvas>();
+            for (int glyph = 0; glyph < 4; glyph++)
+            {
+                auto cell = canvas.Children().GetAt(glyph).as<winrt::Windows::UI::Xaml::Controls::Border>();
+                auto letter = cell.Child().as<winrt::Windows::UI::Xaml::Controls::TextBlock>();
+                wchar_t glyphText[2]{ identityGlyphs[stack][glyph], 0 };
+                letter.Text(winrt::hstring(glyphText));
+                letter.Foreground(foreground);
+                cell.Visibility(glyph < stackSize ? Visibility::Visible : Visibility::Collapsed);
+            }
+        }
+        else if (stackAnchor)
+            badge.Child().as<winrt::Windows::UI::Xaml::Controls::TextBlock>().Text(winrt::to_hstring(stackSize));
     }
     if (shouldHide && button.Visibility() == Visibility::Visible)
     {
@@ -845,15 +995,23 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
             uint32_t version = 0, count = 0;
             std::memcpy(&version, cursor, 4); cursor += 4;
             std::memcpy(&count, cursor, 4); cursor += 4;
-            if (version != 1 || count != 4) return FALSE;
+            if (version != 3 || count != 4) return FALSE;
             std::array<std::vector<std::wstring>, 4> parsed;
+            std::array<uint32_t, 4> parsedColors{};
+            std::array<std::array<wchar_t, 4>, 4> parsedGlyphs{};
+            std::array<uint8_t, 4> parsedClickModes{};
             std::vector<std::wstring> seen;
-            for (auto& group : parsed)
+            for (int slot = 0; slot < 4; slot++)
             {
-                if (end - cursor < 2) return FALSE;
+                auto& group = parsed[slot];
+                if (end - cursor < 15) return FALSE;
                 uint16_t members = 0;
                 std::memcpy(&members, cursor, 2); cursor += 2;
                 if (members != 0 && (members < 2 || members > 12)) return FALSE;
+                std::memcpy(&parsedColors[slot], cursor, 4); cursor += 4;
+                std::memcpy(parsedGlyphs[slot].data(), cursor, 8); cursor += 8;
+                parsedClickModes[slot] = *cursor++;
+                if (parsedClickModes[slot] > 1) return FALSE;
                 for (uint16_t i = 0; i < members; i++)
                 {
                     if (end - cursor < 2) return FALSE;
@@ -876,6 +1034,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
             {
                 std::lock_guard lock(g_lock);
                 g_identityGroups.swap(parsed);
+                g_identityColors = parsedColors;
+                g_identityGlyphs = parsedGlyphs;
+                g_identityClickModes = parsedClickModes;
                 if (g_hoveredStack >= 0)
                 {
                     receiver = g_hoverReceiver;
@@ -1253,6 +1414,11 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
                 }
                 ApplyHoverEffect(current, true);
                 if (current->stackIndex < 0) return;
+                {
+                    std::lock_guard lock(g_lock);
+                    if ((g_identityMask & (1u << current->stackIndex)) != 0 &&
+                        g_identityClickModes[current->stackIndex] != 0) return;
+                }
                 std::vector<std::shared_ptr<PinnedItem>> items;
                 HWND receiver = nullptr;
                 HWND previousReceiver = nullptr;
