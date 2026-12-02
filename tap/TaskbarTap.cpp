@@ -205,11 +205,11 @@ static HWND OwnerForRoot(void* root)
     return found == g_rootOwners.end() || found->second == kAmbiguousOwner ? nullptr : found->second;
 }
 
-static void PostStackHover(HWND receiver, HWND taskbar, int slot, bool entered)
+static void PostStackHover(HWND receiver, HWND taskbar, int slot, bool entered, bool clicked = false)
 {
     if (receiver && slot >= 0 && slot < 4)
         PostMessageW(receiver, WM_APP + 5, reinterpret_cast<WPARAM>(taskbar),
-            (static_cast<LPARAM>(slot) << 1) | (entered ? 1 : 0));
+            (static_cast<LPARAM>(slot) << 1) | (entered ? 1 : 0) | (clicked ? 0x100 : 0));
 }
 
 static uint64_t SanitizeSpans(uint64_t requested)
@@ -806,7 +806,21 @@ static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
                         HWND receiver = nullptr, bar = nullptr;
                         {
                             std::lock_guard lock(g_lock);
-                            if (g_identityClickModes[current->stackIndex] != 0) return;
+                            receiver = g_hoverReceiver;
+                            bar = OwnerForRoot(current->rootIdentity);
+                        }
+                        PostStackHover(receiver, bar, current->stackIndex, true);
+                    });
+                    badge.PointerMoved([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
+                    {
+                        // Win11 sometimes routes the first enter to the underlying task button.
+                        // A move over the visible folder surface still opens its folder.
+                        args.Handled(true);
+                        auto current = weak.lock();
+                        if (!current || current->stackIndex < 0) return;
+                        HWND receiver = nullptr, bar = nullptr;
+                        {
+                            std::lock_guard lock(g_lock);
                             receiver = g_hoverReceiver;
                             bar = OwnerForRoot(current->rootIdentity);
                         }
@@ -820,7 +834,6 @@ static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
                         HWND receiver = nullptr, bar = nullptr;
                         {
                             std::lock_guard lock(g_lock);
-                            if (g_identityClickModes[current->stackIndex] != 0) return;
                             receiver = g_hoverReceiver;
                             bar = OwnerForRoot(current->rootIdentity);
                         }
@@ -838,7 +851,7 @@ static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
                             receiver = g_hoverReceiver;
                             bar = OwnerForRoot(current->rootIdentity);
                         }
-                        PostStackHover(receiver, bar, current->stackIndex, true);
+                        PostStackHover(receiver, bar, current->stackIndex, true, true);
                     });
                     badge.PointerReleased([](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
                     {
@@ -1443,11 +1456,6 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
                 }
                 ApplyHoverEffect(current, true);
                 if (current->stackIndex < 0) return;
-                {
-                    std::lock_guard lock(g_lock);
-                    if ((g_identityMask & (1u << current->stackIndex)) != 0 &&
-                        g_identityClickModes[current->stackIndex] != 0) return;
-                }
                 std::vector<std::shared_ptr<PinnedItem>> items;
                 HWND receiver = nullptr;
                 HWND previousReceiver = nullptr;

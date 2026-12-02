@@ -2097,7 +2097,8 @@ class MainForm : Form
         if (message.Msg == 0x8005)
         {
             int payload = message.LParam.ToInt32();
-            OnStackPreviewHover(message.WParam, payload >> 1, (payload & 1) != 0);
+            OnStackPreviewHover(message.WParam, (payload & 0xFF) >> 1, (payload & 1) != 0,
+                (payload & 0x100) != 0);
             return;
         }
         if (message.Msg == 0x007E)
@@ -2195,7 +2196,7 @@ class MainForm : Form
         nextVisualRefresh = nextMonitorRefresh = 0;
     }
 
-    void OnStackPreviewHover(IntPtr ownerBar, int slot, bool entered)
+    void OnStackPreviewHover(IntPtr ownerBar, int slot, bool entered, bool clicked)
     {
         if (!entered)
         {
@@ -2218,6 +2219,7 @@ class MainForm : Form
             return;
         }
         var group = config.Groups[slot];
+        if (group.OpenOnClick && !clicked) return;
         if (stackPreview is { IsDisposed: false } && stackPreview.GroupId == group.Id &&
             stackPreviewBar == ownerBar && stackPreviewSlot == slot)
         {
