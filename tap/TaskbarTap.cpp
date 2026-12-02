@@ -684,6 +684,15 @@ static bool PrimaryButtonDown()
     return (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000) != 0;
 }
 
+// Explorer can route a delayed move after a click's release and leave a drag
+// candidate behind. Discard it on the next badge event with the button up.
+static void ForgetReleasedStackDrag()
+{
+    if (PrimaryButtonDown()) return;
+    std::lock_guard lock(g_lock);
+    g_stackDrag.active = false;
+}
+
 static bool BeginStackDrag(std::shared_ptr<PinnedItem> const& current);
 static void RememberStackTarget(std::shared_ptr<PinnedItem> const& current);
 static bool FinishStackDrag(std::shared_ptr<PinnedItem> const& released);
@@ -858,6 +867,7 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                         args.Handled(true);
                         auto current = weak.lock();
                         if (!current || current->stackIndex < 0) return;
+                        ForgetReleasedStackDrag();
                         if (PrimaryButtonDown())
                         {
                             RememberStackTarget(current);
@@ -879,6 +889,7 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                         args.Handled(true);
                         auto current = weak.lock();
                         if (!current || current->stackIndex < 0) return;
+                        ForgetReleasedStackDrag();
                         if (PrimaryButtonDown())
                         {
                             bool dragging = false;
@@ -903,6 +914,7 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                         args.Handled(true);
                         auto current = weak.lock();
                         if (!current || current->stackIndex < 0) return;
+                        ForgetReleasedStackDrag();
                         if (PrimaryButtonDown())
                         {
                             bool dragging = false;
