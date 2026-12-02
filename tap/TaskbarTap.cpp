@@ -797,6 +797,35 @@ static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
                     // The folder tile owns a click, so Explorer does not open
                     // the anchor app behind it. Right-click stays native.
                     std::weak_ptr<PinnedItem> weak = item;
+                    badge.PointerEntered([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
+                    {
+                        // Keep Explorer's anchor-app thumbnail from covering the folder.
+                        args.Handled(true);
+                        auto current = weak.lock();
+                        if (!current || current->stackIndex < 0) return;
+                        HWND receiver = nullptr, bar = nullptr;
+                        {
+                            std::lock_guard lock(g_lock);
+                            if (g_identityClickModes[current->stackIndex] != 0) return;
+                            receiver = g_hoverReceiver;
+                            bar = OwnerForRoot(current->rootIdentity);
+                        }
+                        PostStackHover(receiver, bar, current->stackIndex, true);
+                    });
+                    badge.PointerExited([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
+                    {
+                        args.Handled(true);
+                        auto current = weak.lock();
+                        if (!current || current->stackIndex < 0) return;
+                        HWND receiver = nullptr, bar = nullptr;
+                        {
+                            std::lock_guard lock(g_lock);
+                            if (g_identityClickModes[current->stackIndex] != 0) return;
+                            receiver = g_hoverReceiver;
+                            bar = OwnerForRoot(current->rootIdentity);
+                        }
+                        PostStackHover(receiver, bar, current->stackIndex, false);
+                    });
                     badge.PointerPressed([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
                     {
                         if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) return;
