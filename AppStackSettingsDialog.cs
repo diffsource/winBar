@@ -197,7 +197,7 @@ sealed class StackSettingsDialog : Form
         UpdatePaths();
         card.Controls.Add(paths);
         ModernButton? reorder = null;
-        var choose = new ModernButton { Text = Localization.T("Choose taskbar apps…", "Taskbar-Apps wählen…"), Location = new Point(18, 105), Size = new Size(190, 34), FlatStyle = FlatStyle.Flat };
+        var choose = new ModernButton { Text = Localization.T("Choose apps…", "Apps wählen…"), Location = new Point(18, 105), Size = new Size(190, 34), FlatStyle = FlatStyle.Flat };
         choose.FlatAppearance.BorderColor = Color.FromArgb(167, 190, 221);
         choose.Click += (_, _) =>
         {
@@ -243,17 +243,17 @@ sealed class StackSettingsDialog : Form
             DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(18, 166), Width = 210
         };
         contentMode.Items.AddRange([
-            Localization.T("Favorites · always available", "Favoriten · immer verfügbar"),
-            Localization.T("Running apps · only when open", "Laufende Apps · nur wenn offen"),
-            Localization.T("Mixed · running first", "Gemischt · laufende zuerst")
+            Localization.T("Favorites", "Favoriten"),
+            Localization.T("Running only", "Nur laufende"),
+            Localization.T("Running first", "Laufende zuerst")
         ]);
         contentMode.SelectedIndex = Math.Clamp(group.ContentMode, 0, 2);
         contentMode.SelectedIndexChanged += (_, _) => group.ContentMode = contentMode.SelectedIndex;
         card.Controls.Add(contentMode);
         card.Controls.Add(new Label
         {
-            Text = Localization.T("Running: open apps only. Mixed: open apps first.",
-                "Laufend: nur offene Apps. Gemischt: offene zuerst."),
+            Text = Localization.T("Favorites stay. Running only shows open apps.",
+                "Favoriten bleiben. Nur laufende zeigt offene Apps."),
             ForeColor = Color.FromArgb(107, 122, 142), Location = new Point(247, 169), Size = new Size(290, 42)
         });
         card.Controls.Add(Caption(Localization.T("Folder shortcut", "Ordnerkürzel"), 247, 215));
@@ -265,7 +265,7 @@ sealed class StackSettingsDialog : Form
         shortcut.SelectedIndex = Math.Clamp(group.ShortcutFunctionKey, 0, 12);
         shortcut.SelectedIndexChanged += (_, _) => { group.ShortcutFunctionKey = shortcut.SelectedIndex; ValidateDraft(); };
         card.Controls.Add(shortcut);
-        reorder = new ModernButton { Text = Localization.T("Arrange folder apps…", "Ordner-Apps anordnen…"),
+        reorder = new ModernButton { Text = Localization.T("Reorder apps…", "Apps sortieren…"),
             Location = new Point(18, 237), Size = new Size(190, 31), FlatStyle = FlatStyle.Flat,
             Enabled = group.Members.Count >= 2 };
         reorder.Click += (_, _) =>

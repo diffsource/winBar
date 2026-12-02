@@ -1463,7 +1463,10 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
             {
                 if (auto current = weak.lock()) FinishStackDrag(current);
             });
-            button.PointerWheelChanged([weak](IInspectable const&, Input::PointerRoutedEventArgs const& args)
+            // TaskListButton may class-handle wheel input before ordinary event
+            // subscriptions. AddHandler observes that routed event as well.
+            button.AddHandler(UIElement::PointerWheelChangedEvent(), winrt::box_value(Input::PointerEventHandler(
+                [weak](IInspectable const&, Input::PointerRoutedEventArgs const& args)
             {
                 auto current = weak.lock();
                 if (!current || current->appId.empty() || current->stackIndex >= 0) return;
@@ -1493,7 +1496,7 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
                 current->lastWheelMs = now;
                 args.Handled(true);
                 PostWindowCycle(receiver, bar, current->appId, direction);
-            });
+            })), true);
             button.PointerEntered([weak](IInspectable const&, Input::PointerRoutedEventArgs const&)
             {
                 auto current = weak.lock();

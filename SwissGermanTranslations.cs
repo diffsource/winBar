@@ -19,6 +19,12 @@ internal static class SwissGermanTranslations
         ("Letztes Fenster", "Letschts Fänschter"),
         ("Fensterübersicht", "Fänschterübersicht"),
         ("Wenn die App geschlossen ist, startet ein Klick sie. Fensterübersichten funktionieren bei Desktop-Apps.", "Wänn d App zue isch, startet en Klick sie. Fänschterübersichte funktioniered bi Desktop-Apps."),
+        ("Apps wählen…", "Apps uswähle…"),
+        ("Favoriten", "Favorite"),
+        ("Nur laufende", "Nur laufendi"),
+        ("Laufende zuerst", "Laufendi zerscht"),
+        ("Favoriten bleiben. Nur laufende zeigt offene Apps.", "Favorite bliibed. Nur laufendi zeigt offeni Apps."),
+        ("Apps sortieren…", "Apps sortiere…"),
         // App colors, stacks and folders
         ("winBar · App-Akzentfarben", "winBar · App-Akzäntfarbe"),
         ("Farbe pro App merken", "Farb pro App merke"),
