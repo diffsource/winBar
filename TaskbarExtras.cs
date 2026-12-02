@@ -11,6 +11,9 @@ sealed class AltSettingsButton : Form
     readonly Action startFocus;
     readonly Action showPower;
     readonly ToolTip tips = new();
+    long nextAudioRead;
+    int? volumePercent;
+    bool? microphoneMuted;
 
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out NativePoint point);
@@ -37,7 +40,7 @@ sealed class AltSettingsButton : Form
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
         TopMost = true;
-        Size = new Size(198, 38);
+        Size = new Size(294, 38);
         Cursor = Cursors.Hand;
         DoubleBuffered = true;
         Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
@@ -45,7 +48,8 @@ sealed class AltSettingsButton : Form
         using var outline = new GraphicsPath();
         outline.AddRoundedRectangle(new Rectangle(0, 0, Width, Height), new Size(12, 12));
         Region = new Region(outline);
-        tips.SetToolTip(this, Localization.T("Settings · Focus session · Power mode", "Einstellungen · Fokuszeit · Energiemodus"));
+        tips.SetToolTip(this, Localization.T("Settings · Focus · Power · Sound · Microphone",
+            "Einstellungen · Fokus · Energie · Ton · Mikrofon"));
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -64,6 +68,7 @@ sealed class AltSettingsButton : Form
         if (Visible)
         {
             if (taskbar == Rectangle.Empty && !hoverArea.Contains(point)) Hide();
+            else RefreshAudio();
             return; // Keep the button still while the pointer moves onto it.
         }
         if (GetAsyncKeyState(VkAlt) >= 0 || taskbar == Rectangle.Empty) return;
@@ -72,6 +77,20 @@ sealed class AltSettingsButton : Form
         int y = taskbar.Top >= screen.Top + screen.Height / 2 ? taskbar.Top - Height - 8 : taskbar.Bottom + 8;
         Location = new Point(x, y);
         Show();
+        nextAudioRead = 0;
+        RefreshAudio();
+    }
+
+    void RefreshAudio()
+    {
+        if (Environment.TickCount64 < nextAudioRead) return;
+        nextAudioRead = Environment.TickCount64 + 2000;
+        int? nextVolume = AudioEndpointControl.OutputVolumePercent();
+        bool? nextMute = AudioEndpointControl.MicrophoneMuted();
+        if (nextVolume == volumePercent && nextMute == microphoneMuted) return;
+        volumePercent = nextVolume;
+        microphoneMuted = nextMute;
+        Invalidate();
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -86,11 +105,18 @@ sealed class AltSettingsButton : Form
         using var separator = new Pen(Color.FromArgb(72, 94, 122));
         e.Graphics.DrawLine(separator, 94, 8, 94, Height - 8);
         e.Graphics.DrawLine(separator, 145, 8, 145, Height - 8);
+        e.Graphics.DrawLine(separator, 196, 8, 196, Height - 8);
+        e.Graphics.DrawLine(separator, 245, 8, 245, Height - 8);
         var over = PointToClient(Cursor.Position);
-        int segment = over.X < 95 ? 0 : over.X < 146 ? 1 : 2;
+        int segment = over.X < 95 ? 0 : over.X < 146 ? 1 : over.X < 197 ? 2 : over.X < 246 ? 3 : 4;
         if (ClientRectangle.Contains(over))
         {
-            var hover = segment switch { 0 => new Rectangle(4, 4, 88, 30), 1 => new Rectangle(97, 4, 46, 30), _ => new Rectangle(148, 4, 46, 30) };
+            var hover = segment switch
+            {
+                0 => new Rectangle(4, 4, 88, 30), 1 => new Rectangle(97, 4, 46, 30),
+                2 => new Rectangle(148, 4, 46, 30), 3 => new Rectangle(199, 4, 44, 30),
+                _ => new Rectangle(248, 4, 42, 30)
+            };
             using var hoverPath = new GraphicsPath();
             hoverPath.AddRoundedRectangle(hover, new Size(9, 9));
             using var hoverBrush = new SolidBrush(Color.FromArgb(54, 91, 131));
@@ -103,18 +129,62 @@ sealed class AltSettingsButton : Form
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         TextRenderer.DrawText(e.Graphics, "⚡", Font, new Rectangle(148, 3, 46, 31), Color.White,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        using var small = new Font("Segoe UI", 8, FontStyle.Bold);
+        TextRenderer.DrawText(e.Graphics, volumePercent is int percent ? $"{percent}%" : "VOL", small,
+            new Rectangle(199, 3, 44, 31), Color.White,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(e.Graphics, "MIC", small, new Rectangle(248, 3, 42, 31), Color.White,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        if (microphoneMuted is bool muted)
+        {
+            using var dot = new SolidBrush(muted ? Color.FromArgb(245, 116, 121) : Color.FromArgb(96, 220, 171));
+            e.Graphics.FillEllipse(dot, Width - 11, 6, 5, 5);
+        }
     }
 
-    protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); Invalidate(); }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        string tip = e.X < 95 ? Localization.T("Open settings", "Einstellungen öffnen") :
+            e.X < 146 ? Localization.T("Start a focus session", "Fokuszeit starten") :
+            e.X < 197 ? Localization.T("Choose power mode", "Energiemodus wählen") :
+            e.X < 246 ? Localization.T("Scroll to change volume · Click for sound settings", "Scrollen für Lautstärke · Klick für Toneinstellungen") :
+            microphoneMuted is null ? Localization.T("No default microphone found", "Kein Standardmikrofon gefunden") :
+            microphoneMuted is true ? Localization.T("Microphone muted · Click to unmute", "Mikrofon stumm · Klick zum Aktivieren") :
+            Localization.T("Microphone active · Click to mute", "Mikrofon aktiv · Klick zum Stummschalten");
+        tips.SetToolTip(this, tip);
+        Invalidate();
+    }
     protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); Invalidate(); }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        if (e.X is < 197 or >= 246) return;
+        volumePercent = AudioEndpointControl.AdjustOutput(e.Delta > 0 ? 5 : -5);
+        nextAudioRead = Environment.TickCount64 + 2000;
+        Invalidate();
+    }
 
     protected override void OnMouseClick(MouseEventArgs e)
     {
         if (e.Button != MouseButtons.Left) return;
+        if (e.X >= 246)
+        {
+            microphoneMuted = AudioEndpointControl.ToggleMicrophone();
+            nextAudioRead = Environment.TickCount64 + 2000;
+            Invalidate();
+            return;
+        }
         Hide();
         if (e.X < 95) openSettings();
         else if (e.X < 146) startFocus();
-        else showPower();
+        else if (e.X < 197) showPower();
+        else
+        {
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:sound") { UseShellExecute = true }); }
+            catch (System.ComponentModel.Win32Exception) { }
+        }
     }
 
     protected override void Dispose(bool disposing)
