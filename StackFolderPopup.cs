@@ -386,9 +386,14 @@ sealed class StackFolderPopup : Form, IStackPopup
             this.recent = recent;
             this.runningMarkStyle = Math.Clamp(runningMarkStyle, 0, 3);
             AccessibleName = member.Name;
-            AccessibleDescription = CanReceiveFile(member)
-                ? Localization.T("Drop a file here to open it with this app.", "Datei hier ablegen, um sie mit dieser App zu öffnen.")
-                : null;
+            AccessibleRole = AccessibleRole.PushButton;
+            AccessibleDescription = string.Join(" ", new[]
+            {
+                running ? Localization.T("Running", "Läuft") : null,
+                CanReceiveFile(member)
+                    ? Localization.T("Drop a file here to open it with this app.", "Datei hier ablegen, um sie mit dieser App zu öffnen.")
+                    : null
+            }.Where(part => part != null));
             TabStop = true;
             Cursor = Cursors.Hand;
             DoubleBuffered = true;
