@@ -399,6 +399,7 @@ class Settings
     public bool TrayOnDemand { get; set; }
     public int[]? RightModes { get; set; }
     public bool AutoContrast { get; set; }
+    public bool WallpaperAccent { get; set; }
     public bool FollowWindowsTheme { get; set; }
     public string LightThemeId { get; set; } = "pearl";
     public string DarkThemeId { get; set; } = "glass";
@@ -474,6 +475,7 @@ class SavedProfile
     public int Style { get; set; }
     public int Color { get; set; }
     public bool AutoContrast { get; set; }
+    public bool WallpaperAccent { get; set; }
     public bool AppAccent { get; set; }
     public bool ContextStyle { get; set; }
     public int MaximizedStyle { get; set; } = 2;
@@ -813,13 +815,14 @@ class MainForm : Form
             var c = Color.FromArgb(s.Color | unchecked((int)0xFF000000));
             bool usesTint = MonitorAccent.UsesManualTint(s.Style) ||
                 (s.ContextStyle && MonitorAccent.UsesManualTint(s.MaximizedStyle));
-            bool canChoose = usesTint && !s.AutoContrast && !s.AppAccent;
+            bool canChoose = usesTint && !s.AutoContrast && !s.AppAccent && !s.WallpaperAccent;
             colorBtn.BackColor = canChoose ? c : Color.FromArgb(239, 243, 249);
             colorBtn.ForeColor = canChoose && c.GetBrightness() <= 0.5f ? Color.White : Color.FromArgb(39, 58, 83);
             colorBtn.Text = canChoose ? $"#{c.R:X2}{c.G:X2}{c.B:X2}  –  {Localization.T("change…", "ändern…")}" :
                 !usesTint ? s.Style == 5 ? Localization.T("Color adapts automatically", "Farbe passt sich automatisch an") :
                     Localization.T("Choose a tinted style", "Getönten Stil wählen") :
                 s.AutoContrast ? Localization.T("Color follows Windows", "Farbe folgt Windows") :
+                s.WallpaperAccent ? Localization.T("Color follows the wallpaper", "Farbe folgt dem Hintergrundbild") :
                 Localization.T("Color follows the active app", "Farbe folgt der aktiven App");
         }
         void ShowAlpha() => alphaLbl.Text = Localization.T("Opacity", "Deckkraft");
@@ -836,7 +839,7 @@ class MainForm : Form
         {
             bool usesTint = MonitorAccent.UsesManualTint(s.Style) ||
                 (s.ContextStyle && MonitorAccent.UsesManualTint(s.MaximizedStyle));
-            colorBtn.Enabled = colorLbl.Enabled = usesTint && !s.AutoContrast && !s.AppAccent;
+            colorBtn.Enabled = colorLbl.Enabled = usesTint && !s.AutoContrast && !s.AppAccent && !s.WallpaperAccent;
             alpha.Enabled = alphaLbl.Enabled = usesTint;
             opacityHint.Text = !usesTint && (s.Style == 5 || (s.ContextStyle && s.MaximizedStyle == 5))
                 ? Localization.T("Contrast clear stays subtle on dark backgrounds and adds a dark tint on bright ones.",
@@ -848,9 +851,34 @@ class MainForm : Form
         }
 
         var autoContrast = Check("Tönung an Windows-Akzent und hell/dunkel anpassen", s.AutoContrast);
-        autoContrast.CheckedChanged += (_, _) => { if (reverting) return; s.AutoContrast = autoContrast.Checked; s.Save(); ShowStyle(); RefreshIllustrations(); nextVisualRefresh = 0; };
+        var wallpaperAccent = Check(Localization.T("Tint from each display's wallpaper", "Tönung aus dem Hintergrundbild je Monitor"), s.WallpaperAccent);
         var appAccent = Check("Tönung aus dem Symbol der aktiven App ableiten", s.AppAccent);
-        appAccent.CheckedChanged += (_, _) => { if (reverting) return; s.AppAccent = appAccent.Checked; AppAccent.Invalidate(); s.Save(); ShowStyle(); RefreshIllustrations(); nextVisualRefresh = 0; };
+        autoContrast.CheckedChanged += (_, _) =>
+        {
+            if (reverting) return;
+            s.AutoContrast = autoContrast.Checked;
+            if (s.AutoContrast) { s.WallpaperAccent = false; wallpaperAccent.Checked = false; }
+            s.Save(); ShowStyle(); RefreshIllustrations(); nextVisualRefresh = 0;
+        };
+        wallpaperAccent.CheckedChanged += (_, _) =>
+        {
+            if (reverting) return;
+            s.WallpaperAccent = wallpaperAccent.Checked;
+            if (s.WallpaperAccent)
+            {
+                s.AutoContrast = s.AppAccent = false;
+                reverting = true; autoContrast.Checked = appAccent.Checked = false; reverting = false;
+                WallpaperAccent.Invalidate();
+            }
+            s.Save(); ShowStyle(); RefreshIllustrations(); nextVisualRefresh = nextMonitorRefresh = 0;
+        };
+        appAccent.CheckedChanged += (_, _) =>
+        {
+            if (reverting) return;
+            s.AppAccent = appAccent.Checked;
+            if (s.AppAccent) { s.WallpaperAccent = false; wallpaperAccent.Checked = false; }
+            AppAccent.Invalidate(); s.Save(); ShowStyle(); RefreshIllustrations(); nextVisualRefresh = 0;
+        };
         var appAccentColors = new ModernButton { Text = Localization.T("Remember app colors…", "App-Farben merken…"),
             AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         appAccentColors.Click += (_, _) =>
@@ -1257,7 +1285,7 @@ class MainForm : Form
 
         SavedProfile CaptureProfile() => new()
         {
-            Style = s.Style, Color = s.Color, AutoContrast = s.AutoContrast,
+            Style = s.Style, Color = s.Color, AutoContrast = s.AutoContrast, WallpaperAccent = s.WallpaperAccent,
             AppAccent = s.AppAccent,
             ContextStyle = s.ContextStyle, MaximizedStyle = s.MaximizedStyle,
             ClockLayout = s.ClockLayout, ClockOnPrimaryOnly = s.ClockOnPrimaryOnly,
@@ -1282,6 +1310,7 @@ class MainForm : Form
             s.Style = Math.Clamp(profile.Style, 0, 5);
             s.Color = profile.Color;
             s.AutoContrast = profile.AutoContrast;
+            s.WallpaperAccent = profile.WallpaperAccent;
             s.AppAccent = profile.AppAccent;
             s.ContextStyle = profile.ContextStyle;
             s.MaximizedStyle = Math.Clamp(profile.MaximizedStyle, 0, 5);
@@ -1311,6 +1340,7 @@ class MainForm : Form
                 style.SelectedIndex = s.Style;
                 alpha.Value = (s.Color >> 24) & 0xFF;
                 autoContrast.Checked = s.AutoContrast;
+                wallpaperAccent.Checked = s.WallpaperAccent;
                 appAccent.Checked = s.AppAccent;
                 contextStyle.Checked = s.ContextStyle;
                 maximizedStyle.SelectedIndex = s.MaximizedStyle;
@@ -1539,6 +1569,7 @@ class MainForm : Form
             // Setting the controls runs their normal handlers, which write registry/settings.
             style.SelectedIndex = 0;
             autoContrast.Checked = false;
+            wallpaperAccent.Checked = false;
             appAccent.Checked = false;
             autoHide.Checked = false;
             hide.Checked = false;
@@ -1893,6 +1924,7 @@ class MainForm : Form
         if (message.Msg is 0x0320 or 0x031A or 0x001A)
         {
             Taskbar.InvalidateSystemTint();
+            WallpaperAccent.Invalidate();
             SyncWindowsTheme();
             nextVisualRefresh = 0;
         }

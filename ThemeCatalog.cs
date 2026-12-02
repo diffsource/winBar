@@ -48,7 +48,7 @@ internal static class ThemeCatalog
         All.FirstOrDefault(theme => string.Equals(theme.Id, id, StringComparison.OrdinalIgnoreCase));
 
     public static ThemeDefinition? Match(Settings settings) => All.FirstOrDefault(theme =>
-        !settings.AppAccent &&
+        !settings.AppAccent && !settings.WallpaperAccent &&
         settings.Style == theme.Style &&
         settings.Color == theme.Color &&
         settings.AutoContrast == theme.AutoContrast &&
@@ -61,6 +61,7 @@ internal static class ThemeCatalog
         settings.Color = theme.Color;
         settings.AutoContrast = theme.AutoContrast;
         settings.AppAccent = false;
+        settings.WallpaperAccent = false;
         settings.ContextStyle = theme.ContextStyle;
         settings.MaximizedStyle = theme.MaximizedStyle;
     }

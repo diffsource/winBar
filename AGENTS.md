@@ -42,7 +42,8 @@ Integers unless noted. Defaults in brackets.
 | `Color` [0x40000000] | Tint as a signed 32-bit ARGB int; the alpha byte is the opacity. Used by styles 2, 3, 4. Example `0xA02A405A` is `-1607843750` |
 | `ContextStyle` (bool) [false] | Use `MaximizedStyle` while a window is maximized |
 | `MaximizedStyle` [2] | Same values as `Style` |
-| `AutoContrast` (bool) | Adapt the tint to the Windows accent / wallpaper |
+| `AutoContrast` (bool) | Adapt the tint to the Windows accent and light/dark mode |
+| `WallpaperAccent` (bool) | Read and cache a calm tint from the wallpaper assigned to each connected monitor; falls back to `Color` when unavailable |
 | `AppAccent` (bool) | Sample a subtle tint from the active app icon |
 | `AppAccentColors` (object) | Optional remembered RGB tint (integer) by fully qualified EXE path; sampled only when the foreground process changes |
 | `FollowWindowsTheme` (bool), `LightThemeId` / `DarkThemeId` (strings) | Apply a selected built-in theme when Windows changes its system light/dark mode |
