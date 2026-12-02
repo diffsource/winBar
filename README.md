@@ -38,6 +38,7 @@ Each page has a small visual explanation: compare the normal and maximized taskb
 | **Focus sessions** | Choose 25, 50, or 90 minutes to quiet the system area and keep the active app prominent. The view restores automatically when time is up, and Alt can still reveal hidden apps. |
 | **Quick actions** | Hold Alt over the taskbar for a compact Settings, Focus, Power, Sound, Microphone and Workspaces capsule. Scroll over the volume segment to change output volume in 5% steps. The mic dot shows its current mute state; click to toggle it. The workspace button restores a saved layout or opens workspace management. Audio is queried only while the capsule is visible. |
 | **Window cycling** | Optional mouse wheel gesture over a desktop app icon switches between that app's open windows. Window discovery runs only when you scroll. |
+| **Auto-hide edge handle** | An optional tiny, click-through cue shows where the hidden taskbar will appear. It stays out of fullscreen apps and adds no polling loop. |
 | **Open with a folder app** | Open an app folder and drop one file onto a desktop app tile to launch that app with the file. |
 | **Folder window overview** | Choose whether an app tile switches to its recent window or opens a live window overview with minimize, close, and always-on-top actions. |
 | **Window pairs** | Choose two open windows in Layouts and place them side by side on any display. Undo restores their previous positions; there is no background window watcher. |

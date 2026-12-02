@@ -10,7 +10,7 @@ This tracks the large set of ideas accepted for winBar. “In branch” means co
 | 04 | Density presets | Planned with the island layout. |
 | 05 | Width breakpoints | Planned with the island layout. |
 | 06 | Active-monitor contents | Partial; per-monitor layouts already select appearance, tray groups, pinned behavior and app folders. |
-| 07 | Auto-hide edge handle | Planned; must coexist with Windows auto-hide. |
+| 07 | Auto-hide edge handle | In branch, opt-in. A click-through cue appears only while Windows auto-hide has hidden a horizontal taskbar; no new timer runs. Native interaction still needs testing. |
 | 08 | Top or side dock | Planned; Windows taskbar positioning needs a safe fallback. |
 | 09 | Reorder folder apps | In branch; drag and up/down controls in the folder editor. |
 | 10 | Merge and split folders | Partial; taskbar drag merges, and deleting a folder restores its buttons. Direct split gesture remains. |

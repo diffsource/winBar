@@ -217,27 +217,32 @@ sealed class DesignClock : IDisposable
     readonly List<ClockPill> pills = [];
     readonly Dictionary<string, TimeZoneInfo?> zones = new(StringComparer.OrdinalIgnoreCase);
     List<TimeZoneInfo> worldZones = [];
+    string[] worldZoneIds = [];
 
     public void SetWorldZones(IEnumerable<string> ids)
     {
-        worldZones = ids.Where(id => !string.IsNullOrWhiteSpace(id))
-            .Distinct(StringComparer.OrdinalIgnoreCase).Take(2)
-            .Select(FindZone).OfType<TimeZoneInfo>().ToList();
+        var selected = ids.Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
+        if (selected.SequenceEqual(worldZoneIds, StringComparer.OrdinalIgnoreCase)) return;
+        worldZoneIds = selected;
+        worldZones = selected.Select(FindZone).OfType<TimeZoneInfo>().ToList();
     }
 
     public void Update(int layout, bool primaryOnly, string? secondTimeZoneId = null, string? secondTimeZoneLabel = null)
     {
-        Update(screen => new MonitorClock(primaryOnly && !screen.Primary ? 0 : layout,
+        Update((screen, _) => new MonitorClock(primaryOnly && !screen.Primary ? 0 : layout,
             secondTimeZoneId, secondTimeZoneLabel));
     }
 
-    public void Update(Func<Screen, MonitorClock> selectClock)
+    public void Update(Func<Screen, MonitorClock> selectClock) => Update((screen, _) => selectClock(screen));
+
+    public void Update(Func<Screen, Rectangle, MonitorClock> selectClock)
     {
         var bars = Taskbar.VisibleBounds()
             .Where(r => r.Width > r.Height * 3 && !Taskbar.CoveredByFullscreenWindow(r))
             .Select(r => (Raw: r, Screen: MonitorTaskbars.ScreenFor(r)))
             .Where(item => item.Screen != null)
-            .Select(item => (Bounds: VisibleBar(item.Raw, item.Screen!.Bounds), Clock: selectClock(item.Screen!)))
+            .Select(item => (Bounds: VisibleBar(item.Raw, item.Screen!.Bounds), Clock: selectClock(item.Screen!, item.Raw)))
             .Where(item => item.Bounds != Rectangle.Empty)
             .Where(item => item.Clock.Layout is 1 or 2).ToArray();
         for (int i = bars.Length; i < pills.Count; i++) pills[i].HideOverlay();
