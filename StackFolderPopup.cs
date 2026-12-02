@@ -256,6 +256,8 @@ sealed class StackFolderPopup : Form, IStackPopup
         RaiseAbovePreview();
         await Task.Delay(450);
         RaiseAbovePreview();
+        await Task.Delay(670);
+        RaiseAbovePreview();
     }
 
     static bool OpenApp(StackAppMember member)
