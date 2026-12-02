@@ -790,9 +790,30 @@ static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
                 badge.BorderThickness(Thickness{ 1, 1, 1, 1 });
                 badge.HorizontalAlignment(identityStack ? HorizontalAlignment::Center : HorizontalAlignment::Right);
                 badge.VerticalAlignment(identityStack ? VerticalAlignment::Center : VerticalAlignment::Top);
-                badge.IsHitTestVisible(false);
+                badge.IsHitTestVisible(identityStack);
                 if (identityStack)
                 {
+                    // The folder tile owns a click, so Explorer does not open
+                    // the anchor app behind it. Right-click stays native.
+                    std::weak_ptr<PinnedItem> weak = item;
+                    badge.PointerPressed([weak](IInspectable const&, Input::PointerRoutedEventArgs const& args)
+                    {
+                        if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) return;
+                        args.Handled(true);
+                        auto current = weak.lock();
+                        if (!current || current->stackIndex < 0) return;
+                        HWND receiver = nullptr, bar = nullptr;
+                        {
+                            std::lock_guard lock(g_lock);
+                            receiver = g_hoverReceiver;
+                            bar = OwnerForRoot(current->rootIdentity);
+                        }
+                        PostStackHover(receiver, bar, current->stackIndex, true);
+                    });
+                    badge.PointerReleased([](IInspectable const&, Input::PointerRoutedEventArgs const& args)
+                    {
+                        args.Handled(true);
+                    });
                     auto canvas = Canvas{};
                     for (int glyph = 0; glyph < 4; glyph++)
                     {

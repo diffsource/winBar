@@ -181,12 +181,13 @@ sealed class StackFolderPopup : Form, IStackPopup
                 iconShape.AddRoundedRectangle(new Rectangle(iconX, iconY, iconSize, iconSize), new Size(9, 9));
                 e.Graphics.FillPath(iconBox, iconShape);
                 using var initialFont = new Font("Segoe UI Semibold", 13, FontStyle.Bold);
-                TextRenderer.DrawText(e.Graphics, member.Name.Length > 0 ? member.Name[..1].ToUpperInvariant() : "•", initialFont,
+                string displayName = member.Name ?? "";
+                TextRenderer.DrawText(e.Graphics, displayName.Length > 0 ? displayName[..1].ToUpperInvariant() : "•", initialFont,
                     new Rectangle(iconX, iconY, iconSize, iconSize), StackFolderPalette.Contrast(palette.Folder),
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             }
             var text = compact ? new Rectangle(5, 44, Width - 10, 21) : new Rectangle(57, 8, Width - 65, Height - 16);
-            TextRenderer.DrawText(e.Graphics, member.Name, Font, text, palette.Text,
+            TextRenderer.DrawText(e.Graphics, member.Name ?? "", Font, text, palette.Text,
                 TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | (compact ? TextFormatFlags.HorizontalCenter : TextFormatFlags.Left));
         }
 

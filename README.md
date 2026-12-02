@@ -2,7 +2,7 @@
 
 [![Build](https://github.com/diffsource/winBar/actions/workflows/build.yml/badge.svg)](https://github.com/diffsource/winBar/actions/workflows/build.yml) [![Latest release](https://img.shields.io/github/v/release/diffsource/winBar?label=release)](https://github.com/diffsource/winBar/releases/latest)
 
-**Make the Windows 11 taskbar feel quieter.** winBar is a lightweight taskbar customizer with glass themes, live app-stack previews, one-click window workspaces, per-monitor layouts, a focus lens, an on-demand system tray, and a styled clock. The Clarity theme stays legible over bright windows without giving up a clear look on dark backgrounds. It runs locally, with no account or telemetry.
+**Make the Windows 11 taskbar feel quieter.** winBar is a lightweight taskbar customizer with glass themes, taskbar app folders, one-click window workspaces, per-monitor layouts, a focus lens, an on-demand system tray, and a styled clock. The Clarity theme stays legible over bright windows without giving up a clear look on dark backgrounds. It runs locally, with no account or telemetry.
 
 [Download the latest release](https://github.com/diffsource/winBar/releases/latest/download/TaskbarTweaker.zip) · [See all releases](https://github.com/diffsource/winBar/releases) · [Report an issue](https://github.com/diffsource/winBar/issues)
 
