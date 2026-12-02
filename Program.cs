@@ -414,6 +414,7 @@ class Settings
     public int Style { get; set; }
     public int Color { get; set; } = 0x40000000;
     public bool HideTaskbar { get; set; }
+    public bool EdgeHandle { get; set; }
     public int TrayHide { get; set; } // bit mask, see TaskbarTap.cpp kParts
     public bool ShowDesignClock { get; set; } // compatibility with settings saved before ClockLayout existed
     public int ClockLayout { get; set; } // 0 off, 1 time, 2 time and date
@@ -535,6 +536,7 @@ class SavedProfile
     public bool TrayOnDemand { get; set; }
     public int[]? RightModes { get; set; }
     public bool AutoHide { get; set; }
+    public bool EdgeHandle { get; set; }
     public Dictionary<string, int> Tweaks { get; set; } = [];
     public List<string> HiddenPrograms { get; set; } = [];
 }
@@ -596,6 +598,7 @@ class MainForm : Form
     readonly System.Windows.Forms.Timer timer = new() { Interval = 100 };
     readonly AltSettingsButton altButton;
     readonly DesignClock clock = new();
+    readonly TaskbarEdgeHandle edgeHandle = new();
     readonly MediaRail mediaRail;
     IStackPopup? stackPreview;
     IntPtr stackPreviewBar;
@@ -1023,6 +1026,17 @@ class MainForm : Form
         autoHide.CheckedChanged += (_, _) => { if (!reverting) Taskbar.AutoHide = autoHide.Checked; };
         Hint("Windows hides the taskbar until you move the pointer to the screen edge.",
             "Windows blendet die Taskleiste aus, bis du den Mauszeiger an den Bildschirmrand bewegst.");
+        var edgeHandleToggle = Check(Localization.T("Show a subtle edge handle while the taskbar is hidden",
+            "Schmalen Griff am Rand zeigen, wenn die Taskleiste verborgen ist"), s.EdgeHandle);
+        edgeHandleToggle.CheckedChanged += (_, _) =>
+        {
+            if (reverting) return;
+            s.EdgeHandle = edgeHandleToggle.Checked;
+            s.Save();
+            edgeHandle.Update(s.EdgeHandle, s.HideTaskbar, s);
+        };
+        Hint("Only appears with Windows auto-hide. The handle never blocks the screen edge.",
+            "Erscheint nur beim automatischen Ausblenden. Der Griff blockiert den Bildschirmrand nicht.");
         var animationLink = new ModernButton { Text = "Entrance and icon animations…", AutoSize = true };
         animationLink.Click += (_, _) => settingsShell.ShowPage("motion");
         Add(animationLink);
@@ -1439,6 +1453,7 @@ class MainForm : Form
             EntranceDurationMs = s.EntranceDurationMs, RightModes = [.. s.RightModes!],
             AppStacks = s.AppStacks.Copy(),
             TrayHide = s.TrayHide, TrayOnDemand = s.TrayOnDemand, AutoHide = Taskbar.AutoHide,
+            EdgeHandle = s.EdgeHandle,
             Tweaks = Tweaks.ToDictionary(t => t.Name, t => t.Get()),
             HiddenPrograms = [.. (s.HiddenPrograms ?? [])],
         };
@@ -1474,6 +1489,7 @@ class MainForm : Form
             s.RightModes = RightAreaModes.Normalize(profile.RightModes, profile.TrayHide, profile.TrayOnDemand);
             s.TrayHide = profile.TrayHide & 31;
             s.TrayOnDemand = profile.TrayOnDemand;
+            s.EdgeHandle = profile.EdgeHandle;
             s.HiddenPrograms = (profile.HiddenPrograms ?? []).Where(p => !string.IsNullOrWhiteSpace(p) && Path.IsPathFullyQualified(p)).ToList();
             s.CleanBackup = null;
         }
@@ -1490,6 +1506,7 @@ class MainForm : Form
                 contextStyle.Checked = s.ContextStyle;
                 maximizedStyle.SelectedIndex = s.MaximizedStyle;
                 autoHide.Checked = Taskbar.AutoHide;
+                edgeHandleToggle.Checked = s.EdgeHandle;
                 clockLayout.SelectedIndex = s.ClockLayout;
                 primaryClock.Checked = s.ClockOnPrimaryOnly;
                 secondaryZone.SelectedIndex = Array.FindIndex(timeZones, zone => zone.Id == s.SecondaryTimeZoneId) + 1;
@@ -1756,6 +1773,7 @@ class MainForm : Form
             {
                 Taskbar.AutoHide = false;
                 autoHide.Checked = false;
+                edgeHandleToggle.Checked = false;
                 hide.Checked = false;
                 s.TrayHide = 0;
                 s.TrayOnDemand = false;
@@ -2147,6 +2165,7 @@ class MainForm : Form
             {
                 nextClockRefresh = now + 500;
                 UpdateClocks();
+                edgeHandle.Update(s.EdgeHandle, s.HideTaskbar, s);
                 mediaRail.Update(s.ShowMediaRail && !presentationMode && !focusActive, s.HideTaskbar);
             }
             bool openHotkeyDown = AltSettingsButton.HotkeyDown(s.Shortcuts.OpenSettings);
@@ -2515,6 +2534,7 @@ class MainForm : Form
         Taskbar.StopEntranceTracking();
         altButton.Close();
         clock.Dispose();
+        edgeHandle.Dispose();
         mediaRail.Dispose();
         stackPreview?.Close();
         Taskbar.SetPreviewReceiver(IntPtr.Zero);

@@ -25,6 +25,8 @@ internal static class SwissGermanTranslations
         ("Laufende zuerst", "Laufendi zerscht"),
         ("Nur laufende zeigt offene Apps.", "Nur laufendi zeigt offeni Apps."),
         ("Starte Explorer nach dem Update einmal neu, um diese Geste zu aktivieren.", "Start de Explorer nach em Update eimal neu, zum die Geste z aktiviere."),
+        ("Schmalen Griff am Rand zeigen, wenn die Taskleiste verborgen ist", "Schmale Griff am Rand zeige, wänn d Taskleischte versteckt isch"),
+        ("Erscheint nur beim automatischen Ausblenden. Der Griff blockiert den Bildschirmrand nicht.", "Erschiint nur bim automatische Uusblände. De Griff blockiert de Bildschirmrand nöd."),
         ("Apps sortieren…", "Apps sortiere…"),
         // App colors, stacks and folders
         ("winBar · App-Akzentfarben", "winBar · App-Akzäntfarbe"),
