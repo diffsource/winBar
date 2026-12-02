@@ -76,7 +76,7 @@ sealed class StackFolderPopup : Form, IStackPopup
         bool compact = members.Length <= 4;
         // Give short folders enough room for full app names. The old 82 px
         // tiles truncated even common names such as Google Chrome.
-        int compactTileWidth = members.Length <= 2 ? 128 : members.Length == 3 ? 110 : 100;
+        int compactTileWidth = members.Length <= 2 ? 144 : members.Length == 3 ? 110 : 100;
         Font = new Font("Segoe UI", 9.5f);
         Text = $"winBar · {group.Name}";
         BackColor = palette.Surface;
