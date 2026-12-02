@@ -15,6 +15,7 @@
 //   WM_APP + 7: wParam = icon hover motion (0 off, 1 zoom, 2 lift, 3 pop).
 //   WM_APP + 8: wParam = taskbar HWND, lParam low byte = entrance motion (1 rise, 2 fade,
 //               3 glide and fade), high bits = duration in milliseconds (80..450).
+//   WM_APP + 9: wParam = 1 to cycle an app's windows on icon wheel, 0 to disable.
 //   Client receives WM_APP + 5: wParam = owning taskbar HWND (0 if unresolved),
 //       lParam = (stack slot 0..3 << 1) | entered bit. Resolve slot within that taskbar's groups.
 //   WM_COPYDATA dwData 'WBM6': uint32 version=2, uint32 count (0..8), then count
@@ -117,6 +118,8 @@ struct PinnedItem
     bool hovering = false; // UI thread only
     bool hoverPrepared = false;
     bool hoverUnavailable = false;
+    int wheelRemainder = 0; // UI thread only; precise wheels can send fractions of a notch
+    uint64_t lastWheelMs = 0;
     int appliedHoverMode = -1;
     winrt::Windows::Foundation::Numerics::float3 originalScale{ 1, 1, 1 };
     winrt::Windows::Foundation::Numerics::float3 originalCenter{ 0, 0, 0 };
@@ -178,6 +181,7 @@ static void* g_hoveredRoot;
 static HWND g_hoverReceiver;
 static HWND g_wnd;
 static int g_hoverMode;
+static bool g_wheelCycle;
 struct StackDrag
 {
     std::wstring sourceId;
@@ -1023,6 +1027,32 @@ static void FinishStackDrag(std::shared_ptr<PinnedItem> const& released)
     }).detach();
 }
 
+// Copy the short AppId before leaving Explorer's XAML thread. The receiver
+// enumerates windows only after a real wheel notch, never in the idle path.
+static void PostWindowCycle(HWND receiver, HWND bar, std::wstring appId, int direction)
+{
+    if (!receiver || !bar || appId.empty() || appId.size() > 256 || !direction) return;
+    std::thread([receiver, bar, appId = std::move(appId), direction]
+    {
+        if (!IsWindow(receiver) || !IsWindow(bar)) return;
+        std::vector<uint8_t> payload(18 + appId.size() * sizeof(wchar_t));
+        auto cursor = payload.data();
+        uint32_t version = 1;
+        uint64_t barValue = reinterpret_cast<uint64_t>(bar);
+        int32_t step = direction > 0 ? 1 : -1;
+        uint16_t length = static_cast<uint16_t>(appId.size());
+        std::memcpy(cursor, &version, 4); cursor += 4;
+        std::memcpy(cursor, &barValue, 8); cursor += 8;
+        std::memcpy(cursor, &step, 4); cursor += 4;
+        std::memcpy(cursor, &length, 2); cursor += 2;
+        std::memcpy(cursor, appId.data(), appId.size() * sizeof(wchar_t));
+        COPYDATASTRUCT data{ 0x57424331, static_cast<DWORD>(payload.size()), payload.data() }; // WBC1
+        DWORD_PTR reply = 0;
+        SendMessageTimeoutW(receiver, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK, 300, &reply);
+    }).detach();
+}
+
 static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
 {
     if (msg == WM_COPYDATA)
@@ -1219,6 +1249,12 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
                 AnimateEntrance(item, mode, durationMs, generation);
             });
         return static_cast<LRESULT>(targets.size());
+    }
+    if (msg == WM_APP + 9)
+    {
+        std::lock_guard lock(g_lock);
+        g_wheelCycle = w != 0;
+        return 1;
     }
     if (msg == WM_APP + 10)
     {
@@ -1425,6 +1461,37 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
             button.PointerReleased([weak](IInspectable const&, Input::PointerRoutedEventArgs const&)
             {
                 if (auto current = weak.lock()) FinishStackDrag(current);
+            });
+            button.PointerWheelChanged([weak](IInspectable const&, Input::PointerRoutedEventArgs const& args)
+            {
+                auto current = weak.lock();
+                if (!current || current->appId.empty() || current->stackIndex >= 0) return;
+                HWND receiver = nullptr, bar = nullptr;
+                {
+                    std::lock_guard lock(g_lock);
+                    if (!g_wheelCycle) return;
+                    receiver = g_hoverReceiver;
+                    bar = OwnerForRoot(current->rootIdentity);
+                }
+                if (!receiver || !bar) return;
+                int delta = 0;
+                try
+                {
+                    auto properties = args.GetCurrentPoint(current->button.get()).Properties();
+                    if (properties.IsHorizontalMouseWheel()) return;
+                    delta = properties.MouseWheelDelta();
+                }
+                catch (...) { return; }
+                if (!delta) return;
+                current->wheelRemainder += delta;
+                if (std::abs(current->wheelRemainder) < WHEEL_DELTA) return;
+                int direction = current->wheelRemainder > 0 ? -1 : 1;
+                current->wheelRemainder = 0;
+                auto now = GetTickCount64();
+                if (now - current->lastWheelMs < 120) return;
+                current->lastWheelMs = now;
+                args.Handled(true);
+                PostWindowCycle(receiver, bar, current->appId, direction);
             });
             button.PointerEntered([weak](IInspectable const&, Input::PointerRoutedEventArgs const&)
             {

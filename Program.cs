@@ -145,6 +145,19 @@ static class Taskbar
             lastHoverMode = mode;
         }
     }
+    static IntPtr lastWheelWindow;
+    static bool? lastWheelEnabled;
+    public static void SetWheelCycle(bool enabled)
+    {
+        var window = TapWindow();
+        if (window == IntPtr.Zero) { lastWheelWindow = IntPtr.Zero; return; }
+        if (window == lastWheelWindow && enabled == lastWheelEnabled) return;
+        if (PostMessage(window, 0x8009, enabled ? 1 : 0, IntPtr.Zero))
+        {
+            lastWheelWindow = window;
+            lastWheelEnabled = enabled;
+        }
+    }
     static readonly Dictionary<IntPtr, bool> entranceWasHidden = [];
     static readonly Dictionary<IntPtr, long> entranceShowPendingSince = [];
     static readonly WinEventProc entranceCallback = OnEntranceWindowEvent;
@@ -406,6 +419,7 @@ class Settings
     public bool ShowMediaRail { get; set; }
     public bool HidePinnedUntilAlt { get; set; }
     public bool FocusLens { get; set; }
+    public bool WheelCycleWindows { get; set; }
     public int HoverAnimation { get; set; }
     public int EntranceAnimation { get; set; }
     public int EntranceDurationMs { get; set; } = 200;
@@ -504,6 +518,7 @@ class SavedProfile
     public bool ShowMediaRail { get; set; }
     public bool HidePinnedUntilAlt { get; set; }
     public bool FocusLens { get; set; }
+    public bool WheelCycleWindows { get; set; }
     public int HoverAnimation { get; set; }
     public int EntranceAnimation { get; set; }
     public int EntranceDurationMs { get; set; } = 200;
@@ -1135,6 +1150,16 @@ class MainForm : Form
         pinned.CheckedChanged += (_, _) => { if (reverting) return; s.HidePinnedUntilAlt = pinned.Checked; favorites.Enabled = pinned.Checked; s.Save(); RefreshIllustrations(); nextVisualRefresh = 0; };
         favorites.SelectedIndexChanged += (_, _) => { if (reverting) return; s.KeepPinnedCount = favorites.SelectedIndex; s.Save(); RefreshIllustrations(); nextVisualRefresh = 0; };
         Add(new Label { Text = "Ordne deine Favoriten in Windows an den Anfang der angehefteten Apps. Laufende Apps bleiben sichtbar. Mit Alt erscheinen die übrigen Symbole, bis die Maus die Taskleiste verlässt.", AutoSize = true, ForeColor = SystemColors.GrayText });
+        var wheelCycle = Check(Localization.T("Scroll over an app icon to switch its windows", "Mit dem Mausrad über einem App-Symbol durch dessen Fenster wechseln"), s.WheelCycleWindows);
+        wheelCycle.CheckedChanged += (_, _) =>
+        {
+            if (reverting) return;
+            s.WheelCycleWindows = wheelCycle.Checked;
+            s.Save();
+            nextVisualRefresh = 0;
+        };
+        Hint("Optional. Works for desktop apps with two or more open windows; precise wheels count one full notch.",
+            "Optional. Funktioniert bei Desktop-Apps mit mindestens zwei offenen Fenstern; feine Mausräder zählen eine ganze Rastung.");
         Section("Focus and privacy", "Fokus und Privatsphäre");
         var focusLens = Check("Fokus-Linse: Nur aktive App und angeheftete Favoriten zeigen", s.FocusLens);
         focusLens.CheckedChanged += (_, _) =>
@@ -1386,7 +1411,8 @@ class MainForm : Form
             ClockLayout = s.ClockLayout, ClockOnPrimaryOnly = s.ClockOnPrimaryOnly,
             SecondaryTimeZoneId = s.SecondaryTimeZoneId, ShowMediaRail = s.ShowMediaRail,
             HidePinnedUntilAlt = s.HidePinnedUntilAlt, KeepPinnedCount = s.KeepPinnedCount,
-            FocusLens = s.FocusLens, HoverAnimation = s.HoverAnimation, EntranceAnimation = s.EntranceAnimation,
+            FocusLens = s.FocusLens, WheelCycleWindows = s.WheelCycleWindows,
+            HoverAnimation = s.HoverAnimation, EntranceAnimation = s.EntranceAnimation,
             EntranceDurationMs = s.EntranceDurationMs, RightModes = [.. s.RightModes!],
             AppStacks = s.AppStacks.Copy(),
             TrayHide = s.TrayHide, TrayOnDemand = s.TrayOnDemand, AutoHide = Taskbar.AutoHide,
@@ -1417,6 +1443,7 @@ class MainForm : Form
             s.HidePinnedUntilAlt = profile.HidePinnedUntilAlt;
             s.KeepPinnedCount = Math.Clamp(profile.KeepPinnedCount, 0, 5);
             s.FocusLens = profile.FocusLens;
+            s.WheelCycleWindows = profile.WheelCycleWindows;
             s.HoverAnimation = Math.Clamp(profile.HoverAnimation, 0, 3);
             s.EntranceAnimation = Math.Clamp(profile.EntranceAnimation, 0, 3);
             s.EntranceDurationMs = Math.Clamp(profile.EntranceDurationMs, 80, 450);
@@ -1447,6 +1474,7 @@ class MainForm : Form
                 pinned.Checked = s.HidePinnedUntilAlt;
                 favorites.SelectedIndex = s.KeepPinnedCount;
                 focusLens.Checked = s.FocusLens;
+                wheelCycle.Checked = s.WheelCycleWindows;
                 hoverAnimation.SelectedIndex = s.HoverAnimation;
                 entranceAnimation.SelectedIndex = s.EntranceAnimation;
                 entranceSpeed.Value = SliderFromDuration(s.EntranceDurationMs);
@@ -2015,8 +2043,9 @@ class MainForm : Form
                 appliedStackFlags = stackFlags;
                 int activeStyle = s.ContextStyle && maximized ? s.MaximizedStyle : s.Style;
                 Taskbar.Tap(activeStyle > 0, effectiveTrayMask, pinnedHidden, s.KeepPinnedCount,
-                    stackRanges, stackFlags, HasNativeLayoutOverrides() || hasStacks || s.HoverAnimation != 0 || s.EntranceAnimation != 0);
+                    stackRanges, stackFlags, HasNativeLayoutOverrides() || hasStacks || s.HoverAnimation != 0 || s.EntranceAnimation != 0 || s.WheelCycleWindows);
                 Taskbar.SetHoverAnimation(s.HoverAnimation);
+                Taskbar.SetWheelCycle(s.WheelCycleWindows);
                 IdentityStackProtocol.Send(Taskbar.NativeTapWindow, s.AppStacks, s);
                 var foreground = Taskbar.ForegroundWindow;
                 var foregroundScreen = foreground == IntPtr.Zero ? null : Screen.FromHandle(foreground);
@@ -2108,6 +2137,13 @@ class MainForm : Form
         {
             message.Result = (IntPtr)1;
             BeginInvoke(new Action(() => CreateStackFromDrag(barHandle, dropPoint, sourceId, targetId)));
+            return;
+        }
+        if (message.Msg == 0x004A && WindowCycle.TryRead(message.LParam, out var wheelBar,
+            out var wheelAppId, out var wheelDirection))
+        {
+            message.Result = (IntPtr)1;
+            BeginInvoke(new Action(() => WindowCycle.Activate(wheelBar, wheelAppId, wheelDirection)));
             return;
         }
         if (message.Msg == 0x8005)

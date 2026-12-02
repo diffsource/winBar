@@ -20,7 +20,7 @@ This tracks the large set of ideas accepted for winBar. “In branch” means co
 | 14 | Drop a file on a folder and choose an app | Planned. |
 | 15 | Folder shortcut | In branch; optional Ctrl + Alt + F1–F12. |
 | 16 | Recent app mark in a folder | In branch. |
-| 17 | Wheel over an icon to cycle windows | Planned; needs an Explorer-safe activation path. |
+| 17 | Wheel over an icon to cycle windows | In branch, opt-in for desktop apps with two or more windows; Explorer sends only wheel events and winBar discovers windows on demand. Native interaction still needs testing. |
 | 18 | Preview actions | Partial; minimize, close and always-on-top are on legacy window previews. Identity folders need window actions. |
 | 19 | Drag preview to another monitor | Partial; legacy previews support this. |
 | 20 | App pair side by side | In branch; on-demand chooser with Undo. |

@@ -65,6 +65,7 @@ Integers unless noted. Defaults in brackets.
 | `RightModes` (int[4]) | Clock, Quick Settings, tray icons, language indicator. Each: 0 always, 1 Alt or nearby pointer, 2 off, 3 only with Alt |
 | `HidePinnedUntilAlt` (bool) | Hide pinned apps until Alt is held |
 | `KeepPinnedCount` [0] | 0-5 pinned favorites that stay visible when the above is on |
+| `WheelCycleWindows` (bool) [false] | Scroll over a desktop app icon to cycle its open windows; window discovery happens only on a wheel notch |
 | `FocusLens` (bool) | Show only the active app; reveal other running apps with Alt |
 | `HoverAnimation` [0] | Icon hover: 0 off, 1 magnify, 2 lift, 3 quick pop |
 | `EntranceAnimation` [0] | Auto-hide reveal: 0 Windows default, 1 rise, 2 fade, 3 glide and fade |
