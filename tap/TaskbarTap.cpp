@@ -198,6 +198,8 @@ struct StackDrag
 static StackDrag g_stackDrag;
 static std::atomic<int> g_folderPresses{ 0 };
 static std::atomic<int> g_folderReleases{ 0 };
+static std::atomic<int> g_folderExits{ 0 };
+static std::atomic<int> g_buttonPresses{ 0 };
 static std::atomic<int> g_dragStarts{ 0 };
 static std::atomic<int> g_dragTargets{ 0 };
 static std::atomic<int> g_dragFinishes{ 0 };
@@ -887,6 +889,12 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                         if (!current || current->stackIndex < 0) return;
                         if (PrimaryButtonDown())
                         {
+                            bool dragging = false;
+                            {
+                                std::lock_guard lock(g_lock);
+                                dragging = g_stackDrag.active;
+                            }
+                            if (!dragging) BeginStackDrag(current);
                             std::lock_guard lock(g_lock);
                             if (g_stackDrag.active) return;
                         }
@@ -900,9 +908,19 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                     });
                     badge.PointerExited([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
                     {
+                        ++g_folderExits;
                         args.Handled(true);
                         auto current = weak.lock();
                         if (!current || current->stackIndex < 0) return;
+                        if (PrimaryButtonDown())
+                        {
+                            bool dragging = false;
+                            {
+                                std::lock_guard lock(g_lock);
+                                dragging = g_stackDrag.active;
+                            }
+                            if (!dragging) BeginStackDrag(current);
+                        }
                         HWND receiver = nullptr, bar = nullptr;
                         {
                             std::lock_guard lock(g_lock);
@@ -925,7 +943,7 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                             receiver = g_hoverReceiver;
                             bar = OwnerForRoot(current->rootIdentity);
                         }
-                        PostStackHover(receiver, bar, current->stackIndex, true, true);
+                        PostStackHover(receiver, bar, current->stackIndex, false);
                     });
                     badge.PointerReleased([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
                     {
@@ -933,7 +951,14 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                         args.Handled(true);
                         auto current = weak.lock();
                         if (!current) return;
-                        FinishStackDrag(current);
+                        if (FinishStackDrag(current) || current->stackIndex < 0) return;
+                        HWND receiver = nullptr, bar = nullptr;
+                        {
+                            std::lock_guard lock(g_lock);
+                            receiver = g_hoverReceiver;
+                            bar = OwnerForRoot(current->rootIdentity);
+                        }
+                        PostStackHover(receiver, bar, current->stackIndex, true, true);
                     });
                     auto canvas = Canvas{};
                     for (int glyph = 0; glyph < 4; glyph++)
@@ -1426,6 +1451,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
         case 3: return g_dragTargets.load();
         case 4: return g_dragFinishes.load();
         case 5: return g_dragPosts.load();
+        case 6: return g_folderExits.load();
+        case 7: return g_buttonPresses.load();
         default: return -1;
         }
     }
@@ -1589,6 +1616,7 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
             });
             button.PointerPressed([weak](IInspectable const&, Input::PointerRoutedEventArgs const&)
             {
+                ++g_buttonPresses;
                 BeginStackDrag(weak.lock());
             });
             button.PointerReleased([weak](IInspectable const&, Input::PointerRoutedEventArgs const&)
