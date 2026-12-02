@@ -196,6 +196,12 @@ struct StackDrag
     bool active = false;
 };
 static StackDrag g_stackDrag;
+static std::atomic<int> g_folderPresses{ 0 };
+static std::atomic<int> g_folderReleases{ 0 };
+static std::atomic<int> g_dragStarts{ 0 };
+static std::atomic<int> g_dragTargets{ 0 };
+static std::atomic<int> g_dragFinishes{ 0 };
+static std::atomic<int> g_dragPosts{ 0 };
 static std::unordered_map<void*, uint64_t> g_entranceGeneration;
 static std::atomic<int> g_entranceCalls{ 0 };
 static std::atomic<int> g_entranceStarted{ 0 };
@@ -908,6 +914,7 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                     badge.PointerPressed([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
                     {
                         if (!PrimaryButtonDown()) return;
+                        ++g_folderPresses;
                         args.Handled(true);
                         auto current = weak.lock();
                         if (!current || current->stackIndex < 0) return;
@@ -922,6 +929,7 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                     });
                     badge.PointerReleased([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
                     {
+                        ++g_folderReleases;
                         args.Handled(true);
                         auto current = weak.lock();
                         if (!current) return;
@@ -1044,6 +1052,7 @@ static bool BeginStackDrag(std::shared_ptr<PinnedItem> const& current)
     {
         std::lock_guard lock(g_lock);
         g_stackDrag = StackDrag{ current->appId, bar, point, GetTickCount64(), L"", RECT{}, true };
+        ++g_dragStarts;
     }
     return true;
 }
@@ -1067,6 +1076,7 @@ static void RememberStackTarget(std::shared_ptr<PinnedItem> const& current)
         {
             g_stackDrag.lastTargetId = current->appId;
             g_stackDrag.lastTargetBounds = targetBounds;
+            ++g_dragTargets;
         }
     }
     catch (...) {} // Explorer can rebuild a button while dragging.
@@ -1092,6 +1102,7 @@ static bool FinishStackDrag(std::shared_ptr<PinnedItem> const& released)
     // visually on the display. Compare monitors, then require a real icon hit.
     int dx = point.x - drag.start.x, dy = point.y - drag.start.y;
     bool moved = dx * dx + dy * dy >= 24 * 24;
+    ++g_dragFinishes;
     if (!moved) return false;
     if (!IsWindow(drag.bar) || MonitorFromPoint(point, MONITOR_DEFAULTTONULL) !=
         MonitorFromWindow(drag.bar, MONITOR_DEFAULTTONEAREST) ||
@@ -1147,6 +1158,7 @@ static bool FinishStackDrag(std::shared_ptr<PinnedItem> const& released)
         SendMessageTimeoutW(receiver, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data),
             SMTO_ABORTIFHUNG | SMTO_BLOCK, 300, &reply);
     }).detach();
+    ++g_dragPosts;
     return true;
 }
 
@@ -1401,6 +1413,19 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
         case 1: return g_entranceStarted.load();
         case 2: return g_entranceCompleted.load();
         case 3: return g_entranceErrors.load();
+        default: return -1;
+        }
+    }
+    if (msg == WM_APP + 11)
+    {
+        switch (w)
+        {
+        case 0: return g_folderPresses.load();
+        case 1: return g_folderReleases.load();
+        case 2: return g_dragStarts.load();
+        case 3: return g_dragTargets.load();
+        case 4: return g_dragFinishes.load();
+        case 5: return g_dragPosts.load();
         default: return -1;
         }
     }
