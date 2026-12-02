@@ -162,11 +162,6 @@ sealed class StackFolderPopup : Form, IStackPopup
         var removeTile = new ToolStripMenuItem(Localization.T("Remove from folder", "Aus Ordner entfernen"));
         tileMenu.Items.Add(removeTile);
         FolderAppTile? selectedTile = null;
-        tileMenu.Opening += (_, e) =>
-        {
-            selectedTile = tileMenu.SourceControl as FolderAppTile;
-            e.Cancel = selectedTile == null;
-        };
         removeTile.Click += (_, _) =>
         {
             if (selectedTile == null || !settings.AppStacks.RemoveMember(group.Id, selectedTile.AppId)) return;
@@ -189,10 +184,15 @@ sealed class StackFolderPopup : Form, IStackPopup
                 string.Equals(group.LastUsedAppId, member.AppId, StringComparison.OrdinalIgnoreCase))
             {
                 Size = compact ? new Size(compactTileWidth, 70) : new Size(182, 63),
-                Margin = compact ? new Padding(1, 0, 5, 0) : new Padding(1, 0, 7, 8),
-                ContextMenuStrip = tileMenu
+                Margin = compact ? new Padding(1, 0, 5, 0) : new Padding(1, 0, 7, 8)
             };
-            tile.Click += (_, _) =>
+            tile.MouseUp += (_, e) =>
+            {
+                if (e.Button != MouseButtons.Right) return;
+                selectedTile = tile;
+                tileMenu.Show(tile, e.Location);
+            };
+            tile.Activated += (_, _) =>
             {
                 bool opened = Math.Clamp(group.AppClickMode, 0, 1) == 1
                     ? StackWindowPreviewPopup.ShowForApp(member, tile.RectangleToScreen(tile.ClientRectangle)) || OpenApp(member)
@@ -365,6 +365,7 @@ sealed class StackFolderPopup : Form, IStackPopup
         bool hovering;
         public string AppName => member.Name ?? "";
         public string AppId => member.AppId;
+        public event EventHandler? Activated;
 
         public FolderAppTile(StackAppMember member, StackFolderPalette palette, bool compact, bool running, bool recent)
         {
@@ -387,10 +388,16 @@ sealed class StackFolderPopup : Form, IStackPopup
 
         protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hovering = true; Invalidate(); }
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hovering = false; Invalidate(); }
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            base.OnMouseClick(e);
+            if (e.Button == MouseButtons.Left) Activated?.Invoke(this, EventArgs.Empty);
+        }
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
-            if (e.KeyCode is Keys.Enter or Keys.Space) { OnClick(EventArgs.Empty); e.Handled = true; }
+            if (e.KeyCode is Keys.Enter or Keys.Space)
+            { Activated?.Invoke(this, EventArgs.Empty); e.Handled = true; }
         }
 
         protected override void OnPaint(PaintEventArgs e)
