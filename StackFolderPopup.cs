@@ -192,7 +192,8 @@ sealed class StackFolderPopup : Form, IStackPopup
                 Size = compact ? new Size(compactTileWidth, 70) : new Size(182, 63),
                 Margin = compact ? new Padding(1, 0, 5, 0) : new Padding(1, 0, 7, 8)
             };
-            appNames.SetToolTip(tile, member.Name);
+            if (TextRenderer.MeasureText(member.Name, Font).Width > (compact ? compactTileWidth - 10 : 117))
+                appNames.SetToolTip(tile, member.Name);
             tile.MouseUp += (_, e) =>
             {
                 if (e.Button != MouseButtons.Right) return;
