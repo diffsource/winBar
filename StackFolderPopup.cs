@@ -444,17 +444,21 @@ sealed class StackFolderPopup : Form, IStackPopup
             var text = compact ? new Rectangle(5, 44, Width - 10, 21) : new Rectangle(57, 8, Width - 65, Height - 16);
             TextRenderer.DrawText(e.Graphics, member.Name ?? "", Font, text, palette.Text,
                 TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | (compact ? TextFormatFlags.HorizontalCenter : TextFormatFlags.Left));
+            var markColor = palette.Surface.GetBrightness() > 0.6f
+                ? Color.FromArgb((int)(palette.Folder.R * 0.55f), (int)(palette.Folder.G * 0.55f),
+                    (int)(palette.Folder.B * 0.55f))
+                : palette.Folder;
             if (running)
             {
                 switch (runningMarkStyle)
                 {
                     case 0:
-                        using (var dot = new SolidBrush(palette.Folder))
+                        using (var dot = new SolidBrush(markColor))
                             e.Graphics.FillEllipse(dot, compact ? Width - 13 : Width - 15,
                                 compact ? 6 : (Height - 7) / 2, 7, 7);
                         break;
                     case 1:
-                        using (var pill = new SolidBrush(palette.Folder))
+                        using (var pill = new SolidBrush(markColor))
                         using (var path = new GraphicsPath())
                         {
                             path.AddRoundedRectangle(new Rectangle(Width - 26, compact ? 7 : (Height - 6) / 2,
@@ -463,7 +467,7 @@ sealed class StackFolderPopup : Form, IStackPopup
                         }
                         break;
                     case 2:
-                        using (var halo = new Pen(palette.Folder, 2))
+                        using (var halo = new Pen(markColor, 2))
                         using (var path = new GraphicsPath())
                         {
                             path.AddRoundedRectangle(new Rectangle(iconX - 3, iconY - 3,
@@ -475,7 +479,7 @@ sealed class StackFolderPopup : Form, IStackPopup
             }
             if (recent)
             {
-                using var marker = new SolidBrush(palette.Folder);
+                using var marker = new SolidBrush(markColor);
                 e.Graphics.FillRectangle(marker, 10, Height - 5, Width - 20, 2);
             }
         }
