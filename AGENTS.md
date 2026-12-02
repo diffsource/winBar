@@ -1,3 +1,30 @@
+# STOP: history was rewritten on 2026-12-02. Re-sync before you commit or push
+
+All branches and tags of this repository were force-pushed with new commit hashes (commit author
+cleanup; file contents are unchanged). This applies to every clone made before that date, including
+Maxim's and any agent working in it.
+
+**Do not `git pull`, merge, rebase or push from an old clone.** That would bring the old commits back.
+
+Check an existing clone. This prints a commit hash only if the clone still contains the old history:
+
+```
+git log --all --author=noreply@anthropic.com --oneline
+```
+
+Safest fix: keep the old folder aside and clone fresh.
+
+```
+git clone https://github.com/diffsource/winBar winBar-new
+```
+
+To carry over unpushed work, export it from the old folder as patches
+(`git format-patch <last-old-pushed-commit>..<your-branch>`) and apply them in the new clone with
+`git am`. Copy uncommitted changes over by hand. Do not delete the old folder or run
+`git reset --hard` in it without asking your user first.
+
+---
+
 # Driving winBar from an AI agent
 
 winBar (TaskbarTweaker.exe) is a Windows 11 taskbar customizer. It has no API: it reads
