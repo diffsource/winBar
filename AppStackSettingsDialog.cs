@@ -252,8 +252,8 @@ sealed class StackSettingsDialog : Form
         card.Controls.Add(contentMode);
         card.Controls.Add(new Label
         {
-            Text = Localization.T("Favorites stay. Running only shows open apps.",
-                "Favoriten bleiben. Nur laufende zeigt offene Apps."),
+            Text = Localization.T("Running only shows open apps.",
+                "Nur laufende zeigt offene Apps."),
             ForeColor = Color.FromArgb(107, 122, 142), Location = new Point(247, 169), Size = new Size(290, 42)
         });
         card.Controls.Add(Caption(Localization.T("Folder shortcut", "Ordnerkürzel"), 247, 215));
@@ -290,8 +290,8 @@ sealed class StackSettingsDialog : Form
         card.Controls.Add(appClick);
         card.Controls.Add(new Label
         {
-            Text = Localization.T("If the app is closed, clicking launches it. Window overviews support desktop apps.",
-                "Wenn die App geschlossen ist, startet ein Klick sie. Fensterübersichten funktionieren bei Desktop-Apps."),
+            Text = Localization.T("Closed apps launch as usual.",
+                "Geschlossene Apps starten normal."),
             ForeColor = Color.FromArgb(107, 122, 142), Location = new Point(247, 301), Size = new Size(290, 42)
         });
         var openOnClick = new CheckBox
