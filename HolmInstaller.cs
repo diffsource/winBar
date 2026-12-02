@@ -112,7 +112,7 @@ static class HolmInstaller
                 throw new InvalidDataException(Localization.T("The downloaded file is not the expected Holm version.", "Die geladene Datei ist nicht die erwartete Holm-Version."));
 
             try { File.Move(temp, ExePath, true); }
-            catch (IOException) when (IsRunning())
+            catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && IsRunning()) // a running exe is locked with access denied
             {
                 throw new IOException(Localization.T("Holm is running. Quit Holm and try again.", "Holm läuft gerade. Beende Holm und versuche es erneut."));
             }

@@ -1,6 +1,8 @@
 internal static class TrayMenuStyle
 {
     static readonly HashSet<ToolStripDropDown> rounded = [];
+    // Shared: the power and tray menus are rebuilt on every open, a Font per menu leaked GDI handles.
+    static readonly Font MenuFont = new("Segoe UI", 10);
 
     public static void Apply(ContextMenuStrip menu)
     {
@@ -8,7 +10,7 @@ internal static class TrayMenuStyle
         menu.Renderer = new GlassMenuRenderer();
         menu.BackColor = Color.FromArgb(234, 242, 251);
         menu.ForeColor = Color.FromArgb(31, 51, 73);
-        menu.Font = new Font("Segoe UI", 10);
+        menu.Font = MenuFont;
         menu.Padding = new Padding(7);
         menu.ShowImageMargin = false;
         menu.ShowCheckMargin = true;
@@ -21,6 +23,15 @@ internal static class TrayMenuStyle
     static void Round(ToolStripDropDown menu)
     {
         if (!rounded.Add(menu)) return;
+        // Menus built per click are disposed on close; without this the static set kept them
+        // (and their regions and renderers) alive for the whole session.
+        menu.Disposed += (_, _) =>
+        {
+            rounded.Remove(menu);
+            var region = menu.Region;
+            menu.Region = null;
+            region?.Dispose();
+        };
         menu.DropShadowEnabled = true;
         menu.SizeChanged += (_, _) =>
         {

@@ -68,6 +68,9 @@ sealed class ReleaseUpdater
 
     public static bool LaunchStagedUpdate(string[] args)
     {
+        // --exit must stop the running instance and --workspace only restores windows;
+        // neither may start a second (updated) winBar.
+        if (args.Contains("--exit") || args.Contains("--workspace")) return false;
         var ready = ReadReady();
         if (ready == null || !TryVersion(ready.Version, out var version) || version <= CurrentVersion) return false;
         var directory = Path.Combine(Root, ready.Folder);
@@ -195,7 +198,7 @@ sealed class ReleaseUpdater
             staged();
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
-        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or JsonException or UnauthorizedAccessException or TaskCanceledException or FormatException or KeyNotFoundException)
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or JsonException or UnauthorizedAccessException or TaskCanceledException or FormatException or KeyNotFoundException or InvalidOperationException) // unexpected JSON value kinds
         {
             if (manual) report(Localization.T($"Update check failed: {ex.Message}", $"Update-Prüfung fehlgeschlagen: {ex.Message}"));
             else report(Localization.T("Could not check for updates. Try again later.", "Update-Prüfung nicht möglich. Später erneut."));

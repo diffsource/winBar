@@ -72,13 +72,13 @@ internal static class TaskbarAppDiscovery
                         result.Add(id, new TaskbarApp(id, name, id.Contains('!') ? null : MatchPath(name, windows),
                             running, bar, bounds));
                     }
-                    catch (Exception ex) when (ex is ElementNotAvailableException or COMException or InvalidOperationException)
+                    catch (Exception ex) when (ex is ElementNotAvailableException or COMException or InvalidOperationException or System.Text.RegularExpressions.RegexMatchTimeoutException)
                     {
                         // One disappearing button must not discard the other apps.
                     }
                 }
             }
-            catch (Exception ex) when (ex is ElementNotAvailableException or COMException or InvalidOperationException)
+            catch (Exception ex) when (ex is ElementNotAvailableException or COMException or InvalidOperationException or System.Text.RegularExpressions.RegexMatchTimeoutException)
             {
                 // Explorer can rebuild its XAML tree while the editor opens.
             }
@@ -99,4 +99,15 @@ internal static class TaskbarAppDiscovery
     }
 
     static bool IsLaunchablePath(string path) => !ExcludedHosts.Contains(Path.GetFileName(path));
+
+    // Launch paths come from settings.json too, so never trust them blindly: only fully
+    // qualified .exe/.lnk files, and never a shared host process such as ApplicationFrameHost.exe.
+    public static bool IsSafeLaunchPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || path.IndexOfAny(Path.GetInvalidPathChars()) >= 0 ||
+            !Path.IsPathFullyQualified(path)) return false;
+        var extension = Path.GetExtension(path);
+        return (extension.Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
+                extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase)) && IsLaunchablePath(path);
+    }
 }

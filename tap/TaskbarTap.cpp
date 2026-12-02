@@ -99,6 +99,7 @@ struct Item
     bool changingFill = false; // UI thread only
     bool trayInitialized = false;
     bool trayHidden = false;
+    bool trayAnimating = false; // UI thread only
     uint64_t trayGeneration = 0;
 };
 
@@ -327,20 +328,30 @@ static bool RememberOwner(void* root, HWND owner)
 // This only runs when a part actually changes visibility, never on a frame loop.
 static void ApplyTrayVisibility(std::shared_ptr<Item> const& item, UIElement const& element, bool hidden)
 {
-    if (item->trayInitialized && item->trayHidden == hidden) return;
+    if (item->trayInitialized && item->trayHidden == hidden)
+    {
+        // Explorer re-shows tray parts on its own (new overflow icons, theme or DPI changes).
+        // The Visibility callback lands here, so collapse the part again unless our own fade is running.
+        if (hidden && !item->trayAnimating && element.Visibility() == Visibility::Visible)
+            element.Visibility(Visibility::Collapsed);
+        return;
+    }
     bool first = !item->trayInitialized;
     item->trayInitialized = true;
     item->trayHidden = hidden;
+    item->trayAnimating = false;
     uint64_t generation = ++item->trayGeneration;
     auto direct = [&] { element.Visibility(hidden ? Visibility::Collapsed : Visibility::Visible); };
     if (first) { direct(); return; }
+    winrt::Windows::UI::Composition::Visual visual{ nullptr };
+    winrt::Windows::UI::Composition::CompositionScopedBatch batch{ nullptr };
     try
     {
         auto framework = element.try_as<FrameworkElement>();
         if (!framework || !winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled())
         { direct(); return; }
         Hosting::ElementCompositionPreview::SetIsTranslationEnabled(framework, true);
-        auto visual = Hosting::ElementCompositionPreview::GetElementVisual(framework);
+        visual = Hosting::ElementCompositionPreview::GetElementVisual(framework);
         if (!visual) { direct(); return; }
         auto compositor = visual.Compositor();
         visual.StopAnimation(L"Opacity");
@@ -352,12 +363,14 @@ static void ApplyTrayVisibility(std::shared_ptr<Item> const& item, UIElement con
             visual.Properties().InsertVector3(L"Translation", { 4.0f, 0, 0 });
         }
         auto easing = compositor.CreateCubicBezierEasingFunction({ 0.22f, 0.72f }, { 0.28f, 1.0f });
-        auto batch = compositor.CreateScopedBatch(winrt::Windows::UI::Composition::CompositionBatchTypes::Animation);
+        batch = compositor.CreateScopedBatch(winrt::Windows::UI::Composition::CompositionBatchTypes::Animation);
+        item->trayAnimating = true;
         std::weak_ptr<Item> weak = item;
         batch.Completed([weak, visual, element, hidden, generation](auto const&, auto const&)
         {
             auto current = weak.lock();
             if (!current || current->trayGeneration != generation) return;
+            current->trayAnimating = false;
             try
             {
                 visual.StopAnimation(L"Opacity");
@@ -378,7 +391,24 @@ static void ApplyTrayVisibility(std::shared_ptr<Item> const& item, UIElement con
         visual.StartAnimation(L"Translation", glide);
         batch.End();
     }
-    catch (...) { direct(); }
+    catch (...)
+    {
+        // Never leave a part fully transparent or an open batch on Explorer's compositor.
+        item->trayAnimating = false;
+        try
+        {
+            if (batch && !batch.IsEnded()) batch.End();
+            if (visual)
+            {
+                visual.StopAnimation(L"Opacity");
+                visual.StopAnimation(L"Translation");
+                visual.Opacity(1.0f);
+                visual.Properties().InsertVector3(L"Translation", { 0, 0, 0 });
+            }
+        }
+        catch (...) {}
+        try { direct(); } catch (...) {}
+    }
 }
 
 // Runs on the element's XAML UI thread. A single system brush uses the existing
@@ -647,7 +677,23 @@ static int StackForPosition(int position, uint64_t spans, int* anchor = nullptr,
     return -1;
 }
 
+// GetAsyncKeyState reports physical buttons; with swapped mouse buttons the primary one is VK_RBUTTON.
+static bool PrimaryButtonDown()
+{
+    return (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000) != 0;
+}
+
+static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item);
+
+// Runs from XAML state callbacks and dispatcher lambdas inside explorer.exe:
+// a WinRT exception escaping here would surface as a failed HRESULT in Explorer.
 static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
+{
+    try { ApplyPinnedCore(item); }
+    catch (...) {}
+}
+
+static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
 {
     auto button = item->button.get();
     auto group = item->runningStates.get();
@@ -846,7 +892,7 @@ static void ApplyPinned(std::shared_ptr<PinnedItem> const& item)
                     });
                     badge.PointerPressed([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
                     {
-                        if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) return;
+                        if (!PrimaryButtonDown()) return;
                         args.Handled(true);
                         auto current = weak.lock();
                         if (!current || current->stackIndex < 0) return;
@@ -1429,7 +1475,7 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
             button.PointerPressed([weak](IInspectable const&, Input::PointerRoutedEventArgs const&)
             {
                 auto current = weak.lock();
-                if (!current || current->appId.empty() || (GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) return;
+                if (!current || current->appId.empty() || !PrimaryButtonDown()) return;
                 POINT point{};
                 if (!GetCursorPos(&point)) return;
                 HWND bar = nullptr;
@@ -1501,7 +1547,7 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
             {
                 auto current = weak.lock();
                 if (!current) return;
-                if (!current->appId.empty() && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0)
+                if (!current->appId.empty() && PrimaryButtonDown())
                 {
                     try
                     {

@@ -6,6 +6,8 @@ internal sealed class FocusSessionDialog : Form
     {
         Text = Localization.T("winBar · Focus session", "winBar · Fokuszeit");
         Font = new Font("Segoe UI", 10);
+        AutoScaleDimensions = new SizeF(96, 96); // layout below is in 96-DPI pixels
+        AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(460, 315);
         MinimumSize = new Size(430, 300);
         StartPosition = FormStartPosition.CenterParent;

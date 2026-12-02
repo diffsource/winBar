@@ -65,6 +65,26 @@ sealed class AppStackConfig
         return accepted;
     }
 
+    // settings.json may be edited by hand: drop null entries and unsafe launch paths once on load,
+    // so the timer, tray menu and folder popups can read the live object without null checks.
+    public void Normalize()
+    {
+        Groups = (Groups ?? []).Where(group => group != null).ToList();
+        foreach (var group in Groups)
+        {
+            group.Name ??= "";
+            group.ContentMode = Math.Clamp(group.ContentMode, 0, 2);
+            if (group.ShortcutFunctionKey is < 0 or > 12) group.ShortcutFunctionKey = 0;
+            group.LaunchPaths = (group.LaunchPaths ?? []).Where(TaskbarAppDiscovery.IsSafeLaunchPath).ToList();
+            group.Members = (group.Members ?? []).Where(member => member != null && !string.IsNullOrWhiteSpace(member.AppId)).ToList();
+            foreach (var member in group.Members)
+            {
+                member.Name ??= "";
+                if (!TaskbarAppDiscovery.IsSafeLaunchPath(member.LaunchPath)) member.LaunchPath = null;
+            }
+        }
+    }
+
     public AppStackConfig Copy() => new()
     {
         Enabled = Enabled,

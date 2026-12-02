@@ -26,10 +26,16 @@ internal sealed class ShortcutConfig
         PersonalProfile = PersonalProfile.Copy()
     };
 
-    public bool IsValid()
+    // Ctrl+Alt+F1–F12 belong to the app folders (AppStackGroup.ShortcutFunctionKey).
+    public static bool IsFolderReserved(HotkeyChord chord) => chord.Modifiers == 3 && chord.Key is >= 0x70 and <= 0x7B;
+
+    public bool IsValid() => IsValid(out _);
+
+    public bool IsValid(out bool folderConflict)
     {
         var all = All;
-        return all.All(chord => chord != null && chord.Modifiers is 3 or 5 or 6 &&
+        folderConflict = all.Any(chord => chord != null && IsFolderReserved(chord));
+        return !folderConflict && all.All(chord => chord != null && chord.Modifiers is 3 or 5 or 6 &&
             (chord.Key is >= 0x41 and <= 0x5A or >= 0x30 and <= 0x39 or >= 0x70 and <= 0x7B)) &&
             all.Select(chord => (chord.Modifiers, chord.Key)).Distinct().Count() == all.Length;
     }

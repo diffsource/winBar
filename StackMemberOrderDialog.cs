@@ -9,6 +9,8 @@ internal sealed class StackMemberOrderDialog : Form
         OrderedMembers = members.Select(member => member.Copy()).ToList();
         Text = Localization.T("winBar · Arrange folder apps", "winBar · Ordner-Apps anordnen");
         Font = new Font("Segoe UI", 10);
+        AutoScaleDimensions = new SizeF(96, 96); // layout below is in 96-DPI pixels
+        AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterParent;
         ClientSize = new Size(460, 420);
         MinimumSize = new Size(460, 360);

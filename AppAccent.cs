@@ -7,33 +7,39 @@ static class AppAccent
 {
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
 
-    static readonly Dictionary<uint, int?> cache = [];
+    // Sampled icon colors by EXE path, so a reused PID never inherits another program's tint.
+    static readonly Dictionary<string, int?> icons = new(StringComparer.OrdinalIgnoreCase);
     static uint lastProcess;
-    static int? lastColor;
+    static string? lastPath;
 
     public static void Invalidate()
     {
-        cache.Clear();
+        icons.Clear();
         lastProcess = 0;
-        lastColor = null;
+        lastPath = null;
     }
 
+    // The path is resolved once per foreground process change. Overrides and the sampling switch
+    // are read on every call, so changing them (theme, per-monitor layout, color dialog) applies at once.
     public static int? ForegroundColor(IntPtr window, bool sampleIcon,
         IReadOnlyDictionary<string, int>? overrides = null)
     {
         if (window == IntPtr.Zero) return null;
         GetWindowThreadProcessId(window, out uint pid);
-        if (pid == lastProcess) return lastColor;
-        lastProcess = pid;
-        if (pid == 0 || pid == (uint)Environment.ProcessId) return lastColor = null;
-        if (cache.TryGetValue(pid, out var color)) return lastColor = color;
-        var file = AppWindows.ProcessPath(pid);
-        color = file != null && overrides != null && overrides.TryGetValue(file, out int remembered)
-            ? remembered & 0xFFFFFF
-            : sampleIcon ? Sample(file) : null;
-        if (cache.Count > 48) cache.Clear();
-        cache[pid] = color;
-        return lastColor = color;
+        if (pid != lastProcess)
+        {
+            lastProcess = pid;
+            lastPath = pid == 0 || pid == (uint)Environment.ProcessId ? null : AppWindows.ProcessPath(pid);
+        }
+        if (lastPath == null) return null;
+        if (overrides != null && overrides.TryGetValue(lastPath, out int remembered)) return remembered & 0xFFFFFF;
+        if (!sampleIcon) return null;
+        if (!icons.TryGetValue(lastPath, out var color))
+        {
+            if (icons.Count > 48) icons.Clear();
+            icons[lastPath] = color = Sample(lastPath);
+        }
+        return color;
     }
 
     static int? Sample(string? file)

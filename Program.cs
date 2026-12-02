@@ -468,10 +468,12 @@ class Settings
             s.HoverAnimation = Math.Clamp(s.HoverAnimation, 0, 3);
             s.EntranceAnimation = Math.Clamp(s.EntranceAnimation, 0, 3);
             s.EntranceDurationMs = Math.Clamp(s.EntranceDurationMs, 80, 450);
+            s.Style = Math.Clamp(s.Style, 0, 5);
             s.MaximizedStyle = Math.Clamp(s.MaximizedStyle, 0, 5);
             s.KeepPinnedCount = Math.Clamp(s.KeepPinnedCount, 0, 5);
             s.RightModes = RightAreaModes.Normalize(s.RightModes, s.TrayHide, s.TrayOnDemand);
             s.AppStacks ??= new();
+            s.AppStacks.Normalize();
             s.FolderStackPaths ??= [];
             s.PresentationHiddenPrograms ??= [];
             s.SharedThemes ??= [];
@@ -700,11 +702,18 @@ class MainForm : Form
     }
     IEnumerable<string> CurrentHiddenPrograms => (s.HiddenPrograms ?? []).Concat(presentationMode ? s.PresentationHiddenPrograms ?? [] : []);
 
-    void SyncWindowsTheme()
+    bool? lastSystemLight;
+
+    // Applies the light/dark theme only when Windows' mode actually changed (or the user just
+    // changed the follow settings). winBar's own WM_SETTINGCHANGE broadcasts also land here and
+    // must not undo a profile, scene or accent choice the user made under the same Windows mode.
+    void SyncWindowsTheme(bool force = false)
     {
-        if (!s.FollowWindowsTheme) return;
+        if (!s.FollowWindowsTheme) { lastSystemLight = null; return; }
         bool light = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
             "SystemUsesLightTheme", 0) is int value && value != 0;
+        if (!force && lastSystemLight == light) return;
+        lastSystemLight = light;
         var theme = ThemeCatalog.Find(light ? s.LightThemeId : s.DarkThemeId) ??
             ThemeCatalog.Find(light ? "pearl" : "glass")!;
         if (ThemeCatalog.Match(s)?.Id == theme.Id) return;
@@ -775,19 +784,19 @@ class MainForm : Form
             if (reverting) return;
             s.FollowWindowsTheme = followWindowsTheme.Checked;
             lightTheme.Enabled = darkTheme.Enabled = followWindowsTheme.Checked;
-            s.Save(); SyncWindowsTheme();
+            s.Save(); SyncWindowsTheme(force: true);
         };
         lightTheme.SelectedIndexChanged += (_, _) =>
         {
             if (reverting) return;
             s.LightThemeId = themeIds[lightTheme.SelectedIndex];
-            s.Save(); SyncWindowsTheme();
+            s.Save(); SyncWindowsTheme(force: true);
         };
         darkTheme.SelectedIndexChanged += (_, _) =>
         {
             if (reverting) return;
             s.DarkThemeId = themeIds[darkTheme.SelectedIndex];
-            s.Save(); SyncWindowsTheme();
+            s.Save(); SyncWindowsTheme(force: true);
         };
         var themeActions = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = Padding.Empty };
         var exportTheme = new ModernButton { Text = "Design teilen…", AutoSize = true };
@@ -2156,6 +2165,7 @@ class MainForm : Form
         if (message.Msg == 0x007E)
         {
             nextSceneCheck = 0; // WM_DISPLAYCHANGE
+            WallpaperAccent.Invalidate(); // monitor names can now belong to a different display
             pendingDisplayCheckUntil = Environment.TickCount64 + 10_000;
         }
         if ((uint)message.Msg == Program.TaskbarCreatedMessage && Program.TaskbarCreatedMessage != 0)
@@ -2442,6 +2452,7 @@ class MainForm : Form
         if (Taskbar.NativeTapWindow != IntPtr.Zero)
             MonitorTapProtocol.Send(Taskbar.NativeTapWindow, Array.Empty<MonitorTapEntry>());
         MonitorAccent.Reset();
+        Taskbar.SetHoverAnimation(0); // otherwise Explorer keeps magnifying icons after winBar exits
         Taskbar.Tap(false, 0, false, 0);
         Taskbar.Show(true);
         tray.Visible = false;

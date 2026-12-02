@@ -7,6 +7,8 @@ internal sealed class ShortcutSettingsDialog : Form
         Config = current.Copy();
         Text = Localization.T("winBar · Keyboard shortcuts", "winBar · Tastenkürzel");
         Font = new Font("Segoe UI", 10);
+        AutoScaleDimensions = new SizeF(96, 96); // layout below is in 96-DPI pixels
+        AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterParent;
         ClientSize = new Size(520, 390);
         MinimumSize = new Size(480, 360);
@@ -37,9 +39,11 @@ internal sealed class ShortcutSettingsDialog : Form
             Size = new Size(92, 35), BackColor = Color.FromArgb(50, 95, 164), ForeColor = Color.White };
         void Validate()
         {
-            bool okay = Config.IsValid();
+            bool okay = Config.IsValid(out bool folderConflict);
             save.Enabled = okay;
-            error.Text = okay ? "" : Localization.T("Two actions use the same shortcut.", "Zwei Aktionen haben dasselbe Kürzel.");
+            error.Text = okay ? "" : folderConflict
+                ? Localization.T("Ctrl + Alt + F1–F12 are reserved for app folders.", "Strg + Alt + F1–F12 sind für App-Ordner reserviert.")
+                : Localization.T("Two actions use the same shortcut.", "Zwei Aktionen haben dasselbe Kürzel.");
         }
         for (int i = 0; i < actions.Length; i++)
         {

@@ -247,7 +247,7 @@ sealed class StackFolderPopup : Form, IStackPopup
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            if (string.IsNullOrWhiteSpace(member.LaunchPath) || !File.Exists(member.LaunchPath)) return false;
+            if (!TaskbarAppDiscovery.IsSafeLaunchPath(member.LaunchPath) || !File.Exists(member.LaunchPath)) return false;
             try { Process.Start(new ProcessStartInfo(member.LaunchPath) { UseShellExecute = true }); return true; }
             catch (Exception fallback) when (fallback is System.ComponentModel.Win32Exception or InvalidOperationException) { return false; }
         }

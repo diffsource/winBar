@@ -55,7 +55,7 @@ internal static class AudioEndpointControl
             volume = (IAudioEndpointVolume)api;
             return action(volume);
         }
-        catch (Exception ex) when (ex is COMException or InvalidCastException or ExternalException)
+        catch (Exception ex) when (ex is COMException or InvalidCastException or ExternalException or UnauthorizedAccessException) // E_ACCESSDENIED, e.g. microphone privacy
         { return default; }
         finally
         {

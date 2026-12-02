@@ -31,8 +31,17 @@ internal static class IdentityStackProtocol
         Span<byte> appearance = stackalloc byte[12];
         for (int slot = 0; slot < 4; slot++)
         {
-            var members = slot < config.Groups.Count ? config.Groups[slot].Members ?? [] : [];
-            if (members.Count is 1 or > 12) return false;
+            var members = slot < config.Groups.Count ? config.Groups[slot]?.Members ?? [] : [];
+            // One unusable group (hand-edited, or a disabled group sharing an app with another)
+            // is sent as empty instead of blocking every other folder.
+            var ids = members.Select(member => member?.AppId?.Trim() ?? "").ToList();
+            if (ids.Count is 1 or > 12 || ids.Any(id => id.Length is 0 or > 256 || id.Contains('\0')) ||
+                ids.Distinct(StringComparer.OrdinalIgnoreCase).Count() != ids.Count || ids.Any(seen.Contains))
+            {
+                members = [];
+                ids = [];
+            }
+            foreach (var id in ids) seen.Add(id);
             BinaryPrimitives.WriteUInt16LittleEndian(length, (ushort)members.Count);
             buffer.Write(length);
             var group = slot < config.Groups.Count ? config.Groups[slot] : null;
@@ -41,17 +50,15 @@ internal static class IdentityStackProtocol
             BinaryPrimitives.WriteInt32LittleEndian(appearance[..4], color);
             for (int glyph = 0; glyph < 4; glyph++)
             {
-                char initial = glyph < members.Count ? (members[glyph].Name ?? "").Trim().FirstOrDefault() : ' ';
+                char initial = glyph < members.Count ? (members[glyph]?.Name ?? "").Trim().FirstOrDefault() : ' ';
                 if (glyph == 3 && members.Count > 4) initial = '+';
                 if (char.IsSurrogate(initial) || char.IsControl(initial) || initial == '\0') initial = '?';
                 BinaryPrimitives.WriteUInt16LittleEndian(appearance.Slice(4 + glyph * 2, 2), char.ToUpperInvariant(initial));
             }
             buffer.Write(appearance);
             buffer.WriteByte(group?.OpenOnClick == true ? (byte)1 : (byte)0);
-            foreach (var member in members)
+            foreach (var id in ids)
             {
-                string id = member.AppId?.Trim() ?? "";
-                if (id.Length is 0 or > 256 || !seen.Add(id) || id.Contains('\0')) return false;
                 BinaryPrimitives.WriteUInt16LittleEndian(length, (ushort)id.Length);
                 buffer.Write(length);
                 buffer.Write(Encoding.Unicode.GetBytes(id));
