@@ -110,6 +110,7 @@ struct PinnedItem
     weak_ref<FrameworkElement> iconPanel;
     weak_ref<winrt::Windows::UI::Xaml::Controls::Border> stackBadge;
     bool folderTile = false;
+    bool folderPressed = false; // a primary press on the badge; click waits until release
     weak_ref<VisualStateGroup> runningStates;
     void* parentIdentity = nullptr; // UI-thread parent identity, used only for sibling ordering
     winrt::Windows::System::DispatcherQueue queue{ nullptr };
@@ -684,6 +685,9 @@ static bool PrimaryButtonDown()
     return (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000) != 0;
 }
 
+static bool BeginStackDrag(std::shared_ptr<PinnedItem> const& current);
+static void RememberStackTarget(std::shared_ptr<PinnedItem> const& current);
+static bool FinishStackDrag(std::shared_ptr<PinnedItem> const& released);
 static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item);
 
 // Runs from XAML state callbacks and dispatcher lambdas inside explorer.exe:
@@ -855,6 +859,12 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                         args.Handled(true);
                         auto current = weak.lock();
                         if (!current || current->stackIndex < 0) return;
+                        if (PrimaryButtonDown())
+                        {
+                            RememberStackTarget(current);
+                            std::lock_guard lock(g_lock);
+                            if (g_stackDrag.active) return;
+                        }
                         HWND receiver = nullptr, bar = nullptr;
                         {
                             std::lock_guard lock(g_lock);
@@ -870,6 +880,11 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                         args.Handled(true);
                         auto current = weak.lock();
                         if (!current || current->stackIndex < 0) return;
+                        if (PrimaryButtonDown())
+                        {
+                            std::lock_guard lock(g_lock);
+                            if (g_stackDrag.active) return;
+                        }
                         HWND receiver = nullptr, bar = nullptr;
                         {
                             std::lock_guard lock(g_lock);
@@ -883,6 +898,7 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                         args.Handled(true);
                         auto current = weak.lock();
                         if (!current || current->stackIndex < 0) return;
+                        if (PrimaryButtonDown()) current->folderPressed = false;
                         HWND receiver = nullptr, bar = nullptr;
                         {
                             std::lock_guard lock(g_lock);
@@ -897,6 +913,24 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                         args.Handled(true);
                         auto current = weak.lock();
                         if (!current || current->stackIndex < 0) return;
+                        current->folderPressed = true;
+                        BeginStackDrag(current);
+                        HWND receiver = nullptr, bar = nullptr;
+                        {
+                            std::lock_guard lock(g_lock);
+                            receiver = g_hoverReceiver;
+                            bar = OwnerForRoot(current->rootIdentity);
+                        }
+                        PostStackHover(receiver, bar, current->stackIndex, false);
+                    });
+                    badge.PointerReleased([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
+                    {
+                        args.Handled(true);
+                        auto current = weak.lock();
+                        if (!current) return;
+                        bool pressed = current->folderPressed;
+                        current->folderPressed = false;
+                        if (FinishStackDrag(current) || !pressed || current->stackIndex < 0) return;
                         HWND receiver = nullptr, bar = nullptr;
                         {
                             std::lock_guard lock(g_lock);
@@ -904,10 +938,6 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                             bar = OwnerForRoot(current->rootIdentity);
                         }
                         PostStackHover(receiver, bar, current->stackIndex, true, true);
-                    });
-                    badge.PointerReleased([](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
-                    {
-                        args.Handled(true);
                     });
                     auto canvas = Canvas{};
                     for (int glyph = 0; glyph < 4; glyph++)
@@ -998,31 +1028,87 @@ static void RefreshTracked(void* root = nullptr)
         item->queue.TryEnqueue([item] { ApplyPinned(item); });
 }
 
+static bool BeginStackDrag(std::shared_ptr<PinnedItem> const& current)
+{
+    if (!current || current->appId.empty() || !PrimaryButtonDown()) return false;
+    POINT point{};
+    if (!GetCursorPos(&point)) return false;
+    HWND bar = nullptr;
+    {
+        std::lock_guard lock(g_lock);
+        bar = OwnerForRoot(current->rootIdentity);
+    }
+    if (!bar) bar = OwnerFromElement(current->button.get());
+    if (!bar)
+    {
+        auto match = [&](HWND candidate)
+        {
+            RECT bounds{};
+            if (candidate && GetWindowRect(candidate, &bounds) && PtInRect(&bounds, point))
+                bar = bar ? kAmbiguousOwner : candidate;
+        };
+        match(FindWindowW(L"Shell_TrayWnd", nullptr));
+        HWND secondary = nullptr;
+        while ((secondary = FindWindowExW(nullptr, secondary, L"Shell_SecondaryTrayWnd", nullptr)) != nullptr)
+            match(secondary);
+    }
+    if (!bar || bar == kAmbiguousOwner) return false;
+    {
+        std::lock_guard lock(g_lock);
+        g_stackDrag = StackDrag{ current->appId, bar, point, GetTickCount64(), L"", RECT{}, true };
+    }
+    return true;
+}
+
+static void RememberStackTarget(std::shared_ptr<PinnedItem> const& current)
+{
+    if (!current || current->appId.empty() || !PrimaryButtonDown()) return;
+    try
+    {
+        auto peer = winrt::Windows::UI::Xaml::Automation::Peers::FrameworkElementAutomationPeer::CreatePeerForElement(current->button.get());
+        if (!peer) return;
+        auto box = peer.GetBoundingRectangle();
+        RECT targetBounds{ static_cast<LONG>(box.X), static_cast<LONG>(box.Y),
+            static_cast<LONG>(box.X + box.Width), static_cast<LONG>(box.Y + box.Height) };
+        POINT center{ (targetBounds.left + targetBounds.right) / 2,
+            (targetBounds.top + targetBounds.bottom) / 2 };
+        std::lock_guard lock(g_lock);
+        if (g_stackDrag.active && _wcsicmp(g_stackDrag.sourceId.c_str(), current->appId.c_str()) != 0 &&
+            IsWindow(g_stackDrag.bar) && MonitorFromPoint(center, MONITOR_DEFAULTTONULL) ==
+            MonitorFromWindow(g_stackDrag.bar, MONITOR_DEFAULTTONEAREST))
+        {
+            g_stackDrag.lastTargetId = current->appId;
+            g_stackDrag.lastTargetBounds = targetBounds;
+        }
+    }
+    catch (...) {} // Explorer can rebuild a button while dragging.
+}
+
 // Observe Explorer's existing drag gesture without capturing the pointer or
 // marking its XAML events handled. The drop is accepted only on another button
 // in the same taskbar; no global mouse hook or idle timer is installed.
-static void FinishStackDrag(std::shared_ptr<PinnedItem> const& released)
+static bool FinishStackDrag(std::shared_ptr<PinnedItem> const& released)
 {
     POINT point{};
-    if (!GetCursorPos(&point)) return;
+    if (!GetCursorPos(&point)) return false;
     StackDrag drag;
     HWND receiver = nullptr;
     {
         std::lock_guard lock(g_lock);
-        if (!g_stackDrag.active) return;
+        if (!g_stackDrag.active) return false;
         drag = g_stackDrag;
         g_stackDrag.active = false;
         receiver = g_hoverReceiver;
     }
     // Explorer's auto-hide HWND can remain offscreen while its XAML icon is
     // visually on the display. Compare monitors, then require a real icon hit.
-    if (!IsWindow(drag.bar) || MonitorFromPoint(point, MONITOR_DEFAULTTONULL) !=
-        MonitorFromWindow(drag.bar, MONITOR_DEFAULTTONEAREST))
-        return;
     int dx = point.x - drag.start.x, dy = point.y - drag.start.y;
-    if (!receiver || !IsWindow(receiver)) return;
-    if (dx * dx + dy * dy < 24 * 24 || GetTickCount64() - drag.started > 5000)
-        return;
+    bool moved = dx * dx + dy * dy >= 24 * 24;
+    if (!moved) return false;
+    if (!IsWindow(drag.bar) || MonitorFromPoint(point, MONITOR_DEFAULTTONULL) !=
+        MonitorFromWindow(drag.bar, MONITOR_DEFAULTTONEAREST) ||
+        !receiver || !IsWindow(receiver) || GetTickCount64() - drag.started > 5000)
+        return true;
     std::wstring target;
     if (!released->appId.empty() && _wcsicmp(released->appId.c_str(), drag.sourceId.c_str()) != 0)
     {
@@ -1073,6 +1159,7 @@ static void FinishStackDrag(std::shared_ptr<PinnedItem> const& released)
         SendMessageTimeoutW(receiver, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data),
             SMTO_ABORTIFHUNG | SMTO_BLOCK, 300, &reply);
     }).detach();
+    return true;
 }
 
 // Copy the short AppId before leaving Explorer's XAML thread. The receiver
@@ -1489,36 +1576,7 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
             });
             button.PointerPressed([weak](IInspectable const&, Input::PointerRoutedEventArgs const&)
             {
-                auto current = weak.lock();
-                if (!current || current->appId.empty() || !PrimaryButtonDown()) return;
-                POINT point{};
-                if (!GetCursorPos(&point)) return;
-                HWND bar = nullptr;
-                {
-                    std::lock_guard lock(g_lock);
-                    bar = OwnerForRoot(current->rootIdentity);
-                }
-                // A button can be tracked before the auto-hide taskbar has a
-                // visible bounding box. Resolve its owner again at press time.
-                if (!bar) bar = OwnerFromElement(current->button.get());
-                if (!bar)
-                {
-                    auto match = [&](HWND candidate)
-                    {
-                        RECT bounds{};
-                        if (candidate && GetWindowRect(candidate, &bounds) && PtInRect(&bounds, point))
-                            bar = bar ? kAmbiguousOwner : candidate;
-                    };
-                    match(FindWindowW(L"Shell_TrayWnd", nullptr));
-                    HWND secondary = nullptr;
-                    while ((secondary = FindWindowExW(nullptr, secondary, L"Shell_SecondaryTrayWnd", nullptr)) != nullptr)
-                        match(secondary);
-                }
-                if (!bar || bar == kAmbiguousOwner) return;
-                {
-                    std::lock_guard lock(g_lock);
-                    g_stackDrag = StackDrag{ current->appId, bar, point, GetTickCount64(), L"", RECT{}, true };
-                }
+                BeginStackDrag(weak.lock());
             });
             button.PointerReleased([weak](IInspectable const&, Input::PointerRoutedEventArgs const&)
             {
@@ -1562,31 +1620,13 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
             {
                 auto current = weak.lock();
                 if (!current) return;
-                if (!current->appId.empty() && PrimaryButtonDown())
-                {
-                    try
-                    {
-                        auto peer = winrt::Windows::UI::Xaml::Automation::Peers::FrameworkElementAutomationPeer::CreatePeerForElement(current->button.get());
-                        if (peer)
-                        {
-                            auto box = peer.GetBoundingRectangle();
-                            RECT targetBounds{ static_cast<LONG>(box.X), static_cast<LONG>(box.Y),
-                                static_cast<LONG>(box.X + box.Width), static_cast<LONG>(box.Y + box.Height) };
-                            POINT center{ (targetBounds.left + targetBounds.right) / 2,
-                                (targetBounds.top + targetBounds.bottom) / 2 };
-                            std::lock_guard lock(g_lock);
-                            if (g_stackDrag.active && _wcsicmp(g_stackDrag.sourceId.c_str(), current->appId.c_str()) != 0 &&
-                                IsWindow(g_stackDrag.bar) && MonitorFromPoint(center, MONITOR_DEFAULTTONULL) ==
-                                MonitorFromWindow(g_stackDrag.bar, MONITOR_DEFAULTTONEAREST))
-                            {
-                                g_stackDrag.lastTargetId = current->appId;
-                                g_stackDrag.lastTargetBounds = targetBounds;
-                            }
-                        }
-                    }
-                    catch (...) {}
-                }
+                RememberStackTarget(current);
                 ApplyHoverEffect(current, true);
+                if (PrimaryButtonDown())
+                {
+                    std::lock_guard lock(g_lock);
+                    if (g_stackDrag.active) return;
+                }
                 if (current->stackIndex < 0) return;
                 std::vector<std::shared_ptr<PinnedItem>> items;
                 HWND receiver = nullptr;
@@ -1624,6 +1664,11 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
             {
                 auto current = weak.lock();
                 if (!current || current->stackIndex < 0) return;
+                if (PrimaryButtonDown())
+                {
+                    std::lock_guard lock(g_lock);
+                    if (g_stackDrag.active) return;
+                }
                 auto now = GetTickCount64();
                 if (now - current->lastStackMoveMs < 80) return;
                 current->lastStackMoveMs = now;
