@@ -56,8 +56,13 @@ internal static class Ui
 // Full-width settings row: wrapped text on the left, animated switch on the right.
 internal sealed class ToggleSwitch : CheckBox
 {
-    readonly System.Windows.Forms.Timer animation = new() { Interval = 15 };
-    float knob;
+    const double AnimationMs = 150;
+    [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint parameter, out bool value, uint flags);
+
+    // Time-based, so a late timer tick never slows the knob down or makes it jump unevenly.
+    readonly System.Windows.Forms.Timer animation = new() { Interval = 10 };
+    float knob, knobFrom;
+    long animationStart;
     bool hover;
 
     public ToggleSwitch()
@@ -69,8 +74,10 @@ internal sealed class ToggleSwitch : CheckBox
         animation.Tick += (_, _) =>
         {
             float target = Checked ? 1 : 0;
-            knob += Math.Sign(target - knob) * 0.2f;
-            if (Math.Abs(target - knob) < 0.2f) { knob = target; animation.Stop(); }
+            double t = Math.Min(1, System.Diagnostics.Stopwatch.GetElapsedTime(animationStart).TotalMilliseconds / AnimationMs);
+            double eased = 1 - Math.Pow(1 - t, 3); // ease-out cubic
+            knob = knobFrom + (target - knobFrom) * (float)eased;
+            if (t >= 1) { knob = target; animation.Stop(); }
             Invalidate();
         };
     }
@@ -95,7 +102,13 @@ internal sealed class ToggleSwitch : CheckBox
     protected override void OnCheckedChanged(EventArgs e)
     {
         base.OnCheckedChanged(e);
-        if (IsHandleCreated && Visible) animation.Start(); else { knob = Checked ? 1 : 0; Invalidate(); }
+        // Respect "Animation effects" off in Windows settings, like the entrance preview does.
+        bool animate = IsHandleCreated && Visible &&
+            (!SystemParametersInfo(0x1042, 0, out bool effects, 0) || effects); // SPI_GETCLIENTAREAANIMATION
+        if (!animate) { animation.Stop(); knob = Checked ? 1 : 0; Invalidate(); return; }
+        knobFrom = knob;
+        animationStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        animation.Start();
     }
     protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
     protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }

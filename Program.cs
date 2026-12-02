@@ -584,9 +584,11 @@ class MainForm : Form
             bool pointerRevealed = RightAreaModes.HasMousePeek(modes) && NearRightArea(bar.Bounds, pointer);
             uint trayMask = (uint)(presentationMode ? 31 : RightAreaModes.HiddenMask(modes,
                 altDown || rightRevealed, pointerRevealed));
-            var stacks = s.AppStacks.Copy();
+            // Copy only for a per-monitor stack override; this runs every 200 ms for every taskbar.
+            var stacks = s.AppStacks;
             if (layout?.NativeStacksEnabled == true)
             {
+                stacks = stacks.Copy();
                 stacks.Enabled = true;
                 var visible = (layout.VisibleStackIds ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 foreach (var group in stacks.Groups) group.Enabled = visible.Contains(group.Id.ToString("N"));
@@ -1459,7 +1461,7 @@ class MainForm : Form
                 string question = Lang(
                     $"Install Holm {release.Label}{size}?\n\nHolm is made by another developer and is not part of winBar. winBar downloads Holm.exe from {HolmInstaller.RepositoryUrl}, checks it against GitHub's SHA-256 checksum, installs it to\n{HolmInstaller.InstallDirectory}\nand starts it. Holm updates itself after that.",
                     $"Holm {release.Label}{size} installieren?\n\nHolm stammt von einem anderen Entwickler und gehört nicht zu winBar. winBar lädt Holm.exe von {HolmInstaller.RepositoryUrl}, prüft die Datei mit der SHA-256-Prüfsumme von GitHub, installiert sie nach\n{HolmInstaller.InstallDirectory}\nund startet sie. Danach aktualisiert sich Holm selbst.");
-                if (MessageBox.Show(question, Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
+                if (MessageBox.Show(this, question, Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
                 {
                     ShowHolmState();
                     return;
@@ -1594,7 +1596,7 @@ class MainForm : Form
             altButton.Update(!s.HideTaskbar);
             bool altDown = AltSettingsButton.AltDown;
             ulong stackRanges = s.AppStacks.PackRanges();
-            bool hasStacks = s.AppStacks.HasGroups;
+            bool hasStacks = stackRanges != 0 || s.AppStacks.IdentityMask != 0; // same as HasGroups without packing twice
             bool anyRightPeek = RightAreaModes.HasPeek(s.RightModes!) ||
                 s.MonitorLayouts.Any(layout => layout.NativeVisibilityEnabled && layout.RightModes is { Length: 4 } modes && RightAreaModes.HasPeek(modes));
             var bars = (pinnedRevealed || s.HidePinnedUntilAlt || hasStacks || anyRightPeek) ? Taskbar.VisibleBounds().ToArray() : [];
