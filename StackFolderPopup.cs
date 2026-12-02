@@ -18,6 +18,7 @@ sealed class StackFolderPopup : Form, IStackPopup
     int closeGeneration;
     long outsideSince;
     long lastRaisedAt;
+    bool menuOpen;
 
     public Guid GroupId { get; }
 
@@ -40,9 +41,10 @@ sealed class StackFolderPopup : Form, IStackPopup
         this.keyboardOpened = keyboardOpened;
         KeyPreview = true;
         KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) Close(); };
-        if (keyboardOpened) Deactivate += (_, _) => Close();
+        if (keyboardOpened) Deactivate += (_, _) => { if (!menuOpen) Close(); };
         idleClose.Tick += (_, _) =>
         {
+            if (menuOpen) { outsideSince = 0; return; }
             if (keyboardOpened && ContainsFocus) return;
             if (Bounds.Contains(Cursor.Position) || anchor.Contains(Cursor.Position))
             { outsideSince = 0; return; }
@@ -159,6 +161,8 @@ sealed class StackFolderPopup : Form, IStackPopup
         Controls.Add(items);
         var tileMenu = new ContextMenuStrip();
         TrayMenuStyle.Apply(tileMenu);
+        tileMenu.Opening += (_, _) => { menuOpen = true; outsideSince = 0; CancelClose(); };
+        tileMenu.Closed += (_, _) => { menuOpen = false; outsideSince = 0; };
         var removeTile = new ToolStripMenuItem(Localization.T("Remove from folder", "Aus Ordner entfernen"));
         tileMenu.Items.Add(removeTile);
         FolderAppTile? selectedTile = null;
@@ -332,7 +336,7 @@ sealed class StackFolderPopup : Form, IStackPopup
     async Task CloseAfterGraceAsync(int generation)
     {
         await Task.Delay(280);
-        if (generation == closeGeneration && !IsDisposed &&
+        if (generation == closeGeneration && !IsDisposed && !menuOpen &&
             !Bounds.Contains(Cursor.Position) && !anchor.Contains(Cursor.Position)) Close();
     }
 
