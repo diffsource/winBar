@@ -2,7 +2,7 @@ using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 
 // DWM renders live previews directly. No screenshots, frame loop, or idle polling.
-sealed class StackWindowPreviewPopup : Form
+sealed class StackWindowPreviewPopup : Form, IStackPopup
 {
     [StructLayout(LayoutKind.Sequential)] struct NativeRect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] struct NativeSize { public int Width, Height; }

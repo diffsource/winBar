@@ -29,13 +29,13 @@ Each page has a small visual explanation: compare the normal and maximized taskb
 | Feature | What it does |
 | --- | --- |
 | **Glass themes** | Choose Glass, Glacier, Ink, Adaptive, or Clarity. Clarity automatically adds a dark, readable tint over bright content and becomes much clearer over dark content. Fine-tune the other themes' color and opacity, sample a subtle tint from the active app icon, or share a visual-only theme as JSON. |
-| **App stacks** | Drag one visible taskbar app onto another to create a stack, or select apps already on your taskbar in the editor. The first icon stays visible; hover or Alt reveals the members. Grouping follows app IDs, so opening or closing other apps does not shift a stack onto the wrong icon. Up to four stacks are supported. |
+| **App folders** | Drag one taskbar app onto another to create a folder, or choose running and pinned apps in Settings. A tiny four-app tile takes the anchor's place. Hover opens a compact pill for small folders or a scrollable grid for larger ones; Alt reveals the original taskbar buttons. Choose a folder color or follow the selected theme. Up to four folders are supported. |
 | **Icon hover motion** | Open **Settings → Animations** and pick Off, Magnify, Lift, or Quick pop. The compositor animates only while you hover an app icon, and follows Windows reduced-motion settings. |
 | **Taskbar entrance** | Open **Settings → Animations** and choose Windows default, Rise, Fade, or Glide and fade. Drag the speed control and preview it even while the bar is hidden. winBar starts its visual effect with Windows' auto-hide reveal, so the two movements no longer play one after the other. The slider changes winBar's effect duration; Windows controls its own slide. Reduced-motion settings are respected. |
 | **Window workspaces** | Save selected apps and their visible window positions. Restore the arrangement on demand from Settings or the tray menu, including across connected monitors. |
 | **Per-monitor layouts** | Give each connected display its own appearance, clock, right-side visibility, pinned-app behavior, and selection of app stacks. |
 | **Focus lens** | Keep the active app prominent and reveal other running app buttons with Alt. Pinned favorites remain within reach. |
-| **Right side on demand** | Set clock, Quick Settings, tray icons, and language indicator independently to **Always**, **Alt or nearby pointer**, **Only with Alt**, or **Off**. Alt-only items hide again about half a second after you leave the tray, even if the taskbar returns later. |
+| **Right side on demand** | Set clock, Quick Settings, tray icons, and language indicator independently to **Always**, **Alt or nearby pointer**, **Only with Alt**, or **Off**. Tray items fade and glide softly when revealed; Alt-only items hide again about half a second after you leave the tray. |
 | **Clean preset** | Hide Search, Widgets, Task View, badges, and tray clutter together. Click again to restore the previous values. |
 | **Clock and media** | Show a styled time display, reveal a second time zone on hover, and optionally show a slim media progress line with controls on hover. |
 | **Folder shelf** | Open up to 20 selected folders from a compact popup with **Ctrl + Alt + O**, the tray menu, or your own pinned taskbar button. |
@@ -49,7 +49,7 @@ You can also set taskbar alignment, grouping, auto-hide, Search, Widgets, Copilo
 
 ### App stacks in action
 
-Drag one taskbar icon onto another, or open **Settings → Apps → App stacks** and choose running or pinned apps. No installation path or pin position is needed. The icon you drop onto becomes the anchor; hover it or hold Alt to reach every member. When winBar can match an app to an open window, the stack also shows a live DWM preview.
+Drag one taskbar icon onto another, or open **Settings → Apps → App stacks** and choose running or pinned apps. No installation path or pin position is needed. The icon you drop onto becomes the folder anchor. Hover the folder tile to open a compact app strip; five or more apps use a scrollable grid. Choose a color in the stack editor, or let the folder follow the current theme. Hold Alt to reveal the native taskbar buttons directly.
 
 ### Useful shortcuts
 
@@ -70,7 +70,7 @@ Drag one taskbar icon onto another, or open **Settings → Apps → App stacks**
 - Settings, the welcome tour, and built-in dialogs support English and German. The **System** language option uses English as a fallback for other Windows UI languages. Names you create for stacks, scenes, and workspaces stay as you wrote them.
 - **App stacks and on-demand pinned apps** use Windows 11 XAML internals and are experimental. New stacks use the taskbar's app IDs, including for running apps. Existing position-based stacks remain readable until you choose apps for them in the editor. Stacks take precedence over the older pinned-app reveal option.
 - **Icon hover motion** also uses the Explorer helper. After updating from an older release, restart Explorer when convenient so it loads the new helper. Off is the default.
-- **Live stack previews** show matching open windows when winBar knows a launch path for the app. Up to six DWM thumbnails exist only while the popup is open. Apps without a safe launch path remain reachable through the native hover or Alt expansion. Taskbar app discovery runs when you open the editor or finish a drag; it does not scan in the background.
+- **Folder contents** use Windows' AppsFolder icons when available and show app initials as a fallback. Older position-based stacks retain their live DWM window previews. Taskbar app discovery runs when you open the editor or finish a drag; it does not scan in the background.
 - **Window workspaces** launch only apps you select. They save window titles, EXE paths, and positions in local settings, then make a bounded window search after you click Restore. They do not close other windows; apps that block external positioning may need manual adjustment.
 - **Per-monitor layouts** use Windows display device names such as `\\.\DISPLAY1`. A changed dock or display arrangement may require you to choose the display again. If winBar cannot identify an Explorer element's taskbar unambiguously, that element keeps the global setting.
 - **Folder shelf taskbar button:** In Settings, add folders and choose **Create taskbar shortcut**. winBar creates a Start-menu shortcut and shows it in Explorer so you can pin it to the Windows taskbar. Clicking the pinned shortcut opens the folder shelf near that position; its small helper process exits when you close the popup. Windows controls where the pinned button appears.

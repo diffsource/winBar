@@ -513,7 +513,7 @@ class MainForm : Form
     readonly AltSettingsButton altButton;
     readonly DesignClock clock = new();
     readonly MediaRail mediaRail;
-    StackWindowPreviewPopup? stackPreview;
+    IStackPopup? stackPreview;
     IntPtr stackPreviewBar;
     int stackPreviewSlot = -1;
     readonly CancellationTokenSource workspaceStop = new();
@@ -939,8 +939,8 @@ class MainForm : Form
             nextVisualRefresh = 0;
         };
         Add(stackSettings);
-        Add(new Label { Text = Localization.T("Drag one taskbar app onto another to create a stack, or select open apps in the editor. Hover the anchor to reveal members.",
-            "Ziehe eine Taskbar-App auf eine andere oder wähle offene Apps im Editor. Hover zeigt die Mitglieder."), AutoSize = true, ForeColor = SystemColors.GrayText });
+        Add(new Label { Text = Localization.T("Drag one taskbar app onto another to create a folder, or choose apps in the editor. Hover the folder to open it; Alt reveals its taskbar buttons.",
+            "Ziehe eine Taskbar-App auf eine andere, um einen Ordner zu erstellen. Hover öffnet ihn; Alt zeigt die Taskbar-Buttons."), AutoSize = true, ForeColor = SystemColors.GrayText });
         pinned.Enabled = !s.AppStacks.Enabled;
         favorites.Enabled = !s.AppStacks.Enabled && s.HidePinnedUntilAlt;
         Section("Folder shelf", "Ordnerstapel");
@@ -1555,7 +1555,7 @@ class MainForm : Form
                 Taskbar.Tap(activeStyle > 0, effectiveTrayMask, pinnedHidden, s.KeepPinnedCount,
                     stackRanges, stackFlags, HasNativeLayoutOverrides() || hasStacks || s.HoverAnimation != 0 || s.EntranceAnimation != 0);
                 Taskbar.SetHoverAnimation(s.HoverAnimation);
-                IdentityStackProtocol.Send(Taskbar.NativeTapWindow, s.AppStacks);
+                IdentityStackProtocol.Send(Taskbar.NativeTapWindow, s.AppStacks, s);
                 var foreground = Taskbar.ForegroundWindow;
                 var foregroundScreen = foreground == IntPtr.Zero ? null : Screen.FromHandle(foreground);
                 int? appTint = s.AppAccent || s.MonitorLayouts.Any(layout => layout.AppAccent)
@@ -1750,11 +1750,6 @@ class MainForm : Form
             return;
         }
         var group = config.Groups[slot];
-        if (group.LaunchPaths.Count == 0)
-        {
-            stackPreview?.ScheduleClose();
-            return; // Native hover still expands every member button.
-        }
         if (stackPreview is { IsDisposed: false } && stackPreview.GroupId == group.Id &&
             stackPreviewBar == ownerBar && stackPreviewSlot == slot)
         {
@@ -1766,7 +1761,9 @@ class MainForm : Form
         var bar = Taskbar.VisibleBounds().FirstOrDefault(bounds => bounds.Contains(pointer));
         var anchor = bar == Rectangle.Empty ? new Rectangle(pointer, new Size(1, 1)) :
             new Rectangle(Math.Clamp(pointer.X - 24, bar.Left, Math.Max(bar.Left, bar.Right - 48)), bar.Top, 48, bar.Height);
-        var popup = StackWindowPreviewPopup.ShowFor(group, anchor);
+        IStackPopup popup = group.Members.Count >= 2
+            ? StackFolderPopup.ShowFor(group, s, anchor)
+            : StackWindowPreviewPopup.ShowFor(group, anchor);
         stackPreview = popup;
         stackPreviewBar = ownerBar;
         stackPreviewSlot = slot;

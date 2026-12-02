@@ -129,6 +129,8 @@ sealed class AppStackGroup
     public Guid Id { get; set; } = Guid.NewGuid();
     public bool Enabled { get; set; } = true;
     public string Name { get; set; } = Localization.T("Stack", "Stapel");
+    // Null follows the selected taskbar theme. Custom colors are opaque RGB.
+    public int? FolderColor { get; set; }
     public int Start { get; set; } = 1; // 1-based position in Windows pin order
     public int Count { get; set; } = 2;
     public List<string> LaunchPaths { get; set; } = [];
@@ -139,6 +141,7 @@ sealed class AppStackGroup
         Id = Id,
         Enabled = Enabled,
         Name = Name,
+        FolderColor = FolderColor,
         Start = Start,
         Count = Count,
         LaunchPaths = [.. (LaunchPaths ?? [])],

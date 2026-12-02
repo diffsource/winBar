@@ -68,8 +68,8 @@ sealed class StackSettingsDialog : Form
         threshold.ValueChanged += (_, _) => draft.CompactAtPercent = (int)threshold.Value;
         options.Controls.Add(new Label
         {
-            Text = Localization.T("Drag one taskbar icon onto another to make a stack, or select apps below.\nHover the stack to reveal its members; Alt reveals them too.",
-                "Ziehe ein Taskbar-Icon auf ein anderes oder wähle unten Apps aus.\nHover zeigt die Mitglieder des Stapels; Alt zeigt sie ebenfalls."),
+            Text = Localization.T("Drag one taskbar icon onto another to make a folder, or select apps below.\nHover opens the folder; Alt shows its taskbar buttons.",
+                "Ziehe ein Taskbar-Icon auf ein anderes oder wähle unten Apps aus.\nHover öffnet den Ordner; Alt zeigt seine Taskbar-Buttons."),
             ForeColor = Color.FromArgb(80, 97, 122), Location = new Point(28, 76), Size = new Size(650, 72),
             Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top
         });
@@ -209,10 +209,35 @@ sealed class StackSettingsDialog : Form
             ValidateDraft();
         };
         card.Controls.Add(choose);
+        var colorButton = new ModernButton
+        {
+            Text = Localization.T("Folder color…", "Ordnerfarbe…"),
+            Location = new Point(247, 105), Size = new Size(155, 34), FlatStyle = FlatStyle.Flat
+        };
+        void RefreshColor()
+        {
+            colorButton.BackColor = group.FolderColor is int rgb ? Color.FromArgb(rgb) : Color.FromArgb(67, 94, 132);
+            colorButton.ForeColor = Color.White;
+        }
+        colorButton.Click += (_, _) =>
+        {
+            using var picker = new ColorDialog { FullOpen = true, Color = group.FolderColor is int rgb ? Color.FromArgb(rgb) : Color.FromArgb(67, 94, 132) };
+            if (picker.ShowDialog(this) != DialogResult.OK) return;
+            group.FolderColor = Color.FromArgb(255, picker.Color).ToArgb();
+            RefreshColor(); preview.Invalidate();
+        };
+        RefreshColor();
+        card.Controls.Add(colorButton);
+        var automaticColor = new ModernButton
+        {
+            Text = Localization.T("Auto", "Auto"), Location = new Point(410, 105), Size = new Size(70, 34), FlatStyle = FlatStyle.Flat
+        };
+        automaticColor.Click += (_, _) => { group.FolderColor = null; RefreshColor(); preview.Invalidate(); };
+        card.Controls.Add(automaticColor);
         card.Controls.Add(new Label
         {
-            Text = Localization.T("The first app stays visible. Hover or hold Alt for the others.",
-                "Die erste App bleibt sichtbar. Hover oder Alt zeigt die übrigen."),
+            Text = Localization.T("The first app becomes the folder tile. Hover opens it; Alt reveals every icon.",
+                "Die erste App wird zur Ordnerkachel. Hover öffnet sie; Alt zeigt jedes Icon."),
             ForeColor = Color.FromArgb(107, 122, 142), Location = new Point(18, 143), Size = new Size(500, 23)
         });
         card.Resize += (_, _) => remove.Left = card.Width - remove.Width - 10;
@@ -288,7 +313,9 @@ sealed class StackSettingsDialog : Form
                 {
                     using var pill = new GraphicsPath();
                     pill.AddRoundedRectangle(new Rectangle(x, 9, 59, 38), new Size(13, 13));
-                    using var pillFill = new SolidBrush(group.Enabled ? Color.FromArgb(90, 117, 153) : Color.FromArgb(72, 86, 110));
+                    using var pillFill = new SolidBrush(group.Enabled
+                        ? group.FolderColor is int rgb ? Color.FromArgb(rgb) : Color.FromArgb(90, 117, 153)
+                        : Color.FromArgb(72, 86, 110));
                     e.Graphics.FillPath(pillFill, pill);
                     using var pillEdge = new Pen(Color.FromArgb(141, 175, 217));
                     e.Graphics.DrawPath(pillEdge, pill);
