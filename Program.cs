@@ -1402,6 +1402,92 @@ class MainForm : Form
         buttons.Controls.AddRange([restart, reset, unpin]);
         Add(buttons);
 
+        Section("Holm notch", "Holm-Notch");
+        Add(new Label
+        {
+            Text = Localization.T(
+                "Holm adds a Dynamic Island-style notch to the top of the screen for media, downloads and quick tools. It is a separate open-source app by another developer (MIT license). winBar downloads it from GitHub only when you click Install.",
+                "Holm ergänzt oben am Bildschirm eine Notch im Stil der Dynamic Island für Medien, Downloads und kleine Werkzeuge. Holm ist eine eigenständige Open-Source-App eines anderen Entwicklers (MIT-Lizenz). winBar lädt sie nur dann von GitHub, wenn du auf Installieren klickst."),
+            AutoSize = true, MaximumSize = new Size(LogicalToDeviceUnits(520), 0), ForeColor = SystemColors.GrayText
+        });
+        var holmButtons = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = Padding.Empty, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+        var holmInstall = new ModernButton { AutoSize = true, Primary = true, Padding = new Padding(8, 4, 8, 4) };
+        var holmGitHub = new ModernButton { Text = Localization.T("View on GitHub", "Auf GitHub ansehen"), AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
+        holmButtons.Controls.AddRange([holmInstall, holmGitHub]);
+        Add(holmButtons);
+        var holmStatus = new Label { AutoSize = true, MaximumSize = new Size(LogicalToDeviceUnits(520), 0), ForeColor = SystemColors.GrayText };
+        Add(holmStatus);
+        string Lang(string english, string german) => Localization.IsGerman ? german : english;
+        void ShowHolmState()
+        {
+            bool installed = HolmInstaller.IsInstalled;
+            holmInstall.Text = installed ? Localization.T("Open Holm", "Holm öffnen") : Localization.T("Install Holm", "Holm installieren");
+            holmStatus.Text = installed
+                ? Lang($"Installed in {HolmInstaller.InstallDirectory}. Holm keeps itself up to date.",
+                    $"Installiert in {HolmInstaller.InstallDirectory}. Holm hält sich selbst aktuell.")
+                : Lang("Not installed by winBar.", "Nicht über winBar installiert.");
+        }
+        ShowHolmState();
+        holmGitHub.Click += (_, _) =>
+        {
+            try { HolmInstaller.OpenRepository(); }
+            catch (System.ComponentModel.Win32Exception ex) { holmStatus.Text = ex.Message; }
+        };
+        holmInstall.Click += async (_, _) =>
+        {
+            if (HolmInstaller.IsInstalled)
+            {
+                try { HolmInstaller.Launch(); }
+                catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException)
+                {
+                    holmStatus.Text = Lang($"Holm could not be started: {ex.Message}", $"Holm konnte nicht gestartet werden: {ex.Message}");
+                }
+                return;
+            }
+            if (HolmInstaller.AnyRunning())
+            {
+                holmStatus.Text = Lang("Holm is already running on this PC, for example from the Microsoft Store. Use that copy.",
+                    "Holm läuft bereits auf diesem PC, zum Beispiel aus dem Microsoft Store. Nutze diese Installation.");
+                return;
+            }
+            holmInstall.Enabled = false;
+            try
+            {
+                holmStatus.Text = Lang("Checking Holm's latest release…", "Suche das neueste Holm-Release…");
+                var release = await HolmInstaller.GetLatestAsync(CancellationToken.None);
+                string size = release.Size is long bytes ? $" ({bytes / 1048576.0:0} MB)" : "";
+                string question = Lang(
+                    $"Install Holm {release.Label}{size}?\n\nHolm is made by another developer and is not part of winBar. winBar downloads Holm.exe from {HolmInstaller.RepositoryUrl}, checks it against GitHub's SHA-256 checksum, installs it to\n{HolmInstaller.InstallDirectory}\nand starts it. Holm updates itself after that.",
+                    $"Holm {release.Label}{size} installieren?\n\nHolm stammt von einem anderen Entwickler und gehört nicht zu winBar. winBar lädt Holm.exe von {HolmInstaller.RepositoryUrl}, prüft die Datei mit der SHA-256-Prüfsumme von GitHub, installiert sie nach\n{HolmInstaller.InstallDirectory}\nund startet sie. Danach aktualisiert sich Holm selbst.");
+                if (MessageBox.Show(question, Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
+                {
+                    ShowHolmState();
+                    return;
+                }
+                var progress = new Progress<int>(percent =>
+                {
+                    if (holmStatus.IsDisposed) return;
+                    holmStatus.Text = percent < 0 ? Lang("Downloading Holm…", "Lade Holm…") : Lang($"Downloading Holm… {percent} %", $"Lade Holm… {percent} %");
+                });
+                await HolmInstaller.InstallAsync(release, progress, CancellationToken.None);
+                ShowHolmState();
+                HolmInstaller.Launch();
+                holmStatus.Text = Lang($"Holm {release.Label} is installed and running. Hover over the notch at the top of the screen to open it.",
+                    $"Holm {release.Label} ist installiert und läuft. Fahre mit der Maus über die Notch oben am Bildschirm, um sie zu öffnen.");
+            }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or System.Text.Json.JsonException or
+                UnauthorizedAccessException or KeyNotFoundException or InvalidOperationException or FormatException or
+                System.ComponentModel.Win32Exception or TaskCanceledException)
+            {
+                if (!holmStatus.IsDisposed)
+                    holmStatus.Text = Lang($"Holm could not be installed: {ex.Message}", $"Holm konnte nicht installiert werden: {ex.Message}");
+            }
+            finally
+            {
+                if (!holmInstall.IsDisposed) holmInstall.Enabled = true;
+            }
+        };
+
         Header("Updates");
         var autoUpdates = Check("Updates automatisch installieren", s.AutoUpdates);
         var updateStatus = new Label

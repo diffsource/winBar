@@ -12,27 +12,9 @@ static class FolderStackTaskbarLauncher
         string directory = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
         Directory.CreateDirectory(directory);
         string shortcutPath = Path.Combine(directory, "winBar Ordnerstapel.lnk");
-        var shellType = Type.GetTypeFromProgID("WScript.Shell") ?? throw new InvalidOperationException(
-            Localization.T("Windows Script Host is unavailable.", "Windows Script Host ist nicht verfügbar."));
-        object shell = Activator.CreateInstance(shellType)!;
-        object? shortcut = null;
-        try
-        {
-            shortcut = shellType.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, shell, [shortcutPath]);
-            var type = shortcut!.GetType();
-            void Set(string name, object value) => type.InvokeMember(name, System.Reflection.BindingFlags.SetProperty, null, shortcut, [value]);
-            Set("TargetPath", exe);
-            Set("Arguments", "--folders");
-            Set("WorkingDirectory", Path.GetDirectoryName(exe)!);
-            Set("Description", Localization.T("Open winBar folder shelf", "winBar-Ordnerstapel öffnen"));
-            Set("IconLocation", Path.Combine(Environment.SystemDirectory, "shell32.dll") + ",3");
-            type.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, shortcut, null);
-        }
-        finally
-        {
-            if (shortcut != null) Marshal.FinalReleaseComObject(shortcut);
-            Marshal.FinalReleaseComObject(shell);
-        }
+        ShellShortcut.Save(shortcutPath, exe, "--folders",
+            Localization.T("Open winBar folder shelf", "winBar-Ordnerstapel öffnen"),
+            Path.Combine(Environment.SystemDirectory, "shell32.dll") + ",3");
         return shortcutPath;
     }
 
@@ -71,6 +53,35 @@ static class FolderStackTaskbarLauncher
             var popup = Application.OpenForms.OfType<FolderStackPopup>().LastOrDefault();
             if (popup == null) ExitThread();
             else popup.FormClosed += (_, _) => ExitThread();
+        }
+    }
+}
+
+// Writes a .lnk file through Windows Script Host.
+static class ShellShortcut
+{
+    public static void Save(string shortcutPath, string target, string arguments, string description, string iconLocation)
+    {
+        var shellType = Type.GetTypeFromProgID("WScript.Shell") ?? throw new InvalidOperationException(
+            Localization.T("Windows Script Host is unavailable.", "Windows Script Host ist nicht verfügbar."));
+        object shell = Activator.CreateInstance(shellType)!;
+        object? shortcut = null;
+        try
+        {
+            shortcut = shellType.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, shell, [shortcutPath]);
+            var type = shortcut!.GetType();
+            void Set(string name, object value) => type.InvokeMember(name, System.Reflection.BindingFlags.SetProperty, null, shortcut, [value]);
+            Set("TargetPath", target);
+            Set("Arguments", arguments);
+            Set("WorkingDirectory", Path.GetDirectoryName(target)!);
+            Set("Description", description);
+            Set("IconLocation", iconLocation);
+            type.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, shortcut, null);
+        }
+        finally
+        {
+            if (shortcut != null) Marshal.FinalReleaseComObject(shortcut);
+            Marshal.FinalReleaseComObject(shell);
         }
     }
 }
