@@ -2350,6 +2350,11 @@ class MainForm : Form
             if (stackPreviewBar == ownerBar && stackPreviewSlot == slot) stackPreview?.ScheduleClose();
             return;
         }
+        // Explorer can deliver a queued move after the cursor has left the
+        // taskbar. Never turn that stale hover into a popup on the desktop.
+        var pointer = Cursor.Position;
+        var bar = Taskbar.VisibleBounds().FirstOrDefault(bounds => bounds.Contains(pointer));
+        if (bar == Rectangle.Empty) return;
         var config = s.AppStacks.Copy();
         var mappedBar = ownerBar == IntPtr.Zero ? null : MonitorTaskbars.Enumerate().FirstOrDefault(bar => bar.Handle == ownerBar);
         var layout = nativeLayoutReady && mappedBar != null ? MonitorLayouts.ForScreen(mappedBar.Screen, s.MonitorLayouts) : null;
@@ -2379,10 +2384,8 @@ class MainForm : Form
             return;
         }
         stackPreview?.Close();
-        var pointer = Cursor.Position;
-        var bar = Taskbar.VisibleBounds().FirstOrDefault(bounds => bounds.Contains(pointer));
-        var anchor = bar == Rectangle.Empty ? new Rectangle(pointer, new Size(1, 1)) :
-            new Rectangle(Math.Clamp(pointer.X - 24, bar.Left, Math.Max(bar.Left, bar.Right - 48)), bar.Top, 48, bar.Height);
+        var anchor = new Rectangle(Math.Clamp(pointer.X - 24, bar.Left, Math.Max(bar.Left, bar.Right - 48)),
+            bar.Top, 48, bar.Height);
         IStackPopup popup = group.Members.Count >= 2
             ? StackFolderPopup.ShowFor(group, s, anchor)
             : StackWindowPreviewPopup.ShowFor(group, anchor);

@@ -890,6 +890,11 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                             std::lock_guard lock(g_lock);
                             if (g_stackDrag.active) return;
                         }
+                        // Explorer can route both the badge and its parent move
+                        // for one pointer packet. Share the parent's throttle.
+                        auto now = GetTickCount64();
+                        if (now - current->lastStackMoveMs < 80) return;
+                        current->lastStackMoveMs = now;
                         HWND receiver = nullptr, bar = nullptr;
                         {
                             std::lock_guard lock(g_lock);
