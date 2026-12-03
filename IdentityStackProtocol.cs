@@ -85,10 +85,12 @@ internal static class IdentityStackProtocol
 
     // Explorer sends this after a completed same-taskbar drag. Parse before
     // scheduling any settings mutation, so Explorer's UI thread never waits for it.
-    public static bool TryReadDrop(IntPtr lParam, out IntPtr taskbar, out System.Drawing.Point dropPoint,
+    public static bool TryReadDrop(IntPtr lParam, out IntPtr taskbar, out System.Drawing.Point? startPoint,
+        out System.Drawing.Point dropPoint,
         out string source, out string target)
     {
         taskbar = IntPtr.Zero;
+        startPoint = null;
         dropPoint = default;
         source = target = "";
         if (lParam == IntPtr.Zero) return false;
@@ -96,12 +98,20 @@ internal static class IdentityStackProtocol
         if (data.DwData != (IntPtr)0x57424431 || data.CbData is < 24 or > 2048 || data.LpData == IntPtr.Zero) return false;
         byte[] bytes = new byte[data.CbData];
         Marshal.Copy(data.LpData, bytes, 0, bytes.Length);
-        if (BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(0, 4)) != 2) return false;
+        uint version = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(0, 4));
+        if (version is not (2 or 3) || (version == 3 && bytes.Length < 32)) return false;
         taskbar = (IntPtr)unchecked((long)BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(4, 8)));
         if (taskbar == IntPtr.Zero) return false;
-        dropPoint = new System.Drawing.Point(BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(12, 4)),
-            BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(16, 4)));
-        int offset = 20;
+        int offset = 12;
+        if (version == 3)
+        {
+            startPoint = new System.Drawing.Point(BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(offset, 4)),
+                BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(offset + 4, 4)));
+            offset += 8;
+        }
+        dropPoint = new System.Drawing.Point(BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(offset, 4)),
+            BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(offset + 4, 4)));
+        offset += 8;
         bool ReadId(bool allowEmpty, out string id)
         {
             id = "";
@@ -112,7 +122,6 @@ internal static class IdentityStackProtocol
             id = Encoding.Unicode.GetString(bytes.AsSpan(offset, size)); offset += size;
             return !id.Contains('\0');
         }
-        return ReadId(false, out source) && ReadId(true, out target) && offset == bytes.Length &&
-            (target.Length == 0 || !string.Equals(source, target, StringComparison.OrdinalIgnoreCase));
+        return ReadId(false, out source) && ReadId(true, out target) && offset == bytes.Length;
     }
 }

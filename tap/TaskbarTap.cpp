@@ -1176,21 +1176,25 @@ static bool FinishStackDrag(std::shared_ptr<PinnedItem> const& released)
             point.y >= box.top - 30 && point.y < box.bottom + 30) target = drag.lastTargetId;
     }
     // The managed receiver gets one last bounded UIA hit test if needed.
-    std::thread([receiver, bar = drag.bar, point, source = std::move(drag.sourceId), target = std::move(target)]
+    std::thread([receiver, bar = drag.bar, start = drag.start, point,
+        source = std::move(drag.sourceId), target = std::move(target)]
     {
         ++g_dragThreadRuns;
         if (!IsWindow(receiver)) return;
         if (source.size() > 256 || target.size() > 256) return;
         if (!target.empty()) ++g_dragExplicitTargets;
-        std::vector<uint8_t> payload(4 + 8 + 8 + 2 + source.size() * sizeof(wchar_t) + 2 + target.size() * sizeof(wchar_t));
+        std::vector<uint8_t> payload(4 + 8 + 8 + 8 + 2 + source.size() * sizeof(wchar_t) + 2 + target.size() * sizeof(wchar_t));
         auto cursor = payload.data();
-        uint32_t version = 2;
+        uint32_t version = 3;
         uint64_t barValue = reinterpret_cast<uint64_t>(bar);
+        int32_t startX = start.x, startY = start.y;
         int32_t x = point.x, y = point.y;
         uint16_t sourceLength = static_cast<uint16_t>(source.size());
         uint16_t targetLength = static_cast<uint16_t>(target.size());
         std::memcpy(cursor, &version, 4); cursor += 4;
         std::memcpy(cursor, &barValue, 8); cursor += 8;
+        std::memcpy(cursor, &startX, 4); cursor += 4;
+        std::memcpy(cursor, &startY, 4); cursor += 4;
         std::memcpy(cursor, &x, 4); cursor += 4;
         std::memcpy(cursor, &y, 4); cursor += 4;
         std::memcpy(cursor, &sourceLength, 2); cursor += 2;
