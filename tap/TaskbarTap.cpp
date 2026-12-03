@@ -196,6 +196,25 @@ struct StackDrag
     bool active = false;
 };
 static StackDrag g_stackDrag;
+static std::atomic<int> g_folderPresses{ 0 };
+static std::atomic<int> g_folderReleases{ 0 };
+static std::atomic<int> g_folderExits{ 0 };
+static std::atomic<int> g_buttonPresses{ 0 };
+static std::atomic<int> g_dragStarts{ 0 };
+static std::atomic<int> g_dragTargets{ 0 };
+static std::atomic<int> g_dragFinishes{ 0 };
+static std::atomic<int> g_dragPosts{ 0 };
+static std::atomic<int> g_dragThreadRuns{ 0 };
+static std::atomic<int> g_dragExplicitTargets{ 0 };
+static std::atomic<int> g_dragSendSucceeded{ 0 };
+static std::atomic<int> g_dragReplies{ 0 };
+static std::atomic<int> g_dragSendError{ 0 };
+static std::atomic<int> g_dragStartX{ 0 };
+static std::atomic<int> g_dragStartY{ 0 };
+static std::atomic<int> g_dragStartSourceFirst{ 0 };
+static std::atomic<int> g_dragFinishStartX{ 0 };
+static std::atomic<int> g_dragFinishStartY{ 0 };
+static std::atomic<int> g_dragFinishSourceFirst{ 0 };
 static std::unordered_map<void*, uint64_t> g_entranceGeneration;
 static std::atomic<int> g_entranceCalls{ 0 };
 static std::atomic<int> g_entranceStarted{ 0 };
@@ -684,15 +703,6 @@ static bool PrimaryButtonDown()
     return (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000) != 0;
 }
 
-// Explorer can route a delayed move after a click's release and leave a drag
-// candidate behind. Discard it on the next badge event with the button up.
-static void ForgetReleasedStackDrag()
-{
-    if (PrimaryButtonDown()) return;
-    std::lock_guard lock(g_lock);
-    g_stackDrag.active = false;
-}
-
 static bool BeginStackDrag(std::shared_ptr<PinnedItem> const& current);
 static void RememberStackTarget(std::shared_ptr<PinnedItem> const& current);
 static bool FinishStackDrag(std::shared_ptr<PinnedItem> const& released);
@@ -867,7 +877,6 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                         args.Handled(true);
                         auto current = weak.lock();
                         if (!current || current->stackIndex < 0) return;
-                        ForgetReleasedStackDrag();
                         if (PrimaryButtonDown())
                         {
                             RememberStackTarget(current);
@@ -889,7 +898,6 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                         args.Handled(true);
                         auto current = weak.lock();
                         if (!current || current->stackIndex < 0) return;
-                        ForgetReleasedStackDrag();
                         if (PrimaryButtonDown())
                         {
                             bool dragging = false;
@@ -911,10 +919,10 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                     });
                     badge.PointerExited([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
                     {
+                        ++g_folderExits;
                         args.Handled(true);
                         auto current = weak.lock();
                         if (!current || current->stackIndex < 0) return;
-                        ForgetReleasedStackDrag();
                         if (PrimaryButtonDown())
                         {
                             bool dragging = false;
@@ -930,11 +938,12 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                             receiver = g_hoverReceiver;
                             bar = OwnerForRoot(current->rootIdentity);
                         }
-                        PostStackHover(receiver, bar, current->stackIndex, false, PrimaryButtonDown());
+                        PostStackHover(receiver, bar, current->stackIndex, false);
                     });
                     badge.PointerPressed([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
                     {
                         if (!PrimaryButtonDown()) return;
+                        ++g_folderPresses;
                         args.Handled(true);
                         auto current = weak.lock();
                         if (!current || current->stackIndex < 0) return;
@@ -949,6 +958,7 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                     });
                     badge.PointerReleased([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
                     {
+                        ++g_folderReleases;
                         args.Handled(true);
                         auto current = weak.lock();
                         if (!current) return;
@@ -1055,27 +1065,6 @@ static bool BeginStackDrag(std::shared_ptr<PinnedItem> const& current)
     if (!current || current->appId.empty() || !PrimaryButtonDown()) return false;
     POINT point{};
     if (!GetCursorPos(&point)) return false;
-    // Explorer can deliver an old badge exit only after the next press. Do not
-    // let that old tile become the source when the pointer is over another app.
-    try
-    {
-        auto button = current->button.get();
-        if (!button) return false;
-        auto peer = winrt::Windows::UI::Xaml::Automation::Peers::FrameworkElementAutomationPeer::CreatePeerForElement(button);
-        if (peer)
-        {
-            auto box = peer.GetBoundingRectangle();
-            if (std::isfinite(box.X) && std::isfinite(box.Y) && std::isfinite(box.Width) && std::isfinite(box.Height) &&
-                box.Width > 0 && box.Height > 0)
-            {
-                constexpr double tolerance = 20;
-                if (point.x < box.X - tolerance || point.y < box.Y - tolerance ||
-                    point.x >= box.X + box.Width + tolerance || point.y >= box.Y + box.Height + tolerance)
-                    return false;
-            }
-        }
-    }
-    catch (...) {} // An unfamiliar Explorer template keeps its normal drag.
     HWND bar = nullptr;
     {
         std::lock_guard lock(g_lock);
@@ -1099,6 +1088,10 @@ static bool BeginStackDrag(std::shared_ptr<PinnedItem> const& current)
     {
         std::lock_guard lock(g_lock);
         g_stackDrag = StackDrag{ current->appId, bar, point, GetTickCount64(), L"", RECT{}, true };
+        ++g_dragStarts;
+        g_dragStartX = point.x;
+        g_dragStartY = point.y;
+        g_dragStartSourceFirst = static_cast<int>(current->appId[0]);
     }
     return true;
 }
@@ -1122,6 +1115,7 @@ static void RememberStackTarget(std::shared_ptr<PinnedItem> const& current)
         {
             g_stackDrag.lastTargetId = current->appId;
             g_stackDrag.lastTargetBounds = targetBounds;
+            ++g_dragTargets;
         }
     }
     catch (...) {} // Explorer can rebuild a button while dragging.
@@ -1143,10 +1137,14 @@ static bool FinishStackDrag(std::shared_ptr<PinnedItem> const& released)
         g_stackDrag.active = false;
         receiver = g_hoverReceiver;
     }
+    g_dragFinishStartX = drag.start.x;
+    g_dragFinishStartY = drag.start.y;
+    g_dragFinishSourceFirst = drag.sourceId.empty() ? 0 : static_cast<int>(drag.sourceId[0]);
     // Explorer's auto-hide HWND can remain offscreen while its XAML icon is
     // visually on the display. Compare monitors, then require a real icon hit.
     int dx = point.x - drag.start.x, dy = point.y - drag.start.y;
     bool moved = dx * dx + dy * dy >= 24 * 24;
+    ++g_dragFinishes;
     if (!moved) return false;
     if (!IsWindow(drag.bar) || MonitorFromPoint(point, MONITOR_DEFAULTTONULL) !=
         MonitorFromWindow(drag.bar, MONITOR_DEFAULTTONEAREST) ||
@@ -1180,8 +1178,10 @@ static bool FinishStackDrag(std::shared_ptr<PinnedItem> const& released)
     // The managed receiver gets one last bounded UIA hit test if needed.
     std::thread([receiver, bar = drag.bar, point, source = std::move(drag.sourceId), target = std::move(target)]
     {
+        ++g_dragThreadRuns;
         if (!IsWindow(receiver)) return;
         if (source.size() > 256 || target.size() > 256) return;
+        if (!target.empty()) ++g_dragExplicitTargets;
         std::vector<uint8_t> payload(4 + 8 + 8 + 2 + source.size() * sizeof(wchar_t) + 2 + target.size() * sizeof(wchar_t));
         auto cursor = payload.data();
         uint32_t version = 2;
@@ -1199,9 +1199,13 @@ static bool FinishStackDrag(std::shared_ptr<PinnedItem> const& released)
         std::memcpy(cursor, target.data(), target.size() * sizeof(wchar_t));
         COPYDATASTRUCT data{ 0x57424431, static_cast<DWORD>(payload.size()), payload.data() }; // WBD1
         DWORD_PTR reply = 0;
-        SendMessageTimeoutW(receiver, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data),
-            SMTO_ABORTIFHUNG | SMTO_BLOCK, 750, &reply);
+        auto sent = SendMessageTimeoutW(receiver, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK, 300, &reply);
+        if (sent) ++g_dragSendSucceeded;
+        else g_dragSendError = static_cast<int>(GetLastError());
+        if (reply) ++g_dragReplies;
     }).detach();
+    ++g_dragPosts;
     return true;
 }
 
@@ -1459,6 +1463,32 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
         default: return -1;
         }
     }
+    if (msg == WM_APP + 11)
+    {
+        switch (w)
+        {
+        case 0: return g_folderPresses.load();
+        case 1: return g_folderReleases.load();
+        case 2: return g_dragStarts.load();
+        case 3: return g_dragTargets.load();
+        case 4: return g_dragFinishes.load();
+        case 5: return g_dragPosts.load();
+        case 6: return g_folderExits.load();
+        case 7: return g_buttonPresses.load();
+        case 8: return g_dragThreadRuns.load();
+        case 9: return g_dragExplicitTargets.load();
+        case 10: return g_dragSendSucceeded.load();
+        case 11: return g_dragReplies.load();
+        case 12: return g_dragSendError.load();
+        case 13: return g_dragStartX.load();
+        case 14: return g_dragStartY.load();
+        case 15: return g_dragStartSourceFirst.load();
+        case 16: return g_dragFinishStartX.load();
+        case 17: return g_dragFinishStartY.load();
+        case 18: return g_dragFinishSourceFirst.load();
+        default: return -1;
+        }
+    }
     if (msg == WM_APP + 2 || msg == WM_APP + 3)
     {
         std::vector<std::shared_ptr<PinnedItem>> items;
@@ -1617,14 +1647,11 @@ struct Tap : implements<Tap, IObjectWithSite, IVisualTreeServiceCallback2, non_a
             {
                 if (auto current = weak.lock()) ApplyPinned(current);
             });
-            // A folder badge handles the routed press so Explorer cannot open
-            // its anchor app. Observe that handled press on the parent too;
-            // Explorer skips ordinary PointerPressed subscribers in this case.
-            button.AddHandler(UIElement::PointerPressedEvent(), winrt::box_value(Input::PointerEventHandler(
-                [weak](IInspectable const&, Input::PointerRoutedEventArgs const&)
+            button.PointerPressed([weak](IInspectable const&, Input::PointerRoutedEventArgs const&)
             {
+                ++g_buttonPresses;
                 BeginStackDrag(weak.lock());
-            })), true);
+            });
             button.PointerReleased([weak](IInspectable const&, Input::PointerRoutedEventArgs const&)
             {
                 if (auto current = weak.lock()) FinishStackDrag(current);
