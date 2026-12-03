@@ -2260,7 +2260,6 @@ class MainForm : Form
         if (message.Msg == 0x004A && IdentityStackProtocol.TryReadDrop(message.LParam, out var barHandle,
             out var startPoint, out var dropPoint, out var sourceId, out var targetId))
         {
-            DragTrace($"received {barHandle} {startPoint} to {dropPoint} {sourceId} -> {targetId}");
             message.Result = (IntPtr)1;
             BeginInvoke(new Action(() => CreateStackFromDrag(barHandle, startPoint, dropPoint, sourceId, targetId)));
             return;
@@ -2310,7 +2309,6 @@ class MainForm : Form
         var bar = MonitorTaskbars.Enumerate().FirstOrDefault(candidate => candidate.Handle == barHandle);
         if (bar == null) return;
         var candidates = TaskbarAppDiscovery.List(barHandle);
-        DragTrace("candidates " + string.Join(",", candidates.Select(app => $"{app.AppId}@{app.Bounds}")));
         // The event owner can lag behind the pointer when Explorer handles a
         // folder click and a new drag in quick succession.
         if (startPoint is Point start)
@@ -2323,14 +2321,13 @@ class MainForm : Form
         var matches = candidates.Where(app => app.Bounds.Contains(dropPoint) &&
             !string.Equals(app.AppId, sourceId, StringComparison.OrdinalIgnoreCase)).ToList();
         if (matches.Count == 1) targetId = matches[0].AppId;
-        else if (targetId.Length == 0) { DragTrace("target missing"); return; }
+        else if (targetId.Length == 0) return;
         if (string.Equals(sourceId, targetId, StringComparison.OrdinalIgnoreCase)) return;
         var available = candidates.ToDictionary(app => app.AppId, StringComparer.OrdinalIgnoreCase);
         if (!available.TryGetValue(sourceId, out var source) || !available.TryGetValue(targetId, out var target)) return;
         var config = s.AppStacks.Copy();
         StackAppMember Member(TaskbarApp app) => new() { AppId = app.AppId, Name = app.Name, LaunchPath = app.LaunchPath };
-        if (!config.TryApplyDrop(Member(source), Member(target), out var affectedGroupId))
-        { DragTrace($"config rejected {sourceId} -> {targetId}"); return; }
+        if (!config.TryApplyDrop(Member(source), Member(target), out var affectedGroupId)) return;
         s.AppStacks = config;
         var layout = MonitorLayouts.ForScreen(bar.Screen, s.MonitorLayouts);
         if (layout?.NativeStacksEnabled == true)
@@ -2340,17 +2337,8 @@ class MainForm : Form
             if (!layout.VisibleStackIds.Contains(id, StringComparer.OrdinalIgnoreCase)) layout.VisibleStackIds.Add(id);
         }
         s.Save();
-        DragTrace("saved");
         nextVisualRefresh = nextMonitorRefresh = 0;
         if (IsHandleCreated) BeginInvoke(() => refreshAppearance?.Invoke());
-    }
-
-    static void DragTrace(string message)
-    {
-        var path = Environment.GetEnvironmentVariable("WINBAR_DRAG_TRACE");
-        if (string.IsNullOrEmpty(path)) return;
-        try { File.AppendAllText(path, $"{DateTime.UtcNow:O} {message}{Environment.NewLine}"); }
-        catch (IOException) { }
     }
 
     void OnStackPreviewHover(IntPtr ownerBar, int slot, bool entered, bool clicked)
