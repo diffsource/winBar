@@ -2545,6 +2545,7 @@ class MainForm : Form
         altButton.Close();
         clock.Dispose();
         edgeHandle.Dispose();
+        fullscreenReveal.Dispose();
         mediaRail.Dispose();
         stackPreview?.Close();
         Taskbar.SetPreviewReceiver(IntPtr.Zero);

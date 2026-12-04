@@ -1,20 +1,40 @@
 using System.Runtime.InteropServices;
 
-// Explorer lowers an auto-hidden taskbar behind a fullscreen window. Some
-// borderless windows also cover its one-pixel activation edge. The existing
-// UI tick checks only the edge; there is no extra hook or polling thread.
-internal sealed class FullscreenTaskbarReveal
+[ComImport, Guid("602D4995-B13A-429B-A66E-1935E44F4317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ITaskbarList2
 {
+    void HrInit();
+    void AddTab(IntPtr window);
+    void DeleteTab(IntPtr window);
+    void ActivateTab(IntPtr window);
+    void SetActiveAlt(IntPtr window);
+    void MarkFullscreenWindow(IntPtr window, [MarshalAs(UnmanagedType.Bool)] bool fullscreen);
+}
+
+// Borderless maximized windows can be misclassified as fullscreen by Explorer
+// and cover even the last taskbar pixel. The existing UI tick checks the edge;
+// there is no extra hook, polling thread, or background service.
+internal sealed class FullscreenTaskbarReveal : IDisposable
+{
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool SetProp(IntPtr window, string name, IntPtr value);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetProp(IntPtr window, string name);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr RemoveProp(IntPtr window, string name);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr window);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after,
         int x, int y, int width, int height, uint flags);
-    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
-    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
 
+    const string NonRude = "NonRudeHWND";
     long edgeSince;
     long nextAutoHideCheck;
     long nextRaise;
     bool autoHide;
     IntPtr edgeBar;
+    IntPtr markedWindow;
+    uint markedPid;
+    bool ownsProp;
+    ITaskbarList2? shellTaskbar;
 
     internal static bool AtHiddenEdge(Point pointer, Rectangle screen, Rectangle bar)
     {
@@ -28,31 +48,70 @@ internal sealed class FullscreenTaskbarReveal
     public void Poll(Point pointer, bool taskbarHidden)
     {
         long now = Environment.TickCount64;
-        if (taskbarHidden) { Reset(); return; }
+        var foreground = Taskbar.ForegroundWindow;
+        if (markedWindow != IntPtr.Zero && markedWindow != foreground) ReleaseMarkedWindow();
+        if (markedWindow == foreground && !IsZoomed(foreground)) ReleaseMarkedWindow();
+        if (taskbarHidden) { ReleaseMarkedWindow(); ResetEdge(); return; }
         if (now >= nextAutoHideCheck)
         {
             autoHide = Taskbar.AutoHide;
             nextAutoHideCheck = now + 1000;
         }
-        if (!autoHide) { Reset(); return; }
+        if (!autoHide) { ReleaseMarkedWindow(); ResetEdge(); return; }
 
-        // Inspect fullscreen state only after the pointer reaches a hidden
-        // taskbar edge, so ordinary windows and normal mouse movement are free.
         var screen = Screen.FromPoint(pointer).Bounds;
-        if (pointer.Y > screen.Top + 1 && pointer.Y < screen.Bottom - 2) { Reset(); return; }
+        if (pointer.Y > screen.Top + 1 && pointer.Y < screen.Bottom - 2) { ResetEdge(); return; }
         var bar = MonitorTaskbars.Enumerate().FirstOrDefault(candidate =>
             AtHiddenEdge(pointer, candidate.Screen.Bounds, candidate.Bounds));
-        if (bar == null || !Taskbar.CoveredByFullscreenWindow(bar.Bounds)) { Reset(); return; }
+        if (bar == null) { ResetEdge(); return; }
+        if (!Taskbar.CoveredByFullscreenWindow(bar.Bounds) || !IsZoomed(foreground))
+        {
+            if (markedWindow == foreground) ReleaseMarkedWindow();
+            ResetEdge();
+            return;
+        }
         if (edgeBar != bar.Handle) { edgeBar = bar.Handle; edgeSince = now; nextRaise = 0; }
         if (now - edgeSince < 220 || now < nextRaise) return;
 
-        // A child of Shell_TrayWnd counts as exposed. Otherwise move Explorer
-        // above the ordinary fullscreen window without taking keyboard focus.
-        var hit = WindowFromPoint(pointer);
-        if (hit != bar.Handle && GetAncestor(hit, 2) != bar.Handle)
-            SetWindowPos(bar.Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
-        nextRaise = now + 700;
+        if (markedWindow != foreground) MarkNotFullscreen(foreground);
+        // Explorer's fullscreen bookkeeping can immediately lower the bar
+        // again. Restore its normal topmost layer after correcting the window.
+        SetWindowPos(bar.Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+        nextRaise = now + 1000;
     }
 
-    void Reset() { edgeBar = IntPtr.Zero; edgeSince = 0; nextRaise = 0; }
+    void MarkNotFullscreen(IntPtr foreground)
+    {
+        GetWindowThreadProcessId(foreground, out markedPid);
+        ownsProp = GetProp(foreground, NonRude) == IntPtr.Zero &&
+            SetProp(foreground, NonRude, new IntPtr(1));
+        markedWindow = foreground;
+        try
+        {
+            shellTaskbar ??= (ITaskbarList2)new TaskbarListClass();
+            shellTaskbar.HrInit();
+            shellTaskbar.MarkFullscreenWindow(foreground, false);
+        }
+        catch (COMException) { /* The property still prevents automatic fullscreen detection. */ }
+    }
+
+    void ReleaseMarkedWindow()
+    {
+        if (ownsProp && markedWindow != IntPtr.Zero &&
+            GetWindowThreadProcessId(markedWindow, out uint pid) != 0 && pid == markedPid &&
+            GetProp(markedWindow, NonRude) == new IntPtr(1))
+            RemoveProp(markedWindow, NonRude);
+        ownsProp = false;
+        markedWindow = IntPtr.Zero;
+        markedPid = 0;
+    }
+
+    void ResetEdge() { edgeBar = IntPtr.Zero; edgeSince = 0; nextRaise = 0; }
+
+    public void Dispose()
+    {
+        ReleaseMarkedWindow();
+        if (shellTaskbar != null) Marshal.ReleaseComObject(shellTaskbar);
+        shellTaskbar = null;
+    }
 }
