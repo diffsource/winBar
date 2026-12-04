@@ -1,0 +1,923 @@
+//! App folders and the folder shelf: StackFolderPalette.cs, IdentityStackProtocol.cs,
+//! StackFolderPopup.cs and FolderStackPopup.cs.
+//!
+//! The helper in Explorer draws the folder tiles on the taskbar and reports hover, clicks and
+//! drops. This module builds the `WBS1` snapshot it draws from and shows an open folder or the
+//! folder shelf as a Direct2D surface.
+//!
+//! shortcut: no search box, no drag in or out of an open folder and no live window thumbnails.
+//! Folders grow instead of scrolling, "Remove from folder" is on the right-click menu and the
+//! window overview is a menu of window titles. Port the C# controls if users miss them.
+
+use crate::bindings::*;
+use crate::cycle::{self, AppWindow};
+use crate::gfx::{Align, Canvas, Surface};
+use crate::settings::{Settings, StackGroup, StackMember};
+use crate::win::{self, Rect};
+use std::time::{Duration, Instant};
+use windows_core::PCWSTR;
+
+/// Folder colors, RGB.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Palette {
+    pub surface: u32,
+    pub folder: u32,
+    pub text: u32,
+    pub muted: u32,
+    pub edge: u32,
+}
+
+fn luminance(rgb: u32) -> f64 {
+    let [_, r, g, b] = rgb.to_be_bytes();
+    (0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)) / 255.0
+}
+
+fn blend(from: u32, to: u32, amount: f64) -> u32 {
+    let [_, fr, fg, fb] = from.to_be_bytes();
+    let [_, tr, tg, tb] = to.to_be_bytes();
+    let mix = |a: u8, b: u8| {
+        (f64::from(a) * (1.0 - amount) + f64::from(b) * amount).round_ties_even() as u32
+    };
+    mix(fr, tr) << 16 | mix(fg, tg) << 8 | mix(fb, tb)
+}
+
+/// `StackFolderPalette.For`.
+pub fn palette(s: &Settings, group: &StackGroup) -> Palette {
+    let theme = s.theme();
+    let tint = s.color & 0xFF_FFFF;
+    let surface = theme.map_or(
+        match s.style {
+            2 => blend(0x1A2637, tint, 0.72),
+            3 | 4 => blend(0x1E2B3E, tint, 0.50),
+            5 => 0xE1E9F4,
+            _ => 0x1E2B3E,
+        },
+        |t| t.preview_base,
+    );
+    let folder = match (group.folder_color, theme) {
+        (Some(color), _) => color,
+        (None, Some(t)) if t.id == "clarity" => t.preview_tint,
+        (None, Some(t)) => t.accent,
+        (None, None) if matches!(s.style, 2..=4) => blend(tint, 0xFFFFFF, 0.38),
+        (None, None) => 0x7FAFE2,
+    };
+    let light = luminance(surface) > 0.55;
+    Palette {
+        surface,
+        folder,
+        text: if light { 0x18273D } else { 0xFFFFFF },
+        muted: if light { 0x5B6C84 } else { 0xB8CDE7 },
+        edge: if light { 0xA3B7CF } else { 0x6984A9 },
+    }
+}
+
+/// `StackFolderPalette.Contrast`: text color on `background`.
+pub fn contrast(background: u32) -> u32 {
+    if luminance(background) > 0.56 {
+        0x192739
+    } else {
+        0xFFFFFF
+    }
+}
+
+/// `IdentityStackProtocol.Send`: the `WBS1` payload. One unusable group (hand-edited, or a
+/// disabled group sharing an app with another) goes out empty instead of blocking the others.
+pub fn payload(s: &Settings) -> Option<Vec<u8>> {
+    let groups = &s.app_stacks.groups;
+    if groups.len() > 4 {
+        return None;
+    }
+    let mut seen: Vec<String> = Vec::new();
+    let mut wire: [proto::StackGroup; 4] = Default::default();
+    for (slot, out) in wire.iter_mut().enumerate() {
+        out.glyphs = [0x20; 4];
+        let Some(group) = groups.get(slot) else {
+            continue;
+        };
+        let mut ids: Vec<String> = group
+            .members
+            .iter()
+            .map(|m| m.app_id.trim().to_string())
+            .collect();
+        let unusable = ids.len() == 1
+            || ids.len() > 12
+            || ids
+                .iter()
+                .any(|id| id.is_empty() || id.encode_utf16().count() > 256 || id.contains('\0'))
+            || ids
+                .iter()
+                .enumerate()
+                .any(|(i, a)| ids[..i].iter().any(|b| b.eq_ignore_ascii_case(a)))
+            || ids
+                .iter()
+                .any(|id| seen.iter().any(|s| s.eq_ignore_ascii_case(id)));
+        let members: &[StackMember] = if unusable {
+            ids.clear();
+            &[]
+        } else {
+            &group.members
+        };
+        seen.extend(ids.iter().cloned());
+        out.color = 0xFF00_0000 | palette(s, group).folder;
+        for (i, glyph) in out.glyphs.iter_mut().enumerate() {
+            let mut unit = match members.get(i) {
+                Some(m) => m.name.trim().encode_utf16().next().unwrap_or(0),
+                None => 0x20,
+            };
+            if i == 3 && members.len() > 4 {
+                unit = u16::from(b'+');
+            }
+            if (0xD800..=0xDFFF).contains(&unit) || unit < 0x20 || (0x7F..=0x9F).contains(&unit) {
+                unit = u16::from(b'?');
+            }
+            *glyph = upper(unit);
+        }
+        out.open_on_click = group.open_on_click;
+        out.ids = ids.iter().map(|id| id.encode_utf16().collect()).collect();
+    }
+    proto::encode_stacks(&wire)
+}
+
+/// `char.ToUpperInvariant` for one UTF-16 unit.
+fn upper(unit: u16) -> u16 {
+    let Some(c) = char::from_u32(u32::from(unit)) else {
+        return unit;
+    };
+    let mut up = c.to_uppercase();
+    match (up.next(), up.next()) {
+        (Some(u), None) if u32::from(u) <= 0xFFFF => u32::from(u) as u16,
+        _ => unit,
+    }
+}
+
+/// The large shell icon of an app (`StackAppIcon`), or null. The caller destroys it.
+fn app_icon(member: &StackMember) -> HICON {
+    let mut info = SHFILEINFOW::default();
+    let size = size_of::<SHFILEINFOW>() as u32;
+    if !member.app_id.contains('\\') {
+        let name = win::wide(&format!("shell:AppsFolder\\{}", member.app_id));
+        let mut pidl: LPITEMIDLIST = core::ptr::null_mut();
+        unsafe {
+            if SHParseDisplayName(
+                PCWSTR(name.as_ptr()),
+                core::ptr::null_mut(),
+                &mut pidl,
+                0,
+                core::ptr::null_mut(),
+            )
+            .is_ok()
+                && !pidl.is_null()
+            {
+                SHGetFileInfoW(PCWSTR(pidl as *const u16), 0, &mut info, size, 0x100 | 0x8); // SHGFI_ICON | SHGFI_PIDL
+                CoTaskMemFree(pidl.cast());
+            }
+        }
+    }
+    if info.hIcon.is_null()
+        && let Some(path) = &member.launch_path
+    {
+        return path_icon(path);
+    }
+    info.hIcon
+}
+
+fn path_icon(path: &str) -> HICON {
+    let mut info = SHFILEINFOW::default();
+    let path = win::wide(path);
+    unsafe {
+        SHGetFileInfoW(
+            PCWSTR(path.as_ptr()),
+            0,
+            &mut info,
+            size_of::<SHFILEINFOW>() as u32,
+            0x100, // SHGFI_ICON
+        )
+    };
+    info.hIcon
+}
+
+fn shell_open(target: &str, directory: Option<&str>) -> bool {
+    let (open, target) = (win::wide("open"), win::wide(target));
+    let directory = directory.map(win::wide);
+    let result = unsafe {
+        ShellExecuteW(
+            core::ptr::null_mut(),
+            PCWSTR(open.as_ptr()),
+            PCWSTR(target.as_ptr()),
+            PCWSTR::null(),
+            directory
+                .as_ref()
+                .map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
+            1, // SW_SHOWNORMAL
+        )
+    };
+    result as isize > 32
+}
+
+/// Launches an app file the user picked; false when it is missing or unsafe (`AppStackLauncher`).
+pub fn launch_path(path: &str) -> bool {
+    let directory = std::path::Path::new(path)
+        .parent()
+        .and_then(|p| p.to_str())
+        .map(str::to_string);
+    crate::settings::is_safe_launch_path(path)
+        && std::path::Path::new(path).is_file()
+        && shell_open(path, directory.as_deref())
+}
+
+/// `StackFolderPopup.OpenApp`: the app through its AppId, else its launch path.
+pub fn open_app(member: &StackMember) -> bool {
+    (!member.app_id.contains('\\')
+        && shell_open(&format!("shell:AppsFolder\\{}", member.app_id), None))
+        || member.launch_path.as_deref().is_some_and(launch_path)
+}
+
+/// The visible windows of a member, most recently active first (Z order).
+pub fn member_windows<'a>(member: &StackMember, windows: &'a [AppWindow]) -> Vec<&'a AppWindow> {
+    member.launch_path.as_deref().map_or_else(Vec::new, |path| {
+        windows
+            .iter()
+            .filter(|w| w.path.eq_ignore_ascii_case(path))
+            .collect()
+    })
+}
+
+/// Opens a folder of the shelf.
+pub fn open_folder(path: &str) {
+    shell_open(path, None);
+}
+
+enum Target {
+    App(StackMember),
+    Folder(String),
+}
+
+struct Tile {
+    target: Target,
+    label: String,
+    icon: HICON,
+    running: bool,
+    recent: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Owner {
+    /// An app folder: the taskbar and the group's slot. `keyboard` when a shortcut opened it.
+    Stack {
+        bar: isize,
+        slot: usize,
+        keyboard: bool,
+    },
+    Shelf,
+}
+
+/// What a click in a popup asks the caller to do.
+pub enum Click {
+    App { slot: usize, member: StackMember },
+    Menu { slot: usize, member: StackMember },
+    Folder(String),
+    Close,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hit {
+    Tile(usize),
+    Close,
+}
+
+struct View {
+    owner: Owner,
+    title: String,
+    subtitle: &'static str,
+    empty: &'static str,
+    count: usize,
+    tiles: Vec<Tile>,
+    palette: Palette,
+    mark: u32,
+    hover: Option<Hit>,
+    size: (f32, f32),
+}
+
+pub struct Popup {
+    surface: Surface,
+    view: View,
+    anchor: Rect,
+    bounds: Rect,
+    scale: f32,
+    entered: bool,
+    outside_since: Option<Instant>,
+    close_at: Option<Instant>,
+    opened: Instant,
+}
+
+impl Drop for Popup {
+    fn drop(&mut self) {
+        for tile in &self.view.tiles {
+            if !tile.icon.is_null() {
+                let _ = unsafe { DestroyIcon(tile.icon) };
+            }
+        }
+    }
+}
+
+const CLOSE_BUTTON: (f32, f32, f32, f32) = (431.0, 20.0, 28.0, 28.0);
+
+impl View {
+    fn compact(&self) -> bool {
+        self.tiles.len() <= 4
+    }
+
+    fn tile_rect(&self, i: usize) -> (f32, f32, f32, f32) {
+        match self.owner {
+            Owner::Shelf => (
+                25.0 + (i % 4) as f32 * 105.0,
+                88.0 + (i / 4) as f32 * 98.0,
+                99.0,
+                92.0,
+            ),
+            Owner::Stack { .. } if self.compact() => {
+                let w = if self.tiles.len() <= 2 { 144.0 } else { 128.0 };
+                (15.0 + i as f32 * (w + 5.0), 49.0, w, 70.0)
+            }
+            Owner::Stack { .. } => (
+                15.0 + (i % 2) as f32 * 189.0,
+                49.0 + (i / 2) as f32 * 71.0,
+                182.0,
+                63.0,
+            ),
+        }
+    }
+
+    fn measure(&mut self) {
+        let n = self.tiles.len();
+        self.size = match self.owner {
+            Owner::Shelf => (478.0, (85 + n.div_ceil(4) * 98 + 18).max(326) as f32),
+            Owner::Stack { .. } if self.compact() => {
+                let w = if n <= 2 { 144 } else { 128 };
+                ((34 + n * (w + 6)).max(260) as f32, 132.0)
+            }
+            Owner::Stack { .. } => (420.0, (49 + n.div_ceil(2) * 71 + 12) as f32),
+        };
+    }
+
+    fn hit(&self, x: f32, y: f32) -> Option<Hit> {
+        let inside = |(rx, ry, rw, rh): (f32, f32, f32, f32)| {
+            x >= rx && y >= ry && x < rx + rw && y < ry + rh
+        };
+        if self.owner == Owner::Shelf && inside(CLOSE_BUTTON) {
+            return Some(Hit::Close);
+        }
+        (0..self.tiles.len())
+            .find(|&i| inside(self.tile_rect(i)))
+            .map(Hit::Tile)
+    }
+
+    fn paint(&self, c: &Canvas) {
+        match self.owner {
+            Owner::Shelf => self.paint_shelf(c),
+            Owner::Stack { .. } => self.paint_stack(c),
+        }
+    }
+
+    fn paint_stack(&self, c: &Canvas) {
+        let p = self.palette;
+        let (w, h) = self.size;
+        c.panel(
+            (w, h),
+            if self.compact() { 24.0 } else { 20.0 },
+            p.surface,
+            p.edge,
+        );
+        c.text(
+            &self.title,
+            (19.0, 13.0, w - 75.0, 27.0),
+            14.0,
+            700,
+            Align::Left,
+            p.text,
+        );
+        c.fill_round((w - 44.0, 13.0, 25.0, 25.0), 12.5, p.folder);
+        c.text(
+            &self.count.to_string(),
+            (w - 44.0, 13.0, 25.0, 25.0),
+            12.0,
+            600,
+            Align::Center,
+            contrast(p.folder),
+        );
+        if self.tiles.is_empty() {
+            c.text(
+                self.empty,
+                (12.0, 46.0, w - 24.0, 70.0),
+                12.0,
+                400,
+                Align::Center,
+                p.muted,
+            );
+        }
+        let light = luminance(p.surface) > 0.55;
+        let mark = if light {
+            blend(0, p.folder, 0.55)
+        } else {
+            p.folder
+        };
+        let compact = self.compact();
+        for (i, tile) in self.tiles.iter().enumerate() {
+            let (x, y, tw, th) = self.tile_rect(i);
+            let hovered = self.hover == Some(Hit::Tile(i));
+            let alpha = if hovered { 68.0 } else { 28.0 };
+            let back = blend(p.surface, p.folder, alpha / 255.0);
+            c.fill_round((x, y, tw, th), 6.5, back);
+            let (ix, iy, size) = if compact {
+                (x + (tw - 31.0) / 2.0, y + 7.0, 31.0)
+            } else {
+                (x + 13.0, y + (th - 34.0) / 2.0, 34.0)
+            };
+            if tile.running && self.mark == 2 {
+                c.fill_round(
+                    (ix - 3.0, iy - 3.0, size + 6.0, size + 6.0),
+                    9.0,
+                    blend(back, mark, 0.6),
+                );
+            }
+            if tile.icon.is_null() {
+                c.fill_round((ix, iy, size, size), 8.0, p.folder);
+                let initial: String = tile.label.chars().take(1).collect();
+                c.text(
+                    &initial.to_uppercase(),
+                    (ix, iy, size, size),
+                    15.0,
+                    600,
+                    Align::Center,
+                    contrast(p.folder),
+                );
+            } else {
+                c.icon(tile.icon, (ix, iy), size);
+            }
+            if compact {
+                c.text(
+                    &tile.label,
+                    (x + 5.0, y + 44.0, tw - 10.0, 21.0),
+                    12.0,
+                    400,
+                    Align::Center,
+                    p.text,
+                );
+            } else {
+                c.text(
+                    &tile.label,
+                    (x + 57.0, y + 8.0, tw - 65.0, th - 16.0),
+                    12.0,
+                    400,
+                    Align::Left,
+                    p.text,
+                );
+            }
+            if tile.running {
+                match self.mark {
+                    0 => {
+                        let (dx, dy) = if compact {
+                            (tw - 13.0, 6.0)
+                        } else {
+                            (tw - 15.0, (th - 7.0) / 2.0)
+                        };
+                        c.ellipse((x + dx + 3.5, y + dy + 3.5), 3.5, mark);
+                    }
+                    1 => {
+                        let dy = if compact { 7.0 } else { (th - 5.0) / 2.0 };
+                        c.fill_round((x + tw - 26.0, y + dy, 17.0, 5.0), 2.5, mark);
+                    }
+                    _ => {}
+                }
+            }
+            if tile.recent {
+                c.fill_rect((x + 10.0, y + th - 5.0, tw - 20.0, 2.0), mark);
+            }
+        }
+    }
+
+    fn paint_shelf(&self, c: &Canvas) {
+        let (w, h) = self.size;
+        c.panel((w, h), 9.0, 0x1B2536, 0x5E779A);
+        c.text(
+            &self.title,
+            (23.0, 15.0, 320.0, 33.0),
+            21.0,
+            700,
+            Align::Left,
+            0xFFFFFF,
+        );
+        c.text(
+            self.subtitle,
+            (25.0, 48.0, 360.0, 25.0),
+            12.0,
+            400,
+            Align::Left,
+            0xABC1E1,
+        );
+        let close_fill = if self.hover == Some(Hit::Close) {
+            0x3A4F6C
+        } else {
+            0x2A3A50
+        };
+        c.fill_round(CLOSE_BUTTON, 14.0, close_fill);
+        c.text("\u{00D7}", CLOSE_BUTTON, 16.0, 400, Align::Center, 0xFFFFFF);
+        if self.tiles.is_empty() {
+            c.text(
+                self.empty,
+                (22.0, 85.0, 434.0, 120.0),
+                12.0,
+                400,
+                Align::Center,
+                0xABC1E1,
+            );
+        }
+        for (i, tile) in self.tiles.iter().enumerate() {
+            let (x, y, tw, th) = self.tile_rect(i);
+            let fill = if self.hover == Some(Hit::Tile(i)) {
+                0x34496A
+            } else {
+                0x28374D
+            };
+            c.fill_round((x, y, tw, th), 8.0, 0x3F5472);
+            c.fill_round((x + 1.0, y + 1.0, tw - 2.0, th - 2.0), 7.0, fill);
+            if !tile.icon.is_null() {
+                c.icon(tile.icon, (x + (tw - 32.0) / 2.0, y + 14.0), 32.0);
+            }
+            c.text(
+                &tile.label,
+                (x + 6.0, y + 54.0, tw - 12.0, 30.0),
+                12.0,
+                400,
+                Align::Center,
+                0xFFFFFF,
+            );
+        }
+    }
+}
+
+/// Where a popup of `size` pixels goes: centered on `anchor`, above it in the lower half of
+/// the screen and below it in the upper half, inside the working area.
+fn place(anchor: Rect, (w, h): (i32, i32), gap: i32) -> Rect {
+    let (cx, cy) = (
+        anchor.left + anchor.width() / 2,
+        anchor.top + anchor.height() / 2,
+    );
+    let screens = win::screens();
+    let work = screens
+        .iter()
+        .find(|s| s.bounds.contains(cx, cy))
+        .or_else(|| screens.iter().find(|s| s.primary))
+        .map_or(anchor, |s| s.work);
+    let x = (anchor.left + (anchor.width() - w) / 2)
+        .clamp(work.left + 8, (work.right - w - 8).max(work.left + 8));
+    let y = if cy > work.top + work.height() / 2 {
+        anchor.top - gap - h
+    } else {
+        anchor.bottom + gap
+    }
+    .clamp(work.top, (work.bottom - h).max(work.top));
+    Rect {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    }
+}
+
+impl Popup {
+    fn show(view: View, anchor: Rect, gap: i32) -> Option<Self> {
+        let surface = Surface::new(false)?;
+        let scale = crate::gfx::dpi_scale(anchor);
+        let size = (
+            (view.size.0 * scale).round() as i32,
+            (view.size.1 * scale).round() as i32,
+        );
+        let mut popup = Self {
+            surface,
+            view,
+            anchor,
+            bounds: place(anchor, size, gap),
+            scale,
+            entered: false,
+            outside_since: None,
+            close_at: None,
+            opened: Instant::now(),
+        };
+        popup.redraw();
+        Some(popup)
+    }
+
+    fn redraw(&mut self) {
+        let view = &self.view;
+        self.surface
+            .draw(self.bounds, self.scale, 250, |c| view.paint(c));
+    }
+
+    pub fn owner(&self) -> Owner {
+        self.view.owner
+    }
+
+    pub fn window(&self) -> HWND {
+        self.surface.window
+    }
+
+    /// `StackFolderPopup.Show`. `german` picks the empty text.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_stack(
+        s: &Settings,
+        group: &StackGroup,
+        slot: usize,
+        bar: isize,
+        anchor: Rect,
+        keyboard: bool,
+        empty: &'static str,
+    ) -> Option<Self> {
+        // Legacy positional groups have no members: show their launch files instead.
+        let members: Vec<StackMember> = if group.members.is_empty() {
+            group
+                .launch_paths
+                .iter()
+                .map(|path| StackMember {
+                    app_id: path.clone(),
+                    name: std::path::Path::new(path)
+                        .file_stem()
+                        .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned()),
+                    launch_path: Some(path.clone()),
+                })
+                .collect()
+        } else {
+            group.members.clone()
+        };
+        let windows = cycle::app_windows();
+        let mut entries: Vec<(StackMember, bool)> = members
+            .into_iter()
+            .map(|m| {
+                let running = !member_windows(&m, &windows).is_empty();
+                (m, running)
+            })
+            .collect();
+        match group.content_mode {
+            1 => entries.retain(|(_, running)| *running),
+            2 => entries.sort_by_key(|(_, running)| !*running), // stable: favorites keep their order
+            _ => {}
+        }
+        let tiles = entries
+            .into_iter()
+            .map(|(member, running)| Tile {
+                label: if member.name.trim().is_empty() {
+                    member.app_id.clone()
+                } else {
+                    member.name.clone()
+                },
+                icon: app_icon(&member),
+                running,
+                recent: group
+                    .last_used
+                    .as_deref()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(&member.app_id)),
+                target: Target::App(member),
+            })
+            .collect();
+        let mut view = View {
+            owner: Owner::Stack {
+                bar,
+                slot,
+                keyboard,
+            },
+            title: group.name.clone(),
+            subtitle: "",
+            empty,
+            count: group.members.len().max(group.launch_paths.len()),
+            tiles,
+            palette: palette(s, group),
+            mark: group.running_mark,
+            hover: None,
+            size: (0.0, 0.0),
+        };
+        view.measure();
+        Self::show(view, anchor, 8)
+    }
+
+    /// `FolderStackPopup.ShowFolders`: up to 20 existing folders.
+    pub fn open_shelf(
+        paths: &[String],
+        anchor: Rect,
+        title: String,
+        subtitle: &'static str,
+        empty: &'static str,
+    ) -> Option<Self> {
+        let tiles = paths
+            .iter()
+            .filter(|p| std::path::Path::new(p).is_dir())
+            .take(20)
+            .map(|path| Tile {
+                label: std::path::Path::new(path)
+                    .file_name()
+                    .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned()),
+                icon: path_icon(path),
+                running: false,
+                recent: false,
+                target: Target::Folder(path.clone()),
+            })
+            .collect();
+        let mut view = View {
+            owner: Owner::Shelf,
+            title,
+            subtitle,
+            empty,
+            count: 0,
+            tiles,
+            palette: Palette {
+                surface: 0,
+                folder: 0,
+                text: 0,
+                muted: 0,
+                edge: 0,
+            },
+            mark: 3,
+            hover: None,
+            size: (0.0, 0.0),
+        };
+        view.measure();
+        Self::show(view, anchor, 10)
+    }
+
+    /// Mouse input on the popup, in client pixels.
+    pub fn mouse(&mut self, message: u32, x: i32, y: i32) -> Option<Click> {
+        let hit = self.view.hit(x as f32 / self.scale, y as f32 / self.scale);
+        match message {
+            0x0200 => {
+                // WM_MOUSEMOVE
+                self.entered = true;
+                self.close_at = None;
+                if hit != self.view.hover {
+                    self.view.hover = hit;
+                    self.redraw();
+                }
+                None
+            }
+            0x02A3 => {
+                // WM_MOUSELEAVE
+                if self.view.hover.take().is_some() {
+                    self.redraw();
+                }
+                self.schedule_close();
+                None
+            }
+            0x0202 => match (hit?, self.view.owner) {
+                // WM_LBUTTONUP
+                (Hit::Close, _) => Some(Click::Close),
+                (Hit::Tile(i), owner) => match (&self.view.tiles.get(i)?.target, owner) {
+                    (Target::App(member), Owner::Stack { slot, .. }) => Some(Click::App {
+                        slot,
+                        member: member.clone(),
+                    }),
+                    (Target::Folder(path), _) => Some(Click::Folder(path.clone())),
+                    _ => None,
+                },
+            },
+            0x0205 => match (hit?, self.view.owner) {
+                // WM_RBUTTONUP
+                (Hit::Tile(i), Owner::Stack { slot, .. }) => {
+                    match &self.view.tiles.get(i)?.target {
+                        Target::App(member) if !member.app_id.contains('\\') => Some(Click::Menu {
+                            slot,
+                            member: member.clone(),
+                        }),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// `ScheduleClose`: closes 280 ms from now unless the pointer comes back.
+    pub fn schedule_close(&mut self) {
+        self.close_at
+            .get_or_insert(Instant::now() + Duration::from_millis(280));
+    }
+
+    pub fn cancel_close(&mut self) {
+        self.close_at = None;
+        self.outside_since = None;
+    }
+
+    /// The idle check of the overlay poll: true when the popup should close. It closes once the
+    /// pointer was outside the popup and its anchor for 450 ms. A popup opened from the keyboard
+    /// waits for the pointer to come in first, at most 8 s.
+    pub fn expired(&mut self, pointer: (i32, i32)) -> bool {
+        let now = Instant::now();
+        let on_popup = self.bounds.contains(pointer.0, pointer.1);
+        if on_popup || self.anchor.contains(pointer.0, pointer.1) {
+            self.outside_since = None;
+            if on_popup {
+                self.close_at = None;
+            }
+            return false;
+        }
+        if self.close_at.is_some_and(|at| now >= at) {
+            return true;
+        }
+        let since = *self.outside_since.get_or_insert(now);
+        let keyboard = matches!(
+            self.view.owner,
+            Owner::Shelf | Owner::Stack { keyboard: true, .. }
+        );
+        if keyboard && !self.entered {
+            return now - self.opened >= Duration::from_secs(8);
+        }
+        now - since >= Duration::from_millis(450)
+    }
+}
+
+/// `Rect(x - 24, bar.top, 48, bar.height)`, kept on the bar: the hover anchor of a folder tile.
+pub fn hover_anchor(bar: Rect, x: i32) -> Rect {
+    let left = (x - 24).clamp(bar.left, (bar.right - 48).max(bar.left));
+    Rect {
+        left,
+        top: bar.top,
+        right: left + 48,
+        bottom: bar.bottom,
+    }
+}
+
+/// A 48 px anchor in the middle of a bar: folders and the shelf opened from the keyboard.
+pub fn center_anchor(bar: Rect) -> Rect {
+    hover_anchor(bar, bar.left + bar.width() / 2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(json: &str) -> Settings {
+        let dir = std::env::temp_dir().join(format!(
+            "winbar-stacks-{}-{}",
+            std::process::id(),
+            json.len()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, json).unwrap();
+        let s = crate::settings::Store::load(&path).settings;
+        let _ = std::fs::remove_dir_all(&dir);
+        s
+    }
+
+    #[test]
+    fn palette_follows_theme_and_style() {
+        let glass = settings(
+            r#"{ "Style": 4, "Color": -1607843750, "ContextStyle": true, "MaximizedStyle": 2,
+                 "AppStacks": { "Groups": [ { "Members": [] } ] } }"#,
+        );
+        let group = &glass.app_stacks.groups[0];
+        let p = palette(&glass, group);
+        assert_eq!(
+            (p.surface, p.folder, p.text),
+            (0x27384E, 0x9AC6F6, 0xFFFFFF)
+        );
+        let plain = settings(r#"{ "AppStacks": { "Groups": [ { "FolderColor": -16776961 } ] } }"#);
+        let p = palette(&plain, &plain.app_stacks.groups[0]);
+        assert_eq!((p.surface, p.folder), (0x1E2B3E, 0x0000FF));
+        assert_eq!(contrast(0xFFFFFF), 0x192739);
+        assert_eq!(blend(0x000000, 0xFFFFFF, 0.5), 0x808080);
+    }
+
+    #[test]
+    fn payload_matches_identity_stack_protocol() {
+        let s = settings(
+            r#"{ "AppStacks": { "Enabled": true, "Groups": [
+                 { "OpenOnClick": true, "Members": [ { "AppId": "a", "Name": "ärger" }, { "AppId": "b", "Name": "" },
+                   { "AppId": "c", "Name": "c" }, { "AppId": "d", "Name": "d" }, { "AppId": "e", "Name": "e" } ] },
+                 { "Members": [ { "AppId": "A", "Name": "x" }, { "AppId": "z", "Name": "y" } ] } ] } }"#,
+        );
+        let wire = proto::decode_stacks(&payload(&s).unwrap()).unwrap();
+        assert_eq!(wire[0].ids.len(), 5);
+        assert!(wire[0].open_on_click);
+        assert_eq!(
+            wire[0].glyphs,
+            ['Ä' as u16, '?' as u16, 'C' as u16, '+' as u16]
+        );
+        // The second group repeats "a": it goes out empty.
+        assert!(wire[1].ids.is_empty());
+        assert_eq!(wire[1].glyphs, [0x20; 4]);
+        assert_eq!(wire[2].color, 0);
+        assert_eq!(wire[0].color >> 24, 0xFF);
+    }
+
+    #[test]
+    fn anchors_stay_on_the_bar() {
+        let bar = Rect {
+            left: 0,
+            top: 1032,
+            right: 1920,
+            bottom: 1080,
+        };
+        assert_eq!(hover_anchor(bar, 10).left, 0);
+        assert_eq!(hover_anchor(bar, 1915).right, 1920);
+        assert_eq!(center_anchor(bar).left, 936);
+    }
+}

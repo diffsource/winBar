@@ -19,10 +19,14 @@ pub const MSG_BACKGROUND: u32 = WM_APP;
 pub const MSG_TRAY: u32 = WM_APP + 1;
 /// wParam bit 0 hides pinned-only buttons, bits 1.. are the number of pinned buttons to keep (max 10).
 pub const MSG_PINNED: u32 = WM_APP + 2;
-/// wParam stack spans, lParam flags. Core only sends zeros to clear state left by an earlier app.
+/// wParam four 10-bit stack spans (5-bit start, 5-bit count), lParam bit 0 reveal all, bit 1
+/// pointer over a taskbar, bit 2 collapse stacks, bits 3..6 the identity folder slots. The app
+/// sends zeros to clear an earlier app's state.
 pub const MSG_STACKS: u32 = WM_APP + 3;
-/// wParam is the hover receiver HWND. Core sends 0 to clear it.
+/// wParam is the receiver HWND for stack hover, WBD1 drops and WBC1 wheel events; 0 clears it.
 pub const MSG_HOVER_RECEIVER: u32 = WM_APP + 4;
+/// DLL to app: wParam owning taskbar HWND (0 if unresolved), lParam see stack_hover.
+pub const MSG_STACK_HOVER: u32 = WM_APP + 5;
 /// wParam accent state (0..=4), lParam ABGR tint.
 pub const MSG_ACCENT: u32 = WM_APP + 6;
 /// wParam icon hover motion: 0 off, 1 magnify, 2 lift, 3 quick pop.
@@ -35,7 +39,187 @@ pub const MSG_WHEEL: u32 = WM_APP + 9;
 pub const WBM6: usize = 0x5742_4D36;
 /// `COPYDATASTRUCT::dwData` of a wheel notch over an app icon, DLL to app.
 pub const WBC1: usize = 0x5742_4331;
+/// `COPYDATASTRUCT::dwData` of the app-folder (identity stack) groups, app to DLL.
+pub const WBS1: usize = 0x5742_5331;
+/// `COPYDATASTRUCT::dwData` of a finished icon drag on one taskbar, DLL to app.
+pub const WBD1: usize = 0x5742_4431;
 const MAX_APP_ID: usize = 256;
+
+/// `MSG_STACK_HOVER` lParam: `slot << 1 | entered | clicked << 8`.
+pub const fn stack_hover(slot: u32, entered: bool, clicked: bool) -> isize {
+    ((slot << 1) | entered as u32 | if clicked { 0x100 } else { 0 }) as isize
+}
+
+/// Slot (0..=3), entered and clicked from a `MSG_STACK_HOVER` lParam.
+pub fn read_stack_hover(l: isize) -> Option<(u32, bool, bool)> {
+    let l = l as u32;
+    let slot = (l >> 1) & 0x7F;
+    (slot < 4 && l >> 9 == 0).then_some((slot, l & 1 != 0, l & 0x100 != 0))
+}
+
+/// One app folder in a `WBS1` snapshot. An empty `ids` list is an unused slot.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StackGroup {
+    /// Folder color as ARGB.
+    pub color: u32,
+    /// Up to four upper-case initials shown on the folder tile (+ for more than four apps).
+    pub glyphs: [u16; 4],
+    pub open_on_click: bool,
+    /// UTF-16 taskbar AppIds, 0 or 2..=12, each 1..=256 units, unique across all groups.
+    pub ids: Vec<Vec<u16>>,
+}
+
+/// IdentityStackProtocol.Send: u32 version 3, u32 count 4, then per slot u16 members, i32 color,
+/// 4 x u16 glyphs, u8 open-on-click, members x (u16 length, UTF-16 id). At most 16 KiB.
+pub fn encode_stacks(groups: &[StackGroup; 4]) -> Option<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(512);
+    bytes.extend_from_slice(&3u32.to_le_bytes());
+    bytes.extend_from_slice(&4u32.to_le_bytes());
+    for group in groups {
+        bytes.extend_from_slice(&(group.ids.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(&group.color.to_le_bytes());
+        for glyph in group.glyphs {
+            bytes.extend_from_slice(&glyph.to_le_bytes());
+        }
+        bytes.push(group.open_on_click as u8);
+        for id in &group.ids {
+            bytes.extend_from_slice(&(id.len() as u16).to_le_bytes());
+            for unit in id {
+                bytes.extend_from_slice(&unit.to_le_bytes());
+            }
+        }
+    }
+    decode_stacks(&bytes).is_some().then_some(bytes)
+}
+
+/// Decodes and validates a `WBS1` snapshot from an untrusted sender (the C++ WBS1 handler).
+pub fn decode_stacks(bytes: &[u8]) -> Option<[StackGroup; 4]> {
+    if bytes.len() > 16384 || u32_at(bytes, 0)? != 3 || u32_at(bytes, 4)? != 4 {
+        return None;
+    }
+    let mut groups: [StackGroup; 4] = Default::default();
+    let mut at = 8;
+    for slot in 0..4 {
+        let members = usize::from(u16_at(bytes, at)?);
+        if members == 1 || members > 12 {
+            return None;
+        }
+        let mut group = StackGroup {
+            color: u32_at(bytes, at + 2)?,
+            ..Default::default()
+        };
+        for (i, glyph) in group.glyphs.iter_mut().enumerate() {
+            *glyph = u16_at(bytes, at + 6 + i * 2)?;
+        }
+        group.open_on_click = match *bytes.get(at + 14)? {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        at += 15;
+        for _ in 0..members {
+            let (id, next) = read_id(bytes, at, false)?;
+            let duplicate = groups[..slot]
+                .iter()
+                .chain(core::iter::once(&group))
+                .flat_map(|g| g.ids.iter())
+                .any(|known| same_id(known, &id));
+            if duplicate {
+                return None;
+            }
+            group.ids.push(id);
+            at = next;
+        }
+        groups[slot] = group;
+    }
+    (at == bytes.len()).then_some(groups)
+}
+
+/// Case-insensitive AppId comparison (ASCII; AppIds and paths are compared like `_wcsicmp`).
+pub fn same_id(a: &[u16], b: &[u16]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            let lower = |u: u16| {
+                if (0x41..=0x5A).contains(&u) {
+                    u + 32
+                } else {
+                    u
+                }
+            };
+            lower(*x) == lower(*y)
+        })
+}
+
+fn read_id(bytes: &[u8], at: usize, allow_empty: bool) -> Option<(Vec<u16>, usize)> {
+    let length = usize::from(u16_at(bytes, at)?);
+    if length > MAX_APP_ID || (!allow_empty && length == 0) {
+        return None;
+    }
+    let units: Vec<u16> = bytes
+        .get(at + 2..at + 2 + length * 2)?
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .collect();
+    (!units.contains(&0)).then_some((units, at + 2 + length * 2))
+}
+
+/// An icon dragged onto another icon of the same taskbar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Drop {
+    pub taskbar: u64,
+    /// Where the drag started (version 3 only).
+    pub start: Option<(i32, i32)>,
+    pub point: (i32, i32),
+    /// Dragged AppId, 1..=256 units.
+    pub source: Vec<u16>,
+    /// AppId under the pointer, empty when the DLL could not tell.
+    pub target: Vec<u16>,
+}
+
+/// `WBD1` version 3: u32 3, u64 taskbar, i32 x2 start, i32 x2 point, u16 + source, u16 + target.
+pub fn encode_drop(drop: &Drop) -> Option<Vec<u8>> {
+    let (sx, sy) = drop.start?;
+    let mut bytes = Vec::with_capacity(36 + (drop.source.len() + drop.target.len()) * 2);
+    bytes.extend_from_slice(&3u32.to_le_bytes());
+    bytes.extend_from_slice(&drop.taskbar.to_le_bytes());
+    for v in [sx, sy, drop.point.0, drop.point.1] {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    for id in [&drop.source, &drop.target] {
+        bytes.extend_from_slice(&(id.len() as u16).to_le_bytes());
+        for unit in id {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+    }
+    decode_drop(&bytes).filter(|d| d == drop).map(|_| bytes)
+}
+
+/// IdentityStackProtocol.TryReadDrop: versions 2 (no start point) and 3, 24..=2048 bytes.
+pub fn decode_drop(bytes: &[u8]) -> Option<Drop> {
+    let version = u32_at(bytes, 0)?;
+    if !(24..=2048).contains(&bytes.len()) || !matches!(version, 2 | 3) {
+        return None;
+    }
+    let taskbar = u64_at(bytes, 4)?;
+    let point = |at| Some((u32_at(bytes, at)? as i32, u32_at(bytes, at + 4)? as i32));
+    let (start, at) = if version == 3 {
+        (Some(point(12)?), 20)
+    } else {
+        (None, 12)
+    };
+    let drop_point = point(at)?;
+    let (source, at) = read_id(bytes, at + 8, false)?;
+    let (target, at) = read_id(bytes, at, true)?;
+    (taskbar != 0 && at == bytes.len()).then_some(Drop {
+        taskbar,
+        start,
+        point: drop_point,
+        source,
+        target,
+    })
+}
 
 /// A wheel notch over a taskbar app icon: cycle that app's windows by `step` (1 or -1).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,6 +373,10 @@ pub fn decode(bytes: &[u8]) -> Option<Vec<MonitorEntry>> {
     Some(entries)
 }
 
+fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
+}
+
 fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
@@ -205,6 +393,7 @@ pub const fn to_abgr(argb: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     fn entry(taskbar: u64) -> MonitorEntry {
         MonitorEntry {
@@ -281,6 +470,74 @@ mod tests {
         nul[18] = 0;
         assert!(decode_wheel(&nul).is_none());
         assert!(decode_wheel(&[1, 0, 0]).is_none());
+    }
+
+    fn utf16(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    #[test]
+    fn stack_payload_matches_the_csharp_layout() {
+        let mut groups: [StackGroup; 4] = Default::default();
+        groups[1] = StackGroup {
+            color: 0xFF336699,
+            glyphs: [0x43, 0x46, 0x20, 0x20],
+            open_on_click: true,
+            ids: vec![utf16("Chrome"), utf16("Firefox")],
+        };
+        let bytes = encode_stacks(&groups).unwrap();
+        assert_eq!(&bytes[0..8], &[3, 0, 0, 0, 4, 0, 0, 0]);
+        assert_eq!(bytes.len(), 8 + 4 * 15 + 2 + 12 + 2 + 14);
+        assert_eq!(&bytes[23..25], &[2, 0]); // slot 1 member count
+        assert_eq!(decode_stacks(&bytes).unwrap(), groups);
+
+        let mut duplicate = groups.clone();
+        duplicate[2].ids = vec![utf16("CHROME"), utf16("Edge")];
+        assert!(encode_stacks(&duplicate).is_none());
+        let mut single = groups.clone();
+        single[0].ids = vec![utf16("Solo")];
+        assert!(encode_stacks(&single).is_none());
+        assert!(decode_stacks(&bytes[..bytes.len() - 1]).is_none());
+    }
+
+    #[test]
+    fn drop_payload_round_trips_and_reads_version_2() {
+        let drop = Drop {
+            taskbar: 0x42,
+            start: Some((10, 20)),
+            point: (-5, 1040),
+            source: utf16("App.A"),
+            target: Vec::new(),
+        };
+        let bytes = encode_drop(&drop).unwrap();
+        assert_eq!(decode_drop(&bytes).unwrap(), drop);
+        let mut v2 = Vec::new();
+        v2.extend_from_slice(&2u32.to_le_bytes());
+        v2.extend_from_slice(&0x42u64.to_le_bytes());
+        v2.extend_from_slice(&(-5i32).to_le_bytes());
+        v2.extend_from_slice(&1040i32.to_le_bytes());
+        v2.extend_from_slice(&bytes[28..]);
+        assert_eq!(
+            decode_drop(&v2).unwrap(),
+            Drop {
+                start: None,
+                ..drop.clone()
+            }
+        );
+        assert!(decode_drop(&bytes[..bytes.len() - 1]).is_none());
+    }
+
+    #[test]
+    fn stack_hover_bits() {
+        assert_eq!(
+            read_stack_hover(stack_hover(3, true, true)),
+            Some((3, true, true))
+        );
+        assert_eq!(
+            read_stack_hover(stack_hover(0, false, false)),
+            Some((0, false, false))
+        );
+        assert_eq!(read_stack_hover(9 << 1), None);
     }
 
     #[test]

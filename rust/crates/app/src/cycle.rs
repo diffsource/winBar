@@ -99,7 +99,7 @@ pub fn select(windows: &[isize], foreground: isize, step: i32) -> Option<isize> 
 }
 
 /// SW_RESTORE would also un-maximize a maximized window, so only minimized windows are restored.
-fn bring(window: HWND) {
+pub fn bring(window: HWND) {
     unsafe {
         if IsIconic(window).as_bool() {
             let _ = ShowWindowAsync(window, 9); // SW_RESTORE
@@ -211,14 +211,39 @@ pub fn match_path<'a>(name: &str, windows: &'a [AppWindow]) -> Option<&'a str> {
         .map(|w| w.path.as_str())
 }
 
-/// TaskbarAppDiscovery.List for one AppId: read the taskbar's UI Automation buttons and match
-/// the button name to a running window. Packaged apps (`!` in the AppId) have no EXE to match.
+/// TaskbarAppDiscovery.List for one AppId. Packaged apps (`!` in the AppId) have no EXE to match.
 fn discover(bar: HWND, app_id: &str, windows: &[AppWindow]) -> Option<String> {
     if app_id.contains('!') {
         return None;
     }
-    let automation: IUIAutomation = crate::colors::create(&CUIAutomation)?;
-    let condition = unsafe { automation.CreateTrueCondition() }.ok()?;
+    taskbar_apps(bar, windows)
+        .into_iter()
+        .find(|app| app.app_id.eq_ignore_ascii_case(app_id))?
+        .launch_path
+}
+
+/// A taskbar app button, from UI Automation (`TaskbarApp`).
+pub struct TaskbarApp {
+    pub app_id: String,
+    pub name: String,
+    pub launch_path: Option<String>,
+    pub bounds: win::Rect,
+}
+
+/// TaskbarAppDiscovery.List: the app buttons of one taskbar, with the EXE matched by button name.
+pub fn taskbar_apps(bar: HWND, windows: &[AppWindow]) -> Vec<TaskbarApp> {
+    let mut apps: Vec<TaskbarApp> = Vec::new();
+    let Some(automation) = crate::colors::create::<IUIAutomation>(&CUIAutomation) else {
+        return apps;
+    };
+    let Ok(condition) = (unsafe { automation.CreateTrueCondition() }) else {
+        return apps;
+    };
+    let read = |value: windows_core::Result<windows_core::BSTR>| {
+        value
+            .map(|s| String::from_utf16_lossy(&s))
+            .unwrap_or_default()
+    };
     for host in xaml_hosts(bar) {
         let Ok(root) = (unsafe { automation.ElementFromHandle(host.cast()) }) else {
             continue;
@@ -232,37 +257,47 @@ fn discover(bar: HWND, app_id: &str, windows: &[AppWindow]) -> Option<String> {
             let Ok(element) = (unsafe { all.GetElement(index) }) else {
                 continue;
             };
-            let class = unsafe { element.CurrentClassName() }
-                .map(|s| String::from_utf16_lossy(&s))
-                .unwrap_or_default();
-            if class != "Taskbar.TaskListButtonAutomationPeer" {
+            if read(unsafe { element.CurrentClassName() }) != "Taskbar.TaskListButtonAutomationPeer"
+            {
                 continue;
             }
-            let id = unsafe { element.CurrentAutomationId() }
-                .map(|s| String::from_utf16_lossy(&s))
-                .unwrap_or_default();
+            let id = read(unsafe { element.CurrentAutomationId() });
             let Some(id) = id
                 .get(..7)
                 .filter(|p| p.eq_ignore_ascii_case("Appid: "))
-                .map(|_| id[7..].trim())
+                .map(|_| id[7..].trim().to_string())
+                .filter(|id| !id.is_empty())
             else {
                 continue;
             };
-            if !id.eq_ignore_ascii_case(app_id) {
+            if apps.iter().any(|a| a.app_id.eq_ignore_ascii_case(&id)) {
                 continue;
             }
-            let full = unsafe { element.CurrentName() }
-                .map(|s| String::from_utf16_lossy(&s))
-                .unwrap_or_default();
-            let full = full.trim();
-            let name = match strip_running_suffix(full) {
-                "" => id,
-                name => name,
+            let full = read(unsafe { element.CurrentName() });
+            let name = match strip_running_suffix(full.trim()) {
+                "" => id.clone(),
+                name => name.to_string(),
             };
-            return match_path(name, windows).map(str::to_string);
+            let launch_path = if id.contains('!') {
+                None
+            } else {
+                match_path(&name, windows).map(str::to_string)
+            };
+            let r = unsafe { element.CurrentBoundingRectangle() }.unwrap_or_default();
+            apps.push(TaskbarApp {
+                app_id: id,
+                name,
+                launch_path,
+                bounds: win::Rect {
+                    left: r.left,
+                    top: r.top,
+                    right: r.right,
+                    bottom: r.bottom,
+                },
+            });
         }
     }
-    None
+    apps
 }
 
 /// The XAML island windows of a taskbar, where its UI Automation tree starts.

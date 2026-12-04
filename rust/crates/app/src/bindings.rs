@@ -22,6 +22,7 @@ windows_core::link!("user32.dll" "system" fn DestroyIcon(hicon : HICON) -> windo
 windows_core::link!("user32.dll" "system" fn DestroyMenu(hmenu : HMENU) -> windows_core::BOOL);
 windows_core::link!("user32.dll" "system" fn DestroyWindow(hwnd : HWND) -> windows_core::BOOL);
 windows_core::link!("user32.dll" "system" fn DispatchMessageW(lpmsg : *const MSG) -> LRESULT);
+windows_core::link!("user32.dll" "system" fn DrawIconEx(hdc : HDC, xleft : i32, ytop : i32, hicon : HICON, cxwidth : i32, cywidth : i32, istepifanicur : UINT, hbrflickerfreedraw : HBRUSH, diflags : UINT) -> windows_core::BOOL);
 windows_core::link!("dwmapi.dll" "system" fn DwmGetColorizationColor(pcrcolorization : *mut DWORD, pfopaqueblend : *mut windows_core::BOOL) -> windows_core::HRESULT);
 windows_core::link!("dwmapi.dll" "system" fn DwmGetWindowAttribute(hwnd : HWND, dwattribute : DWORD, pvattribute : PVOID, cbattribute : DWORD) -> windows_core::HRESULT);
 windows_core::link!("user32.dll" "system" fn EndPaint(hwnd : HWND, lppaint : *const PAINTSTRUCT) -> windows_core::BOOL);
@@ -100,6 +101,8 @@ windows_core::link!("user32.dll" "system" fn RegisterWindowMessageW(lpstring : w
 windows_core::link!("user32.dll" "system" fn ReleaseDC(hwnd : HWND, hdc : HDC) -> i32);
 windows_core::link!("user32.dll" "system" fn RemovePropW(hwnd : HWND, lpstring : windows_core::PCWSTR) -> HANDLE);
 windows_core::link!("shell32.dll" "system" fn SHAppBarMessage(dwmessage : DWORD, pdata : PAPPBARDATA) -> UINT_PTR);
+windows_core::link!("shell32.dll" "system" fn SHGetFileInfoW(pszpath : windows_core::PCWSTR, dwfileattributes : DWORD, psfi : *mut SHFILEINFOW, cbfileinfo : UINT, uflags : UINT) -> DWORD_PTR);
+windows_core::link!("shell32.dll" "system" fn SHParseDisplayName(pszname : windows_core::PCWSTR, pbc : *mut core::ffi::c_void, ppidl : *mut LPITEMIDLIST, sfgaoin : SFGAOF, psfgaoout : *mut SFGAOF) -> windows_core::HRESULT);
 windows_core::link!("gdi32.dll" "system" fn SelectObject(hdc : HDC, h : HGDIOBJ) -> HGDIOBJ);
 windows_core::link!("user32.dll" "system" fn SendMessageTimeoutW(hwnd : HWND, msg : UINT, wparam : WPARAM, lparam : LPARAM, fuflags : UINT, utimeout : UINT, lpdwresult : PDWORD_PTR) -> LRESULT);
 windows_core::link!("user32.dll" "system" fn SetForegroundWindow(hwnd : HWND) -> windows_core::BOOL);
@@ -797,6 +800,7 @@ pub type DESKTOP_SLIDESHOW_STATE = i32;
 pub type DESKTOP_WALLPAPER_POSITION = i32;
 pub type DOUBLE = f64;
 pub type DWORD = u32;
+pub type DWORD_PTR = usize;
 pub type DWRITE_FACTORY_TYPE = i32;
 pub type DWRITE_FLOW_DIRECTION = i32;
 pub type DWRITE_FONT_FACE_TYPE = i32;
@@ -1537,6 +1541,26 @@ windows_core::imp::interface_hierarchy!(IAudioEndpointVolumeCallback, windows_co
 pub struct IAudioEndpointVolumeCallback_Vtbl {
     pub base__: windows_core::IUnknown_Vtbl,
     OnNotify: usize,
+}
+windows_core::imp::define_interface!(
+    IBindCtx,
+    IBindCtx_Vtbl,
+    0x0000000e_0000_0000_c000_000000000046
+);
+windows_core::imp::interface_hierarchy!(IBindCtx, windows_core::IUnknown);
+#[repr(C)]
+pub struct IBindCtx_Vtbl {
+    pub base__: windows_core::IUnknown_Vtbl,
+    RegisterObjectBound: usize,
+    RevokeObjectBound: usize,
+    ReleaseBoundObjects: usize,
+    SetBindOptions: usize,
+    GetBindOptions: usize,
+    GetRunningObjectTable: usize,
+    RegisterObjectParam: usize,
+    GetObjectParam: usize,
+    EnumObjectParam: usize,
+    RevokeObjectParam: usize,
 }
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -6405,6 +6429,11 @@ pub struct IStream_Vtbl {
     Stat: usize,
     Clone: usize,
 }
+#[repr(C, packed(1))]
+#[derive(Clone, Copy, Default)]
+pub struct ITEMIDLIST {
+    pub mkid: SHITEMID,
+}
 windows_core::imp::define_interface!(
     ITaskbarList,
     ITaskbarList_Vtbl,
@@ -10591,6 +10620,7 @@ pub type LPCGUID = *const windows_core::GUID;
 pub type LPCRECT = *const RECT;
 pub type LPCVOID = *const core::ffi::c_void;
 pub type LPDWORD = *mut u32;
+pub type LPITEMIDLIST = *mut ITEMIDLIST;
 pub type LPMONITORINFO = *mut MONITORINFO;
 pub type LPMSG = *mut MSG;
 pub type LPPAINTSTRUCT = *mut PAINTSTRUCT;
@@ -11044,6 +11074,58 @@ pub struct SECURITY_ATTRIBUTES {
     pub bInheritHandle: windows_core::BOOL,
 }
 impl Default for SECURITY_ATTRIBUTES {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+}
+pub type SFGAOF = u32;
+#[repr(C, packed(1))]
+#[cfg(target_arch = "x86")]
+#[derive(Clone, Copy)]
+pub struct SHFILEINFOW {
+    pub hIcon: HICON,
+    pub iIcon: i32,
+    pub dwAttributes: DWORD,
+    pub szDisplayName: [WCHAR; 260],
+    pub szTypeName: [WCHAR; 80],
+}
+#[cfg(target_arch = "x86")]
+impl Default for SHFILEINFOW {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+}
+#[repr(C)]
+#[cfg(any(
+    target_arch = "aarch64",
+    target_arch = "arm64ec",
+    target_arch = "x86_64"
+))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SHFILEINFOW {
+    pub hIcon: HICON,
+    pub iIcon: i32,
+    pub dwAttributes: DWORD,
+    pub szDisplayName: [WCHAR; 260],
+    pub szTypeName: [WCHAR; 80],
+}
+#[cfg(any(
+    target_arch = "aarch64",
+    target_arch = "arm64ec",
+    target_arch = "x86_64"
+))]
+impl Default for SHFILEINFOW {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+}
+#[repr(C, packed(1))]
+#[derive(Clone, Copy)]
+pub struct SHITEMID {
+    pub cb: USHORT,
+    pub abID: [BYTE; 1],
+}
+impl Default for SHITEMID {
     fn default() -> Self {
         unsafe { core::mem::zeroed() }
     }

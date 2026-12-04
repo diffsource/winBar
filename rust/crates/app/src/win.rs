@@ -125,6 +125,8 @@ pub struct Screen {
     /// `\\.\DISPLAY1`, the name MonitorLayout.DeviceName stores.
     pub device: String,
     pub bounds: Rect,
+    /// Working area: the bounds without taskbars and docked app bars.
+    pub work: Rect,
     pub primary: bool,
 }
 
@@ -137,6 +139,7 @@ fn screen_info(monitor: HMONITOR) -> Option<Screen> {
             handle: monitor,
             device: from_wide(&info.szDevice),
             bounds: info.base.rcMonitor.into(),
+            work: info.base.rcWork.into(),
             primary: info.base.dwFlags & 1 != 0, // MONITORINFOF_PRIMARY
         })
 }

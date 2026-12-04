@@ -11,7 +11,10 @@ motion, wheel window cycle, fullscreen reveal, edge handle and the Start with Wi
 hotkeys (observed, not registered), hidden programs, presentation mode, focus lens and focus sessions, and the two
 profiles (tray menu and Ctrl+Alt+1/2). The open-settings hotkey shows the tray menu. Phase 4 is in: styled clock with the
 world-time and battery card, the Alt capsule (tray menu, focus session, power mode, volume, microphone; no workspaces
-segment until phase 6) and the media rail with its card (no cover art, seek by click). It has a tray menu, `--exit` and `--tray`.
+segment until phase 6) and the media rail with its card (no cover art, seek by click). Phase 5 is in: app folders
+(identity and legacy positional `AppStacks`, folder tiles in the DLL, the open folder as a Direct2D popup, drag one icon
+onto another to make a folder, Ctrl+Alt+F1-F12, AutoCompact, tray "Launch app stack") and the folder shelf
+(Ctrl+Alt+O, `--folders` forwards to the running Rust winBar). It has a tray menu, `--exit` and `--tray`.
 
 The C# build is still the shipped app. The Rust build is **not** a replacement until the parity table below is done.
 
@@ -31,8 +34,9 @@ The C# build is still the shipped app. The Rust build is **not** a replacement u
 | `crates/app/src/clock.rs` | Styled clock pills and the world-time/battery card. Repaints at each new minute (one-shot timer), not per tick. |
 | `crates/app/src/capsule.rs` | Alt capsule, Core Audio volume and microphone, Windows power mode. |
 | `crates/app/src/media.rs` | Media rail and card. The media session API runs on its own MTA thread, started only while `ShowMediaRail` is on; events post `WM_MEDIA`. |
+| `crates/app/src/stacks.rs` | App folders and folder shelf: folder palette, `WBS1` payload, the open folder and shelf popups, launching. Hover, clicks and drops come from the DLL (`MSG_STACK_HOVER`, `WBD1`). |
 | `crates/app/src/win.rs` | Small Win32 helpers: screens, taskbars, registry, process paths, `SetWindowCompositionAttribute`. |
-| `crates/tap` | `TaskbarTap.dll`, loaded into Explorer via `InitializeXamlDiagnosticsEx`. `lib.rs`: COM entry points and panic guard. `xaml.rs`: XAML tree tracking and the effects. `motion.rs`: hover springs, entrance animation, wheel notches. |
+| `crates/tap` | `TaskbarTap.dll`, loaded into Explorer via `InitializeXamlDiagnosticsEx`. `lib.rs`: COM entry points and panic guard. `xaml.rs`: XAML tree tracking and the effects. `motion.rs`: hover springs, entrance animation, wheel notches. `stacks.rs`: folder tile badge and stack rules. |
 | `crates/gen` | Generates `bindings.rs` for app and tap from `app.txt` / `tap.txt` with `windows-bindgen`. |
 | `../bench` | `measure.ps1` and recorded results. |
 | `../tests/RustCompatTests.cs`, `../tests/fixtures` | C# side of the settings round-trip test. |
@@ -133,7 +137,6 @@ Port in this order; each line names the C# source.
 
 | Phase | Feature | C# source |
 | --- | --- | --- |
-| 5 | App stacks and folder shelf, with their hotkeys (Ctrl+Alt+O, Ctrl+Alt+F1-F12) | `AppStackConfig.cs`, `StackFolderPopup.cs`, `StackWindowPreviewPopup.cs`, `IdentityStackProtocol.cs`, `TaskbarAppDiscovery.cs`, `FolderStackPopup.cs`, `FolderStackTaskbarLauncher.cs`, `AppStackLauncher.cs` |
 | 6 | Scenes, scene rules, workspaces, window pairs, the capsule's workspaces segment | `SceneSnapshot.cs`, `SceneRule.cs`, `SceneManagerDialog.cs`, `WorkspaceScenes.cs`, `WindowPairDialog.cs` |
 | 7 | Settings window, welcome tour, theme picker and shared themes, monitor layout dialog, full translations | `SettingsShell.cs`, `Ui.cs`, `WelcomeForm.cs`, `ThemePicker.cs`, `ThemePackage.cs`, `MonitorLayoutDialog.cs`, `Localization.cs`, `SwissGermanTranslations.cs`, `MainSettingsTranslations.cs` |
 | 8 | Updater and Holm installer, then the release switch | `ReleaseUpdater.cs`, `HolmInstaller.cs` |
@@ -142,4 +145,8 @@ Also still open for the core: the Rust DLL has not run inside Explorer yet; Alt 
 a 10-minute idle CPU run of the Rust build, and all of phase 2 (hover, entrance, edge handle, fullscreen reveal,
 wheel cycle, autostart; in the Rust DLL also whether XAML accepts the boxed `AddHandler` delegate), all of phase 3 and all
 of phase 4 (surfaces, DPI placement, media events) are not verified live. Phase 4 shortcuts: no capsule tooltips, no cover art,
-no seek drag, no Samsung power entry (see `../bench/results.md`).
+no seek drag, no Samsung power entry (see `../bench/results.md`). All of phase 5 is not verified live either (folder
+tiles and their hit area, hover and click opening, drag-to-folder drops, popup placement and icons). Phase 5 shortcuts:
+no search box (folders grow instead of scrolling), no drag in or out of an open folder ("Remove from folder" is on the
+right-click menu), the window overview is a menu of window titles, packaged apps count as running only through their
+launch path, and `--folders` needs a running Rust winBar.

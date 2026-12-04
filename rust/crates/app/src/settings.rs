@@ -94,6 +94,9 @@ pub struct Theme {
     pub maximized_style: u32,
     /// RGB used for small accents such as the edge handle (PreviewAccent).
     pub accent: u32,
+    /// Preview surface and tint RGB, used by the app folder palette.
+    pub preview_base: u32,
+    pub preview_tint: u32,
 }
 
 /// Built-in themes, ThemeCatalog.cs.
@@ -107,6 +110,8 @@ pub const THEMES: [Theme; 6] = [
         context_style: false,
         maximized_style: 2,
         accent: 0x3C6294,
+        preview_base: 0xE6EEF8,
+        preview_tint: 0xB1C8E1,
     },
     Theme {
         id: "glass",
@@ -117,6 +122,8 @@ pub const THEMES: [Theme; 6] = [
         context_style: true,
         maximized_style: 2,
         accent: 0x9AC6F6,
+        preview_base: 0x27384E,
+        preview_tint: 0x86A5C5,
     },
     Theme {
         id: "glacier",
@@ -127,6 +134,8 @@ pub const THEMES: [Theme; 6] = [
         context_style: true,
         maximized_style: 2,
         accent: 0xD9EBFA,
+        preview_base: 0x465B74,
+        preview_tint: 0xA9C0D7,
     },
     Theme {
         id: "ink",
@@ -137,6 +146,8 @@ pub const THEMES: [Theme; 6] = [
         context_style: false,
         maximized_style: 2,
         accent: 0xB0CCEF,
+        preview_base: 0x1A2331,
+        preview_tint: 0x37485F,
     },
     Theme {
         id: "adaptive",
@@ -147,6 +158,8 @@ pub const THEMES: [Theme; 6] = [
         context_style: true,
         maximized_style: 2,
         accent: 0xB7D6FF,
+        preview_base: 0x2A3A53,
+        preview_tint: 0x5B7CA9,
     },
     Theme {
         id: "clarity",
@@ -157,6 +170,8 @@ pub const THEMES: [Theme; 6] = [
         context_style: false,
         maximized_style: 2,
         accent: 0xCFE5FC,
+        preview_base: 0xDCE7F3,
+        preview_tint: 0x263D56,
     },
 ];
 
@@ -185,6 +200,438 @@ pub struct MonitorLayout {
     pub clock_enabled: bool,
     pub clock_layout: u32,
     pub secondary_time_zone: Option<String>,
+    /// Group ids (`guid_key`) shown on this display when `native_stacks` is on.
+    pub visible_stacks: Vec<String>,
+}
+
+/// `StackAppMember`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StackMember {
+    pub app_id: String,
+    pub name: String,
+    pub launch_path: Option<String>,
+}
+
+/// `AppStackGroup`. Groups with `members` are identity folders; without, legacy positional ranges.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StackGroup {
+    /// As stored, usually the `Guid` "D" format. Empty when missing; a save assigns one.
+    pub id: String,
+    pub enabled: bool,
+    pub name: String,
+    /// Opaque RGB; `None` follows the theme.
+    pub folder_color: Option<u32>,
+    /// 0 all favorites, 1 running only, 2 running first.
+    pub content_mode: u32,
+    /// 0 most recent window, 1 window overview.
+    pub app_click_mode: u32,
+    /// 0 dot, 1 pill, 2 halo, 3 none.
+    pub running_mark: u32,
+    pub open_on_click: bool,
+    /// 0 off, 1-12 for Ctrl+Alt+F1-F12.
+    pub shortcut_key: u32,
+    pub last_used: Option<String>,
+    pub start: i64,
+    pub count: i64,
+    pub launch_paths: Vec<String>,
+    pub members: Vec<StackMember>,
+}
+
+impl StackGroup {
+    fn new(name: String, members: Vec<StackMember>) -> Self {
+        Self {
+            id: new_guid(),
+            enabled: true,
+            name,
+            folder_color: None,
+            content_mode: 2,
+            app_click_mode: 0,
+            running_mark: 0,
+            open_on_click: false,
+            shortcut_key: 0,
+            last_used: None,
+            start: 1,
+            count: 2,
+            launch_paths: Vec::new(),
+            members,
+        }
+    }
+
+    /// The id as `MonitorLayout.VisibleStackIds` stores it ("N" format).
+    pub fn key(&self) -> String {
+        guid_key(&self.id)
+    }
+
+    fn has(&self, app_id: &str) -> bool {
+        self.members
+            .iter()
+            .any(|m| m.app_id.eq_ignore_ascii_case(app_id))
+    }
+}
+
+/// `AppStackConfig`, normalized like `Normalize()`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AppStacks {
+    pub enabled: bool,
+    pub auto_compact: bool,
+    pub compact_at: i64,
+    pub groups: Vec<StackGroup>,
+}
+
+impl AppStacks {
+    fn parse(value: Option<&Value>) -> Self {
+        let Some(map) = value.and_then(Value::as_object) else {
+            return Self {
+                compact_at: 75,
+                ..Self::default()
+            };
+        };
+        let groups = map
+            .get("Groups")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object)
+            .map(|g| {
+                let member = |m: &Map<String, Value>| StackMember {
+                    app_id: text(m, "AppId", ""),
+                    name: text(m, "Name", ""),
+                    launch_path: m
+                        .get("LaunchPath")
+                        .and_then(Value::as_str)
+                        .filter(|p| is_safe_launch_path(p))
+                        .map(str::to_string),
+                };
+                StackGroup {
+                    id: text(g, "Id", ""),
+                    enabled: g.get("Enabled").and_then(Value::as_bool).unwrap_or(true),
+                    name: match g.get("Name") {
+                        None => "Stack".to_string(),
+                        Some(v) => v.as_str().unwrap_or("").to_string(),
+                    },
+                    folder_color: int(g, "FolderColor").map(|c| c as u32 & 0xFF_FFFF),
+                    content_mode: clamp(g, "ContentMode", 0, 0, 2),
+                    app_click_mode: int(g, "AppClickMode").unwrap_or(0).clamp(0, 1) as u32,
+                    running_mark: int(g, "RunningMarkStyle")
+                        .filter(|m| (0..=3).contains(m))
+                        .unwrap_or(0) as u32,
+                    open_on_click: flag(g, "OpenOnClick"),
+                    shortcut_key: int(g, "ShortcutFunctionKey")
+                        .filter(|k| (0..=12).contains(k))
+                        .unwrap_or(0) as u32,
+                    last_used: g
+                        .get("LastUsedAppId")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    start: int(g, "Start").unwrap_or(1),
+                    count: int(g, "Count").unwrap_or(2),
+                    launch_paths: g
+                        .get("LaunchPaths")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .filter(|p| is_safe_launch_path(p))
+                        .map(str::to_string)
+                        .collect(),
+                    members: g
+                        .get("Members")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_object)
+                        .map(member)
+                        .filter(|m| !m.app_id.trim().is_empty())
+                        .collect(),
+                }
+            })
+            .collect();
+        Self {
+            enabled: flag(map, "Enabled"),
+            auto_compact: flag(map, "AutoCompact"),
+            compact_at: int(map, "CompactAtPercent").unwrap_or(75),
+            groups,
+        }
+    }
+
+    fn to_value(&self) -> Value {
+        let groups: Vec<Value> = self
+            .groups
+            .iter()
+            .map(|g| {
+                let members: Vec<Value> = g
+                    .members
+                    .iter()
+                    .map(|m| {
+                        serde_json::json!({
+                            "AppId": m.app_id, "Name": m.name, "LaunchPath": m.launch_path,
+                        })
+                    })
+                    .collect();
+                serde_json::json!({
+                    "Id": if g.id.is_empty() { new_guid() } else { g.id.clone() },
+                    "Enabled": g.enabled,
+                    "Name": g.name,
+                    "FolderColor": g.folder_color.map(|c| (c | 0xFF00_0000) as i32),
+                    "ContentMode": g.content_mode,
+                    "AppClickMode": g.app_click_mode,
+                    "RunningMarkStyle": g.running_mark,
+                    "OpenOnClick": g.open_on_click,
+                    "ShortcutFunctionKey": g.shortcut_key,
+                    "LastUsedAppId": g.last_used,
+                    "Start": g.start,
+                    "Count": g.count,
+                    "LaunchPaths": g.launch_paths,
+                    "Members": members,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "Enabled": self.enabled,
+            "AutoCompact": self.auto_compact,
+            "CompactAtPercent": self.compact_at,
+            "Groups": groups,
+        })
+    }
+
+    /// The groups this display shows: a layout with `native_stacks` picks its own visible set.
+    pub fn for_layout(&self, layout: Option<&MonitorLayout>) -> std::borrow::Cow<'_, Self> {
+        match layout {
+            Some(l) if l.native_stacks => {
+                let mut stacks = self.clone();
+                stacks.enabled = true;
+                for g in &mut stacks.groups {
+                    g.enabled = l.visible_stacks.contains(&g.key());
+                }
+                std::borrow::Cow::Owned(stacks)
+            }
+            _ => std::borrow::Cow::Borrowed(self),
+        }
+    }
+
+    /// One bit per slot with an enabled identity folder.
+    pub fn identity_mask(&self) -> u32 {
+        if !self.enabled {
+            return 0;
+        }
+        self.groups
+            .iter()
+            .take(4)
+            .enumerate()
+            .filter(|(_, g)| g.enabled && g.members.len() >= 2)
+            .fold(0, |mask, (i, _)| mask | 1 << i)
+    }
+
+    /// Four 10-bit slots of legacy ranges: 5-bit zero-based start, 5-bit count. Invalid or
+    /// overlapping ranges are left out. Like C#, this ignores `enabled` of the whole config.
+    pub fn pack_ranges(&self) -> u64 {
+        let mut packed = 0;
+        let mut occupied = 0u32;
+        for (slot, g) in self.groups.iter().take(4).enumerate() {
+            if !g.enabled || !g.members.is_empty() {
+                continue;
+            }
+            let Some(mask) = range_mask(g.start - 1, g.count) else {
+                continue;
+            };
+            if occupied & mask != 0 {
+                continue;
+            }
+            occupied |= mask;
+            packed |= ((g.start - 1) as u64 | (g.count as u64) << 5) << (slot * 10);
+        }
+        packed
+    }
+
+    /// `IsValid`.
+    pub fn is_valid(&self) -> bool {
+        if self.groups.len() > 4 {
+            return false;
+        }
+        let mut occupied = 0u32;
+        let mut keys = 0u32;
+        let mut ids: Vec<&str> = Vec::new();
+        for g in self.groups.iter().filter(|g| g.enabled) {
+            if g.shortcut_key > 12 || (g.shortcut_key != 0 && keys & 1 << g.shortcut_key != 0) {
+                return false;
+            }
+            keys |= 1 << g.shortcut_key;
+            if !g.members.is_empty() {
+                if !(2..=12).contains(&g.members.len())
+                    || g.members.iter().any(|m| {
+                        m.app_id.trim().is_empty() || m.app_id.encode_utf16().count() > 256
+                    })
+                {
+                    return false;
+                }
+                for m in &g.members {
+                    if ids.iter().any(|id| id.eq_ignore_ascii_case(&m.app_id)) {
+                        return false;
+                    }
+                    ids.push(&m.app_id);
+                }
+                continue;
+            }
+            match range_mask(g.start - 1, g.count) {
+                Some(mask) if occupied & mask == 0 => occupied |= mask,
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// `RemoveMember`: a folder left with one app is removed.
+    pub fn remove_member(&mut self, group: usize, app_id: &str) -> bool {
+        let Some(g) = self.groups.get_mut(group) else {
+            return false;
+        };
+        let before = g.members.len();
+        g.members.retain(|m| !m.app_id.eq_ignore_ascii_case(app_id));
+        if g.members.len() == before {
+            return false;
+        }
+        if g.members.len() < 2 {
+            self.groups.remove(group);
+        } else if g
+            .last_used
+            .as_deref()
+            .is_some_and(|id| id.eq_ignore_ascii_case(app_id))
+        {
+            g.last_used = None;
+        }
+        true
+    }
+
+    /// `TryApplyDrop`: `source` was dropped on `target`. Returns the key of the changed group.
+    pub fn apply_drop(&mut self, source: &StackMember, target: &StackMember) -> Option<String> {
+        if source.app_id.trim().is_empty()
+            || target.app_id.trim().is_empty()
+            || source.app_id.eq_ignore_ascii_case(&target.app_id)
+        {
+            return None;
+        }
+        let mut next = self.clone();
+        let source_group = next.groups.iter().position(|g| g.has(&source.app_id));
+        let target_group = next.groups.iter().position(|g| g.has(&target.app_id));
+        if source_group.is_some() && source_group == target_group {
+            return None;
+        }
+        let changed = match (source_group, target_group) {
+            (Some(s), Some(t)) => {
+                let moved = next.groups[s].members.clone();
+                let into = &mut next.groups[t];
+                for m in moved {
+                    if !into.has(&m.app_id) {
+                        into.members.push(m);
+                    }
+                }
+                next.groups.remove(s);
+                if s < t { t - 1 } else { t }
+            }
+            (None, Some(t)) => {
+                next.groups[t].members.push(source.clone());
+                t
+            }
+            (Some(s), None) => {
+                next.groups[s].members.push(target.clone());
+                s
+            }
+            (None, None) => {
+                if next.groups.len() >= 4 {
+                    return None;
+                }
+                next.groups.push(StackGroup::new(
+                    format!("{} + {}", target.name, source.name),
+                    vec![target.clone(), source.clone()],
+                ));
+                next.groups.len() - 1
+            }
+        };
+        if next.groups[changed].id.is_empty() {
+            next.groups[changed].id = new_guid();
+        }
+        next.groups[changed].enabled = true;
+        next.enabled = true;
+        for g in next.groups.iter_mut().filter(|g| g.members.len() >= 2) {
+            let mut paths: Vec<String> = Vec::new();
+            for p in g.members.iter().filter_map(|m| m.launch_path.clone()) {
+                if !paths.iter().any(|q| q.eq_ignore_ascii_case(&p)) {
+                    paths.push(p);
+                }
+            }
+            g.launch_paths = paths;
+        }
+        if !next.is_valid() {
+            return None;
+        }
+        let key = next.groups[changed].key();
+        *self = next;
+        Some(key)
+    }
+}
+
+/// Bits of a valid zero-based range inside the first 32 taskbar apps.
+fn range_mask(start: i64, count: i64) -> Option<u32> {
+    if !(0..32).contains(&start) || !(2..=31).contains(&count) || start + count > 32 {
+        return None;
+    }
+    Some((((1u64 << count) - 1) << start) as u32)
+}
+
+/// A GUID string in the "N" format, lower case: what `VisibleStackIds` compares.
+pub fn guid_key(id: &str) -> String {
+    id.chars()
+        .filter(char::is_ascii_hexdigit)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// A random version-4 GUID in the "D" format.
+fn new_guid() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let half = || {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        );
+        h.finish()
+    };
+    let bits = (u128::from(half()) << 64 | u128::from(half())) & !(0xF000 << 64 | 0xC << 60)
+        | (0x4000 << 64)
+        | (0x8 << 60);
+    let hex = format!("{bits:032x}");
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
+/// `TaskbarAppDiscovery.IsSafeLaunchPath`: a full `.exe` or `.lnk` path that is not a host process.
+pub fn is_safe_launch_path(path: &str) -> bool {
+    const HOSTS: [&str; 6] = [
+        "ApplicationFrameHost.exe",
+        "RuntimeBroker.exe",
+        "ShellExperienceHost.exe",
+        "StartMenuExperienceHost.exe",
+        "SearchHost.exe",
+        "dllhost.exe",
+    ];
+    let invalid = path
+        .chars()
+        .any(|c| c < ' ' || matches!(c, '"' | '<' | '>' | '|'));
+    let name = path.rsplit(['\\', '/']).next().unwrap_or("");
+    let lower = name.to_ascii_lowercase();
+    !path.trim().is_empty()
+        && !invalid
+        && is_fully_qualified(path)
+        && (lower.ends_with(".exe") || lower.ends_with(".lnk"))
+        && !HOSTS.iter().any(|h| h.eq_ignore_ascii_case(name))
 }
 
 /// What the Rust core reads from settings.json.
@@ -229,6 +676,9 @@ pub struct Settings {
     /// At most two more Windows time zone IDs for the clock card.
     pub world_time_zones: Vec<String>,
     pub show_media_rail: bool,
+    pub app_stacks: AppStacks,
+    /// Folder shelf: up to 20 distinct full paths.
+    pub folder_paths: Vec<String>,
 }
 
 /// The settings document plus its typed view.
@@ -301,6 +751,46 @@ impl Store {
         let temp = self.path.with_extension("json.tmp");
         std::fs::write(&temp, text)?;
         std::fs::rename(&temp, &self.path)
+    }
+
+    /// Writes `AppStacks` back. `show_on` adds a group key to that display's visible set when
+    /// its layout picks its own stacks (`CreateStackFromDrag`).
+    pub fn set_stacks(&mut self, stacks: &AppStacks, show_on: Option<(&str, &str)>) {
+        self.doc.insert("AppStacks".to_string(), stacks.to_value());
+        if let Some((device, key)) = show_on {
+            let layouts = self
+                .doc
+                .get_mut("MonitorLayouts")
+                .and_then(Value::as_array_mut);
+            for l in layouts
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_object_mut)
+            {
+                let here = l
+                    .get("DeviceName")
+                    .and_then(Value::as_str)
+                    .is_some_and(|d| d.eq_ignore_ascii_case(device));
+                if !here || !flag(l, "NativeStacksEnabled") {
+                    continue;
+                }
+                let visible = l
+                    .entry("VisibleStackIds")
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                if !visible.is_array() {
+                    *visible = Value::Array(Vec::new());
+                }
+                if let Some(list) = visible.as_array_mut()
+                    && !list
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|id| guid_key(id) == key)
+                {
+                    list.push(key.into());
+                }
+            }
+        }
+        self.settings = Settings::from_document(&self.doc);
     }
 
     /// The saved profile in `slot` (0 work, 1 personal), if any.
@@ -463,7 +953,14 @@ impl Store {
     }
 
     pub fn theme_match(&self) -> Option<&'static Theme> {
-        let s = &self.settings;
+        self.settings.theme()
+    }
+}
+
+impl Settings {
+    /// `ThemeCatalog.Match`: the built-in theme these settings equal, if any.
+    pub fn theme(&self) -> Option<&'static Theme> {
+        let s = self;
         THEMES.iter().find(|t| {
             !s.app_accent
                 && !s.wallpaper_accent
@@ -587,6 +1084,14 @@ impl Settings {
                         clock_enabled: flag(l, "ClockEnabled"),
                         clock_layout: clamp(l, "ClockLayout", 0, 0, 2),
                         secondary_time_zone: zone_id(l.get("SecondaryTimeZoneId")),
+                        visible_stacks: l
+                            .get("VisibleStackIds")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .map(guid_key)
+                            .collect(),
                     })
                     .collect()
             })
@@ -638,6 +1143,16 @@ impl Settings {
                 zones
             },
             show_media_rail: flag(doc, "ShowMediaRail"),
+            app_stacks: AppStacks::parse(doc.get("AppStacks")),
+            folder_paths: {
+                let mut paths: Vec<String> = Vec::new();
+                for p in full_paths(doc.get("FolderStackPaths")) {
+                    if paths.len() < 20 && !paths.iter().any(|q| q.eq_ignore_ascii_case(&p)) {
+                        paths.push(p);
+                    }
+                }
+                paths
+            },
         }
     }
 
@@ -808,6 +1323,75 @@ mod tests {
         assert!(clock_visible(&[PEEK, 0, 0, 0], false, true));
         assert!(!clock_visible(&[ALT_ONLY, 0, 0, 0], false, true));
         assert!(!clock_visible(&[OFF, 0, 0, 0], true, true));
+    }
+
+    #[test]
+    fn app_stacks_follow_app_stack_config() {
+        let s = parse(
+            r#"{ "AppStacks": { "Enabled": true, "Groups": [
+                 { "Id": "6F9619FF-8B86-D011-B42D-00C04FC964FF", "Name": "Web", "ContentMode": 9,
+                   "RunningMarkStyle": 7, "ShortcutFunctionKey": 13,
+                   "LaunchPaths": ["C:\\Windows\\System32\\dllhost.exe", "C:\\a.exe", "b.exe"],
+                   "Members": [ { "AppId": "a", "LaunchPath": "C:\\a.exe" }, { "AppId": " " },
+                                { "AppId": "B", "LaunchPath": "C:\\x.txt" } ] },
+                 { "Start": 3, "Count": 4 }, { "Start": 4, "Count": 2 }, null ] },
+               "FolderStackPaths": ["C:\\A", "c:\\a", "rel", "D:\\B"],
+               "MonitorLayouts": [{ "DeviceName": "X", "NativeStacksEnabled": true,
+                                    "VisibleStackIds": ["6f9619ff8b86d011b42d00c04fc964ff"] }] }"#,
+        );
+        let stacks = &s.app_stacks;
+        let web = &stacks.groups[0];
+        assert_eq!(
+            (web.content_mode, web.running_mark, web.shortcut_key),
+            (2, 0, 0)
+        );
+        assert_eq!(web.launch_paths, ["C:\\a.exe"]);
+        assert_eq!(web.members.len(), 2);
+        assert_eq!(web.members[1].launch_path, None);
+        assert_eq!(stacks.identity_mask(), 1);
+        // Slot 1 holds 2..5; slot 2 overlaps and is left out.
+        assert_eq!(stacks.pack_ranges(), (2 | 4 << 5) << 10);
+        assert_eq!(s.folder_paths, ["C:\\A", "D:\\B"]);
+        let here = stacks.for_layout(s.layout_for("X"));
+        assert!(here.groups[0].enabled && !here.groups[1].enabled);
+        assert_eq!(here.identity_mask(), 1);
+        assert_eq!(here.pack_ranges(), 0);
+        assert_eq!(parse("{}").app_stacks.compact_at, 75);
+    }
+
+    #[test]
+    fn drops_merge_folders_and_removing_releases_them() {
+        let member = |id: &str| StackMember {
+            app_id: id.to_string(),
+            name: id.to_uppercase(),
+            launch_path: Some(format!("C:\\{id}.exe")),
+        };
+        let mut stacks = AppStacks::default();
+        let key = stacks.apply_drop(&member("a"), &member("b")).unwrap();
+        assert_eq!(key.len(), 32);
+        assert!(stacks.enabled);
+        assert_eq!(stacks.groups[0].name, "B + A");
+        assert_eq!(stacks.groups[0].launch_paths, ["C:\\b.exe", "C:\\a.exe"]);
+        assert!(stacks.apply_drop(&member("A"), &member("b")).is_none());
+        stacks.apply_drop(&member("c"), &member("d")).unwrap();
+        // Dropping a folder anchor on another folder merges the dropped folder into the target.
+        let merged = stacks.apply_drop(&member("c"), &member("a")).unwrap();
+        assert_eq!(stacks.groups.len(), 1);
+        assert_eq!(stacks.groups[0].key(), merged);
+        assert_eq!(stacks.groups[0].members.len(), 4);
+        stacks.groups[0].last_used = Some("C".into());
+        assert!(stacks.remove_member(0, "c"));
+        assert_eq!(stacks.groups[0].last_used, None);
+        assert!(stacks.remove_member(0, "a") && stacks.remove_member(0, "b"));
+        assert!(stacks.groups.is_empty());
+        let value = {
+            let mut s = AppStacks::default();
+            s.apply_drop(&member("a"), &member("b")).unwrap();
+            s.to_value()
+        };
+        assert_eq!(AppStacks::parse(Some(&value)).groups[0].members.len(), 2);
+        assert!(is_safe_launch_path("C:\\Apps\\x.lnk"));
+        assert!(!is_safe_launch_path("C:\\Windows\\RuntimeBroker.EXE"));
     }
 
     #[test]

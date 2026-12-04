@@ -79,6 +79,8 @@ pub struct Canvas {
     factory: ID2D1Factory,
     brush: ID2D1SolidColorBrush,
     pub scale: f32,
+    /// Icons go onto the bitmap with GDI after Direct2D finishes: (icon, x, y, size) in pixels.
+    icons: RefCell<Vec<(HICON, i32, i32, i32)>>,
 }
 
 fn color(rgb: u32, alpha: f32) -> D2D1_COLOR_F {
@@ -216,6 +218,19 @@ impl Canvas {
         }
     }
 
+    /// Draws `icon` (owned by the caller) at a logical position and size, above all Direct2D drawing.
+    /// shortcut: GDI draws 32-bit alpha icons correctly here because the popups are opaque under
+    /// them; icons without alpha would punch holes. Move to WIC bitmaps if such icons show up.
+    pub fn icon(&self, icon: HICON, (x, y): (f32, f32), size: f32) {
+        let s = self.scale;
+        self.icons.borrow_mut().push((
+            icon,
+            (x * s).round() as i32,
+            (y * s).round() as i32,
+            (size * s).round() as i32,
+        ));
+    }
+
     /// A filled triangle (play symbol).
     pub fn triangle(&self, points: [(f32, f32); 3], rgb: u32) {
         let s = self.scale;
@@ -346,14 +361,29 @@ impl Surface {
                     target.BeginDraw();
                     target.Clear(Some(&color(0, 0.0)));
                     target.SetTextAntialiasMode(2); // GRAYSCALE: ClearType needs an opaque background
-                    paint(&Canvas {
+                    let canvas = Canvas {
                         target: target.clone(),
                         dwrite,
                         factory,
                         brush,
                         scale,
-                    });
+                        icons: RefCell::new(Vec::new()),
+                    };
+                    paint(&canvas);
                     if target.EndDraw(None, None).is_ok() {
+                        for (icon, x, y, size) in canvas.icons.take() {
+                            let _ = DrawIconEx(
+                                memory,
+                                x,
+                                y,
+                                icon,
+                                size,
+                                size,
+                                0,
+                                core::ptr::null_mut(),
+                                0x3,
+                            ); // DI_NORMAL
+                        }
                         let position = POINT {
                             x: bounds.left,
                             y: bounds.top,
@@ -428,8 +458,8 @@ unsafe extern "system" fn surface_proc(
     l: LPARAM,
 ) -> LRESULT {
     match message {
-        // WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSELEAVE
-        0x0200 | 0x0201 | 0x0202 | 0x02A3 => {
+        // WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONUP, WM_MOUSELEAVE
+        0x0200 | 0x0201 | 0x0202 | 0x0205 | 0x02A3 => {
             if message == 0x0200 {
                 let mut track = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,

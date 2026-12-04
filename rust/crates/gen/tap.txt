@@ -3,10 +3,17 @@
 IXamlDiagnostics IVisualTreeService3 IVisualTreeServiceCallback2 VisualElement VisualMutationType ParentChildRelation VisualElementState
 IObjectWithSite IClassFactory IVisualTreeService::{AdviseVisualTreeChange}
 RegisterClassW CreateWindowExW DefWindowProcW FindWindowW FindWindowExW GetWindowRect PtInRect IsWindow
-GetClassNameW PostMessageW SendMessageTimeoutW GetTickCount64 SMTO_ABORTIFHUNG SMTO_BLOCK GetModuleHandleExW COPYDATASTRUCT HWND_MESSAGE WM_COPYDATA WM_APP
+GetClassNameW PostMessageW GetAsyncKeyState GetSystemMetrics SM_SWAPBUTTON VK_LBUTTON VK_RBUTTON GetCursorPos
+MonitorFromPoint MonitorFromWindow MONITOR_DEFAULTTONULL MONITOR_DEFAULTTONEAREST SendMessageTimeoutW GetTickCount64 SMTO_ABORTIFHUNG SMTO_BLOCK GetModuleHandleExW COPYDATASTRUCT HWND_MESSAGE WM_COPYDATA WM_APP
 CLASS_E_NOAGGREGATION CLASS_E_CLASSNOTAVAILABLE GET_MODULE_HANDLE_EX_FLAG_PIN GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT
-Windows.UI.Xaml.UIElement::{Opacity, Visibility, XamlRoot, OpacityProperty, VisibilityProperty, PointerEnteredEvent, PointerExitedEvent, PointerWheelChangedEvent, AddHandler}
-Windows.UI.Xaml.FrameworkElement::{ActualWidth, ActualHeight}
+Windows.UI.Xaml.UIElement::{Opacity, Visibility, XamlRoot, OpacityProperty, VisibilityProperty, PointerEnteredEvent, PointerExitedEvent, PointerWheelChangedEvent, PointerMovedEvent, PointerPressedEvent, PointerReleasedEvent, AddHandler, IsHitTestVisible}
+Windows.UI.Xaml.FrameworkElement::{ActualWidth, ActualHeight, Width, Height, HorizontalAlignment, VerticalAlignment}
+Windows.UI.Xaml.Controls.Border::{Background, BorderBrush, BorderThickness, CornerRadius, Child}
+Windows.UI.Xaml.Controls.Panel::{Children}
+Windows.UI.Xaml.Controls.Grid::{SetRowSpan, SetColumnSpan}
+Windows.UI.Xaml.Controls.Canvas::{CreateInstance, SetLeft, SetTop}
+Windows.UI.Xaml.Controls.TextBlock::{Text, FontSize, Foreground}
+Windows.UI.Xaml.Controls.UIElementCollection::{}
 Windows.UI.Xaml.DependencyObject::{RegisterPropertyChangedCallback}
 Windows.UI.Xaml.DependencyProperty::{}
 Windows.UI.Xaml.VisualStateManager::{GetVisualStateGroups}

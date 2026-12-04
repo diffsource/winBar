@@ -32,8 +32,6 @@ pub(crate) struct Motion {
     /// Precise wheels can send fractions of a notch.
     wheel_remainder: i32,
     last_wheel_ms: u64,
-    /// Taskbar AppId without the `Appid: ` prefix; empty when the button has none.
-    pub(crate) app_id: Option<Vec<u16>>,
 }
 
 fn time(ms: i64) -> TimeSpan {
@@ -237,17 +235,29 @@ pub(crate) fn post_window_cycle(receiver: isize, taskbar: isize, app_id: Vec<u16
         step,
         app_id,
     };
-    let Some(payload) = proto::encode_wheel(&wheel) else {
-        return;
-    };
+    if let Some(payload) = proto::encode_wheel(&wheel) {
+        send_copy_data(receiver, Some(taskbar), proto::WBC1, payload);
+    }
+}
+
+/// `WM_COPYDATA` to the app from a short-lived thread: a hung app must never block Explorer's UI.
+/// `taskbar`, when given, must still exist at send time.
+pub(crate) fn send_copy_data(
+    receiver: isize,
+    taskbar: Option<isize>,
+    kind: usize,
+    payload: Vec<u8>,
+) {
     let _ = std::thread::Builder::new().spawn(move || {
         let receiver = receiver as crate::bindings::Windows::Win32::HWND;
-        let taskbar = taskbar as crate::bindings::Windows::Win32::HWND;
-        if !unsafe { IsWindow(receiver) }.as_bool() || !unsafe { IsWindow(taskbar) }.as_bool() {
+        let taskbar_gone = taskbar.is_some_and(|taskbar| {
+            !unsafe { IsWindow(taskbar as crate::bindings::Windows::Win32::HWND) }.as_bool()
+        });
+        if !unsafe { IsWindow(receiver) }.as_bool() || taskbar_gone {
             return;
         }
         let data = COPYDATASTRUCT {
-            dwData: proto::WBC1,
+            dwData: kind,
             cbData: payload.len() as u32,
             lpData: payload.as_ptr() as *mut _,
         };

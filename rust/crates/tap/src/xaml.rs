@@ -9,6 +9,7 @@ use crate::bindings::Windows::Foundation::Rect;
 use crate::bindings::Windows::System::{DispatcherQueue, DispatcherQueueHandler};
 use crate::bindings::Windows::UI::Color;
 use crate::bindings::Windows::UI::Xaml::Automation::Peers::FrameworkElementAutomationPeer;
+use crate::bindings::Windows::UI::Xaml::Controls::{Border, Grid, Panel};
 use crate::bindings::Windows::UI::Xaml::Input::{PointerEventHandler, PointerRoutedEventArgs};
 use crate::bindings::Windows::UI::Xaml::Media::{
     AcrylicBackgroundSource, AcrylicBrush, Brush, IAcrylicBrushFactory, SolidColorBrush,
@@ -17,15 +18,18 @@ use crate::bindings::Windows::UI::Xaml::Media::{
 use crate::bindings::Windows::UI::Xaml::Shapes::Shape;
 use crate::bindings::Windows::UI::Xaml::{
     DependencyObject, DependencyPropertyChangedCallback, FrameworkElement, IDependencyObject2,
-    IUIElement10, UIElement, Visibility, VisualStateGroup, VisualStateManager,
+    IUIElement10, RoutedEvent, UIElement, Visibility, VisualStateGroup, VisualStateManager,
 };
 use crate::bindings::Windows::Win32::{
-    FindWindowExW, FindWindowW, GetClassNameW, GetTickCount64, GetWindowRect, HWND,
-    IXamlDiagnostics, InstanceHandle, IsWindow, LPARAM, LRESULT, POINT, PtInRect, RECT,
-    VisualElement, WPARAM,
+    FindWindowExW, FindWindowW, GetClassNameW, GetCursorPos, GetTickCount64, GetWindowRect, HWND,
+    IXamlDiagnostics, InstanceHandle, IsWindow, LPARAM, LRESULT, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTONULL, MonitorFromPoint, MonitorFromWindow, POINT, PostMessageW, PtInRect,
+    RECT, VisualElement, WPARAM,
 };
 use crate::motion::{self, Motion};
+use crate::stacks::{self, Stack};
 use crate::{guard, lock, wide};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 use windows_core::{BSTR, IInspectable, Interface, PCWSTR, Weak};
@@ -69,6 +73,33 @@ struct Config {
     keep_pinned: u32,
     accent_state: u32,
     accent_color: u32,
+    /// Four positional stacks, see `proto::MSG_STACKS`; already sanitized.
+    stack_ranges: u64,
+    /// Enabled AppId groups (`State::groups`), bits 0..=3.
+    identity_mask: u32,
+    /// Alt: show every stack member.
+    reveal_stacks: bool,
+    /// The pointer is on this taskbar, so a hovered positional stack may expand.
+    pointer_on_bar: bool,
+    /// Fold stacks; cleared when the taskbar has room for all members.
+    collapse_stacks: bool,
+}
+
+/// The positional stack the pointer opened; it stays expanded until the app reports the pointer left.
+struct Hovered {
+    slot: u32,
+    parent: usize,
+    root: usize,
+}
+
+/// Explorer's own icon drag, observed from press to release without capturing the pointer.
+struct Drag {
+    source: Vec<u16>,
+    bar: isize,
+    start: POINT,
+    started: u64,
+    last_target: Vec<u16>,
+    last_bounds: RECT,
 }
 
 struct State {
@@ -81,8 +112,12 @@ struct State {
     /// Icon hover motion: 0 off, 1 magnify, 2 lift, 3 quick pop.
     hover_mode: u32,
     wheel_cycle: bool,
-    /// App window that receives wheel notches (`proto::WBC1`), or 0.
+    /// App window that receives stack hover, drops (`proto::WBD1`) and wheel notches (`proto::WBC1`), or 0.
     receiver: isize,
+    /// AppId groups from `proto::WBS1`; empty until the app sends them.
+    groups: Vec<proto::StackGroup>,
+    hovered: Option<Hovered>,
+    drag: Option<Drag>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -95,6 +130,11 @@ static STATE: Mutex<State> = Mutex::new(State {
         keep_pinned: 0,
         accent_state: 0,
         accent_color: 0,
+        stack_ranges: 0,
+        identity_mask: 0,
+        reveal_stacks: false,
+        pointer_on_bar: true,
+        collapse_stacks: false,
     },
     monitors: Vec::new(),
     owners: Vec::new(),
@@ -103,6 +143,9 @@ static STATE: Mutex<State> = Mutex::new(State {
     hover_mode: 0,
     wheel_cycle: false,
     receiver: 0,
+    groups: Vec::new(),
+    hovered: None,
+    drag: None,
 });
 
 impl State {
@@ -124,6 +167,38 @@ impl State {
             .find(|c| c.taskbar == owner)
             .copied()
             .unwrap_or(self.global)
+    }
+
+    /// Forgets the hovered stack; returns the leave notice to post once the lock is released.
+    fn take_hover(&mut self) -> Option<StackHover> {
+        let hovered = self.hovered.take()?;
+        Some(StackHover {
+            receiver: self.receiver,
+            taskbar: self.owner(hovered.root),
+            slot: hovered.slot,
+        })
+    }
+}
+
+/// A `proto::MSG_STACK_HOVER` notice for the app.
+struct StackHover {
+    receiver: isize,
+    taskbar: isize,
+    slot: u32,
+}
+
+impl StackHover {
+    fn post(&self, entered: bool, clicked: bool) {
+        if self.receiver != 0 && self.slot < 4 {
+            unsafe {
+                let _ = PostMessageW(
+                    self.receiver as HWND,
+                    proto::MSG_STACK_HOVER,
+                    self.taskbar as usize,
+                    proto::stack_hover(self.slot, entered, clicked),
+                );
+            }
+        }
     }
 }
 
@@ -185,8 +260,42 @@ struct Pinned {
     parent: usize,
     queue: DispatcherQueue,
     root: usize,
-    hidden_by_us: Mutex<bool>,
+    /// Taskbar AppId without the `Appid: ` prefix, stable across reorder and open/close; empty
+    /// when the button has none.
+    app_id: Vec<u16>,
+    /// Stack slot from the last `apply_pinned`, -1 for none. Read by the pointer handlers.
+    stack: AtomicI32,
+    /// Explorer can route a move to both the folder tile and the button: one shared throttle.
+    last_stack_move_ms: AtomicU64,
+    ui: Mutex<PinnedUi>,
     motion: Mutex<Motion>,
+}
+
+/// UI thread only.
+#[derive(Default)]
+struct PinnedUi {
+    hidden_by_us: bool,
+    /// Count badge or folder tile on the anchor's `IconPanel`.
+    badge: Option<UiWeak<Border>>,
+    /// The badge is a folder tile (identity stack) rather than a count.
+    folder_tile: bool,
+}
+
+impl Pinned {
+    fn stack_slot(&self) -> Option<u32> {
+        u32::try_from(self.stack.load(Ordering::Relaxed)).ok()
+    }
+
+    /// Hover notice for this button's stack, or `None` outside a stack.
+    fn stack_hover(&self) -> Option<StackHover> {
+        let slot = self.stack_slot()?;
+        let state = lock(&STATE);
+        Some(StackHover {
+            receiver: state.receiver,
+            taskbar: state.owner(self.root),
+            slot,
+        })
+    }
 }
 
 fn set_visibility(button: &FrameworkElement, visibility: Visibility) -> windows_core::Result<()> {
@@ -353,6 +462,14 @@ fn refresh(root: Option<usize>) {
     }
 }
 
+fn refresh_pinned() {
+    let pinned = lock(&STATE).pinned.clone();
+    for button in pinned {
+        let queue = button.queue.clone();
+        enqueue(&queue, move || apply_pinned(&button));
+    }
+}
+
 /// XAML brushes from Explorer's own factories. AcrylicBrush is composable: create it with no outer object.
 fn new_acrylic() -> windows_core::Result<AcrylicBrush> {
     let factory = windows_core::factory::<AcrylicBrush, IAcrylicBrushFactory>()?;
@@ -513,17 +630,25 @@ fn pinned_only(states: &VisualStateGroup) -> bool {
         .is_ok_and(|name| name == "NoRunningIndicator")
 }
 
-fn apply_pinned(item: &Pinned) {
+fn apply_pinned(item: &Arc<Pinned>) {
     let (Some(button), Some(states)) = (item.button.get(), item.states.get()) else {
         return;
     };
-    let Ok(mut hidden_by_us) = item.hidden_by_us.try_lock() else {
+    let Ok(mut ui) = item.ui.try_lock() else {
         return;
     };
-    let (config, siblings) = {
+    let (config, groups, hovered, siblings) = {
         let state = lock(&STATE);
         let config = state.config(item.root);
-        let siblings: Vec<_> = if config.hide_pinned && config.keep_pinned > 0 {
+        let groups = if config.identity_mask != 0 {
+            state.groups.clone()
+        } else {
+            Vec::new()
+        };
+        let siblings: Vec<_> = if (config.hide_pinned && config.keep_pinned > 0)
+            || config.stack_ranges != 0
+            || config.identity_mask != 0
+        {
             state
                 .pinned
                 .iter()
@@ -533,33 +658,65 @@ fn apply_pinned(item: &Pinned) {
         } else {
             Vec::new()
         };
-        (config, siblings)
+        let hovered = state.hovered.as_ref().map(|h| (h.slot, h.parent));
+        (config, groups, hovered, siblings)
     };
-    let should_hide = config.hide_pinned
-        && pinned_only(&states)
-        && pinned_before(&button, &siblings) >= config.keep_pinned;
-    if should_hide && !*hidden_by_us {
-        *hidden_by_us = true;
+    let pinned_only = pinned_only(&states);
+    let (position, pinned_before) = position_in_row(&button, &siblings);
+    let mut stack = position
+        .filter(|_| config.collapse_stacks)
+        .and_then(|position| stacks::stack_for_position(position, config.stack_ranges));
+    if config.collapse_stacks && config.identity_mask != 0 && !item.app_id.is_empty() {
+        let present: Vec<&[u16]> = siblings
+            .iter()
+            .filter(|s| s.button.get().is_some())
+            .map(|s| s.app_id.as_slice())
+            .collect();
+        if let Some(identity) =
+            stacks::identity_stack(&groups, config.identity_mask, &item.app_id, &present)
+        {
+            stack = Some(identity);
+        }
+    }
+    item.stack
+        .store(stack.map_or(-1, |s| s.slot as i32), Ordering::Relaxed);
+    // Identity stacks open their compact folder popup on hover. Alt still reveals native buttons
+    // for keyboard users and as a safe fallback.
+    let expanded = config.reveal_stacks
+        || stack.is_some_and(|s| {
+            !s.identity && config.pointer_on_bar && hovered == Some((s.slot, item.parent))
+        });
+    let on_demand = config.hide_pinned && pinned_only && pinned_before >= config.keep_pinned;
+    let should_hide = stacks::should_hide(on_demand, pinned_only, stack, expanded);
+    // The badge is part of the native icon panel, so it needs no separate window or timer.
+    let _ = update_badge(item, &mut ui, stack, expanded, &groups);
+    if should_hide && !ui.hidden_by_us {
+        hover(item, Some(false));
+        ui.hidden_by_us = true;
         let _ = set_visibility(&button, COLLAPSED);
-    } else if !should_hide && *hidden_by_us {
-        *hidden_by_us = false;
+    } else if !should_hide && ui.hidden_by_us {
+        ui.hidden_by_us = false;
         let _ = set_visibility(&button, VISIBLE);
     }
 }
 
-/// Pinned-only buttons left of `button`, in visual order.
-fn pinned_before(button: &FrameworkElement, siblings: &[Arc<Pinned>]) -> u32 {
+/// Tracked buttons left of `button` in visual order (`None` if it is not in its parent), and how
+/// many of them are pinned-only.
+fn position_in_row(button: &FrameworkElement, siblings: &[Arc<Pinned>]) -> (Option<u32>, u32) {
+    let mut position = 0;
+    let mut before = 0;
     if siblings.is_empty() {
-        return 0;
+        return (None, 0);
     }
-    let Ok(object) = button.cast::<DependencyObject>() else {
-        return 0;
-    };
-    let Some(panel) = parent(&object) else {
-        return 0;
+    let Some(panel) = button
+        .cast::<DependencyObject>()
+        .ok()
+        .as_ref()
+        .and_then(parent)
+    else {
+        return (None, 0);
     };
     let count = VisualTreeHelper::GetChildrenCount(&panel).unwrap_or(0);
-    let mut before = 0;
     for index in 0..count {
         let Ok(child) =
             VisualTreeHelper::GetChild(&panel, index).and_then(|c| c.cast::<FrameworkElement>())
@@ -567,19 +724,81 @@ fn pinned_before(button: &FrameworkElement, siblings: &[Arc<Pinned>]) -> u32 {
             continue;
         };
         if child == *button {
-            break;
+            return (Some(position), before);
         }
-        let sibling = siblings
+        let Some(sibling) = siblings
             .iter()
-            .find(|s| s.button.get().as_ref() == Some(&child));
+            .find(|s| s.button.get().as_ref() == Some(&child))
+        else {
+            continue;
+        };
+        position += 1;
         if sibling
-            .and_then(|s| s.states.get())
+            .states
+            .get()
             .is_some_and(|states| pinned_only(&states))
         {
             before += 1;
         }
     }
-    before
+    (None, before)
+}
+
+/// Shows, updates or hides the count badge or folder tile on a stack anchor.
+fn update_badge(
+    item: &Arc<Pinned>,
+    ui: &mut PinnedUi,
+    stack: Option<Stack>,
+    expanded: bool,
+    groups: &[proto::StackGroup],
+) -> windows_core::Result<()> {
+    let anchor = stack.filter(|s| s.anchor);
+    let mut badge = ui.badge.as_ref().and_then(UiWeak::get);
+    if let (Some(old), Some(anchor)) = (&badge, anchor)
+        && ui.folder_tile != anchor.identity
+    {
+        if let Some(panel) = item.panel.get() {
+            let children = panel.cast::<Panel>()?.Children()?;
+            let mut index = 0;
+            if children.IndexOf(&old.cast::<UIElement>()?, &mut index)? {
+                children.RemoveAt(index)?;
+            }
+        }
+        badge = None;
+        ui.badge = None;
+    }
+    if badge.is_none()
+        && let Some(anchor) = anchor
+        && let Some(panel) = item.panel.get()
+        && panel.cast::<Grid>().is_ok()
+        && let Ok(panel) = panel.cast::<Panel>()
+    {
+        let created = stacks::build_badge(anchor.identity)?;
+        if anchor.identity {
+            watch_folder_tile(&created.cast()?, item);
+        }
+        panel.Children()?.Append(&created.cast::<UIElement>()?)?;
+        ui.badge = UiWeak::new(&created);
+        ui.folder_tile = anchor.identity;
+        badge = Some(created);
+    }
+    let Some(badge) = badge else {
+        return Ok(());
+    };
+    let visible = anchor.is_some_and(|a| a.identity || !expanded);
+    badge
+        .cast::<UIElement>()?
+        .SetVisibility(if visible { VISIBLE } else { COLLAPSED })?;
+    match anchor {
+        Some(anchor) if anchor.identity => {
+            let (color, glyphs) = groups
+                .get(anchor.slot as usize)
+                .map_or((0, [0; 4]), |g| (g.color, g.glyphs));
+            stacks::paint_folder(&badge, color, glyphs, anchor.size)
+        }
+        Some(anchor) => stacks::paint_count(&badge, anchor.size),
+        None => Ok(()),
+    }
 }
 
 /// Matches `Taskbar.TaskbarBackground > Grid > Rectangle#BackgroundFill / #BackgroundStroke`.
@@ -746,7 +965,10 @@ fn track_pinned(diag: &IXamlDiagnostics, handle: InstanceHandle) {
                 parent: parent_identity,
                 queue,
                 root: root_identity(&ui),
-                hidden_by_us: Mutex::new(false),
+                app_id: app_id(&button),
+                stack: AtomicI32::new(-1),
+                last_stack_move_ms: AtomicU64::new(0),
+                ui: Mutex::new(PinnedUi::default()),
                 motion: Mutex::new(Motion::default()),
             });
             let owner = owner_from_element(&ui);
@@ -760,10 +982,14 @@ fn track_pinned(diag: &IXamlDiagnostics, handle: InstanceHandle) {
             if remember_owner(item.root, owner) {
                 refresh(Some(item.root));
             }
-            let target = item.clone();
-            if let Ok(revoker) =
-                group.CurrentStateChanged(move |_, _| guard((), || apply_pinned(&target)))
-            {
+            let target = Arc::downgrade(&item);
+            if let Ok(revoker) = group.CurrentStateChanged(move |_, _| {
+                guard((), || {
+                    if let Some(target) = target.upgrade() {
+                        apply_pinned(&target);
+                    }
+                })
+            }) {
                 // Dropping the revoker would remove the handler; Explorer owns the element's lifetime.
                 core::mem::forget(revoker);
             }
@@ -777,8 +1003,16 @@ fn track_pinned(diag: &IXamlDiagnostics, handle: InstanceHandle) {
 pub(crate) fn on_removed(handle: InstanceHandle) {
     let mut roots = Vec::new();
     let mut removed = Vec::new();
+    let mut leave = None;
     {
         let mut state = lock(&STATE);
+        let hovered = state.hovered.as_ref().map(|h| (h.slot, h.parent));
+        if state.pinned.iter().any(|p| {
+            p.handle == handle
+                && hovered.is_some_and(|h| Some(h) == p.stack_slot().map(|s| (s, p.parent)))
+        }) {
+            leave = state.take_hover();
+        }
         state.items.retain(|item| {
             let keep = item.handle != handle;
             if !keep {
@@ -804,8 +1038,11 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
             items.iter().any(|i| i.root == *root) || pinned.iter().any(|p| p.root == *root)
         });
     }
+    if let Some(leave) = leave {
+        leave.post(false, false);
+    }
     for item in removed {
-        if item.hidden_by_us.try_lock().is_ok_and(|hidden| *hidden)
+        if item.ui.try_lock().is_ok_and(|ui| ui.hidden_by_us)
             && let Some(button) = item.button.get()
         {
             let _ = set_visibility(&button, VISIBLE);
@@ -865,7 +1102,17 @@ pub(crate) fn on_message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> 
             } else {
                 0
             };
-            lock(&STATE).receiver = receiver;
+            let had_hover = {
+                let mut state = lock(&STATE);
+                // Explorer outlives winBar during updates. A new receiver must never inherit the
+                // previous process's hovered folder.
+                let had_hover = state.receiver != receiver && state.hovered.take().is_some();
+                state.receiver = receiver;
+                had_hover
+            };
+            if had_hover {
+                refresh_pinned();
+            }
             Some(LRESULT::from(receiver != 0))
         }
         proto::MSG_HOVER_MOTION => {
@@ -888,8 +1135,35 @@ pub(crate) fn on_message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> 
             lock(&STATE).wheel_cycle = w != 0;
             Some(1)
         }
-        // App stacks are not part of the Rust core yet: accept and ignore.
-        proto::MSG_STACKS => Some(1),
+        proto::MSG_STACKS => {
+            let (count, leave) = {
+                let mut state = lock(&STATE);
+                let root = state.hovered.as_ref().map_or(0, |h| h.root);
+                let previous = state.config(root);
+                state.global.stack_ranges = stacks::sanitize_spans(w as u64);
+                state.global.identity_mask = ((l as u32) >> 3) & 15;
+                state.global.reveal_stacks = l & 1 != 0;
+                state.global.collapse_stacks = l & 4 != 0;
+                let effective = state.config(root);
+                let owner = state.owner(root);
+                let uses_global = !state.monitors.iter().any(|c| c.taskbar == owner);
+                let leave = if effective.stack_ranges != previous.stack_ranges
+                    || effective.identity_mask != previous.identity_mask
+                    || effective.collapse_stacks != previous.collapse_stacks
+                    || (uses_global && l & 2 == 0)
+                {
+                    state.take_hover()
+                } else {
+                    None
+                };
+                (state.pinned.len(), leave)
+            };
+            if let Some(leave) = leave {
+                leave.post(false, false);
+            }
+            refresh_pinned();
+            Some(count as LRESULT)
+        }
         0x004A => Some(on_copy_data(l)),
         _ => None,
     }
@@ -912,37 +1186,434 @@ impl windows_core::RuntimeType for AgileHandler {
         <PointerEventHandler as windows_core::RuntimeType>::SIGNATURE;
 }
 
-/// Hover springs and wheel notches on an app button. Explorer may class-handle wheel input
-/// before ordinary subscribers, so the wheel handler also sees handled events.
-// The generated PointerEntered/PointerExited event helpers do not compile across modules
-// (windows-bindgen 0.101), so all three go through AddHandler.
-fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
-    let events = [
-        (UIElement::PointerEnteredEvent(), Some(true)),
-        (UIElement::PointerExitedEvent(), Some(false)),
-        (UIElement::PointerWheelChangedEvent(), None),
-    ];
-    for (event, entered) in events {
-        let Ok(event) = event else { continue };
-        let target = item.clone();
-        let handler = PointerEventHandler::new(move |_, args| {
-            guard((), || match entered {
-                Some(entered) => hover(&target, Some(entered)),
-                None => {
-                    if let Ok(args) = args.ok() {
-                        on_wheel(&target, args);
-                    }
-                }
-            });
+/// Subscribes `f` to a routed pointer event of `element`. The handler holds `item` weakly: a
+/// button Explorer recycles for a new `IconPanel` must not keep acting for the removed one.
+// The generated event helpers do not compile across modules (windows-bindgen 0.101), so every
+// pointer event goes through AddHandler.
+fn on_pointer(
+    element: &UIElement,
+    event: windows_core::Result<RoutedEvent>,
+    handled_too: bool,
+    item: &Arc<Pinned>,
+    f: impl Fn(&Arc<Pinned>, &PointerRoutedEventArgs) + Send + Sync + 'static,
+) {
+    let Ok(event) = event else { return };
+    let target = Arc::downgrade(item);
+    let handler = PointerEventHandler::new(move |_, args| {
+        guard((), || {
+            if let (Some(target), Ok(args)) = (target.upgrade(), args.ok()) {
+                f(&target, args);
+            }
         });
-        let Ok(boxed) =
-            windows_reference::IReference::from(AgileHandler(handler)).cast::<IInspectable>()
-        else {
-            continue;
-        };
-        let _ = button.AddHandler(&event, &boxed, entered.is_none());
+    });
+    if let Ok(boxed) =
+        windows_reference::IReference::from(AgileHandler(handler)).cast::<IInspectable>()
+    {
+        let _ = element.AddHandler(&event, &boxed, handled_too);
     }
 }
+
+/// Hover springs, wheel notches, stack hover and drags on an app button. Explorer may
+/// class-handle press, move and wheel input before ordinary subscribers, so those handlers also
+/// see handled events.
+fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
+    // Keep the drag origin even when a folder tile owns the press.
+    on_pointer(
+        button,
+        UIElement::PointerPressedEvent(),
+        true,
+        item,
+        |item, _| {
+            begin_drag(item);
+        },
+    );
+    on_pointer(
+        button,
+        UIElement::PointerReleasedEvent(),
+        false,
+        item,
+        |item, _| {
+            finish_drag(item);
+        },
+    );
+    on_pointer(
+        button,
+        UIElement::PointerWheelChangedEvent(),
+        true,
+        item,
+        on_wheel,
+    );
+    on_pointer(
+        button,
+        UIElement::PointerEnteredEvent(),
+        false,
+        item,
+        |item, _| {
+            remember_drag_target(item);
+            hover(item, Some(true));
+            if dragging() {
+                return;
+            }
+            let Some(slot) = item.stack_slot() else {
+                return;
+            };
+            let (previous, current) = {
+                let mut state = lock(&STATE);
+                if state
+                    .hovered
+                    .as_ref()
+                    .is_some_and(|h| h.slot == slot && h.parent == item.parent)
+                {
+                    return;
+                }
+                let previous = state.take_hover();
+                state.hovered = Some(Hovered {
+                    slot,
+                    parent: item.parent,
+                    root: item.root,
+                });
+                let current = StackHover {
+                    receiver: state.receiver,
+                    taskbar: state.owner(item.root),
+                    slot,
+                };
+                (previous, current)
+            };
+            if let Some(previous) = previous {
+                previous.post(false, false);
+            }
+            current.post(true, false);
+            refresh_pinned();
+        },
+    );
+    // Explorer may keep the pointer inside the same button while winBar restarts, so no new
+    // PointerEntered arrives. Handled moves are a bounded fallback, only over a stack member and
+    // without suppressing Explorer's drag.
+    on_pointer(
+        button,
+        UIElement::PointerMovedEvent(),
+        true,
+        item,
+        |item, _| {
+            if item.stack_slot().is_none() || dragging() || !move_due(item) {
+                return;
+            }
+            if let Some(notice) = item.stack_hover() {
+                notice.post(true, false);
+            }
+        },
+    );
+    on_pointer(
+        button,
+        UIElement::PointerExitedEvent(),
+        false,
+        item,
+        |item, _| {
+            hover(item, Some(false));
+            let Some(slot) = item.stack_slot() else {
+                return;
+            };
+            let hovered = lock(&STATE)
+                .hovered
+                .as_ref()
+                .is_some_and(|h| h.slot == slot && h.parent == item.parent);
+            if hovered && let Some(notice) = item.stack_hover() {
+                notice.post(false, false);
+            }
+        },
+    );
+}
+
+/// The folder tile owns hover and click, so Explorer neither opens the anchor app nor covers the
+/// folder with its thumbnail. Right-click stays native.
+fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
+    on_pointer(
+        tile,
+        UIElement::PointerEnteredEvent(),
+        false,
+        item,
+        |item, args| {
+            let _ = args.SetHandled(true);
+            if item.stack_slot().is_none() {
+                return;
+            }
+            hover(item, Some(true));
+            if stacks::primary_button_down() {
+                remember_drag_target(item);
+                if lock(&STATE).drag.is_some() {
+                    return;
+                }
+            }
+            if let Some(notice) = item.stack_hover() {
+                notice.post(true, false);
+            }
+        },
+    );
+    // Windows 11 sometimes routes the first enter to the task button underneath. A move over the
+    // visible folder still opens it.
+    on_pointer(
+        tile,
+        UIElement::PointerMovedEvent(),
+        false,
+        item,
+        |item, args| {
+            let _ = args.SetHandled(true);
+            if item.stack_slot().is_none() {
+                return;
+            }
+            if stacks::primary_button_down() {
+                if lock(&STATE).drag.is_none() {
+                    begin_drag(item);
+                }
+                if lock(&STATE).drag.is_some() {
+                    return;
+                }
+            }
+            if move_due(item)
+                && let Some(notice) = item.stack_hover()
+            {
+                notice.post(true, false);
+            }
+        },
+    );
+    on_pointer(
+        tile,
+        UIElement::PointerExitedEvent(),
+        false,
+        item,
+        |item, args| {
+            let _ = args.SetHandled(true);
+            hover(item, Some(false));
+            if item.stack_slot().is_none() {
+                return;
+            }
+            if stacks::primary_button_down() && lock(&STATE).drag.is_none() {
+                begin_drag(item);
+            }
+            if let Some(notice) = item.stack_hover() {
+                notice.post(false, false);
+            }
+        },
+    );
+    on_pointer(
+        tile,
+        UIElement::PointerPressedEvent(),
+        false,
+        item,
+        |item, args| {
+            if !stacks::primary_button_down() {
+                return;
+            }
+            let _ = args.SetHandled(true);
+            if item.stack_slot().is_none() {
+                return;
+            }
+            begin_drag(item);
+            if let Some(notice) = item.stack_hover() {
+                notice.post(false, false);
+            }
+        },
+    );
+    on_pointer(
+        tile,
+        UIElement::PointerReleasedEvent(),
+        false,
+        item,
+        |item, args| {
+            let _ = args.SetHandled(true);
+            if finish_drag(item) {
+                return;
+            }
+            if let Some(notice) = item.stack_hover() {
+                notice.post(true, true);
+            }
+        },
+    );
+}
+
+/// At most one stack hover notice per 80 ms from pointer moves.
+fn move_due(item: &Pinned) -> bool {
+    let now = unsafe { GetTickCount64() };
+    let last = item.last_stack_move_ms.load(Ordering::Relaxed);
+    if now.wrapping_sub(last) < 80 {
+        return false;
+    }
+    item.last_stack_move_ms.store(now, Ordering::Relaxed);
+    true
+}
+
+/// An icon drag is in progress: stack hover must not open a folder under it.
+fn dragging() -> bool {
+    stacks::primary_button_down() && lock(&STATE).drag.is_some()
+}
+
+fn taskbar_at(point: POINT) -> isize {
+    let mut found = 0;
+    for bar in taskbars() {
+        let mut bounds = RECT::default();
+        if unsafe {
+            GetWindowRect(bar, &mut bounds).as_bool() && PtInRect(&bounds, point).as_bool()
+        } {
+            found = if found == 0 { bar as isize } else { AMBIGUOUS };
+        }
+    }
+    found
+}
+
+fn cursor() -> Option<POINT> {
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point) }
+        .as_bool()
+        .then_some(point)
+}
+
+fn same_monitor(point: POINT, bar: isize) -> bool {
+    unsafe {
+        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONULL as u32);
+        !monitor.is_null()
+            && monitor == MonitorFromWindow(bar as HWND, MONITOR_DEFAULTTONEAREST as u32)
+    }
+}
+
+/// Screen bounds of a button from its automation peer.
+fn bounds(button: &FrameworkElement) -> Option<RECT> {
+    let rect = FrameworkElementAutomationPeer::CreatePeerForElement(button)
+        .and_then(|peer| peer.GetBoundingRectangle())
+        .ok()
+        .filter(usable)?;
+    Some(RECT {
+        left: rect.x as i32,
+        top: rect.y as i32,
+        right: (rect.x + rect.width) as i32,
+        bottom: (rect.y + rect.height) as i32,
+    })
+}
+
+fn begin_drag(item: &Pinned) -> bool {
+    if item.app_id.is_empty() || !stacks::primary_button_down() {
+        return false;
+    }
+    let Some(point) = cursor() else {
+        return false;
+    };
+    let mut bar = lock(&STATE).owner(item.root);
+    if bar == 0 {
+        bar = item
+            .button
+            .get()
+            .and_then(|b| b.cast::<UIElement>().ok())
+            .map_or(0, |b| owner_from_element(&b));
+    }
+    if bar == 0 {
+        bar = taskbar_at(point);
+    }
+    if bar == 0 || bar == AMBIGUOUS {
+        return false;
+    }
+    lock(&STATE).drag = Some(Drag {
+        source: item.app_id.clone(),
+        bar,
+        start: point,
+        started: unsafe { GetTickCount64() },
+        last_target: Vec::new(),
+        last_bounds: RECT::default(),
+    });
+    true
+}
+
+/// Remembers the button the drag passed over last, for a drop that lands between icons.
+fn remember_drag_target(item: &Pinned) {
+    if item.app_id.is_empty() || !stacks::primary_button_down() {
+        return;
+    }
+    let Some(target) = item.button.get().as_ref().and_then(bounds) else {
+        return;
+    };
+    let center = POINT {
+        x: (target.left + target.right) / 2,
+        y: (target.top + target.bottom) / 2,
+    };
+    let mut state = lock(&STATE);
+    if let Some(drag) = &mut state.drag
+        && !proto::same_id(&drag.source, &item.app_id)
+        && unsafe { IsWindow(drag.bar as HWND) }.as_bool()
+        && same_monitor(center, drag.bar)
+    {
+        drag.last_target = item.app_id.clone();
+        drag.last_bounds = target;
+    }
+}
+
+/// Ends an observed drag. Returns true when the release belonged to a drag (moved at least
+/// 24 px), so it must not count as a click. Only a drop on the same taskbar is reported.
+fn finish_drag(released: &Pinned) -> bool {
+    let Some(point) = cursor() else {
+        return false;
+    };
+    let (drag, receiver) = {
+        let mut state = lock(&STATE);
+        let Some(drag) = state.drag.take() else {
+            return false;
+        };
+        (drag, state.receiver)
+    };
+    let (dx, dy) = (
+        i64::from(point.x) - i64::from(drag.start.x),
+        i64::from(point.y) - i64::from(drag.start.y),
+    );
+    if dx * dx + dy * dy < 24 * 24 {
+        return false;
+    }
+    // Explorer's auto-hide HWND can stay offscreen while its XAML icon is visible on the display.
+    // Compare monitors, then require a real icon hit.
+    if !unsafe { IsWindow(drag.bar as HWND) }.as_bool()
+        || !same_monitor(point, drag.bar)
+        || receiver == 0
+        || !unsafe { IsWindow(receiver as HWND) }.as_bool()
+        || unsafe { GetTickCount64() }.wrapping_sub(drag.started) > 5000
+    {
+        return true;
+    }
+    let inside = |r: &RECT, x: i32, y: i32| {
+        r.right > r.left
+            && r.bottom > r.top
+            && point.x >= r.left - x
+            && point.x < r.right + x
+            && point.y >= r.top - y
+            && point.y < r.bottom + y
+    };
+    let mut target = Vec::new();
+    if !released.app_id.is_empty() && !proto::same_id(&released.app_id, &drag.source) {
+        let hit = released.button.get().filter(|b| {
+            b.cast::<UIElement>()
+                .and_then(|b| b.Visibility())
+                .is_ok_and(|v| v == VISIBLE)
+        });
+        if hit
+            .as_ref()
+            .and_then(bounds)
+            .is_some_and(|r| inside(&r, 0, 0))
+        {
+            target = released.app_id.clone();
+        }
+    }
+    if target.is_empty() && inside(&drag.last_bounds, 80, 30) {
+        target = drag.last_target;
+    }
+    // The app gets one last bounded UI Automation hit test if the target is still unknown.
+    let drop = proto::Drop {
+        taskbar: drag.bar as u64,
+        start: Some((drag.start.x, drag.start.y)),
+        point: (point.x, point.y),
+        source: drag.source,
+        target,
+    };
+    if let Some(payload) = proto::encode_drop(&drop) {
+        motion::send_copy_data(receiver, None, proto::WBD1, payload);
+    }
+    true
+}
+
 /// `hovering: None` re-applies the last pointer state, after the hover mode changed.
 fn hover(item: &Pinned, hovering: Option<bool>) {
     let mode = lock(&STATE).hover_mode;
@@ -953,7 +1624,10 @@ fn hover(item: &Pinned, hovering: Option<bool>) {
     motion::hover(&panel, &mut state, mode, hovering);
 }
 
-fn on_wheel(item: &Pinned, args: &PointerRoutedEventArgs) {
+fn on_wheel(item: &Arc<Pinned>, args: &PointerRoutedEventArgs) {
+    if item.app_id.is_empty() || item.stack_slot().is_some() {
+        return;
+    }
     let (receiver, taskbar) = {
         let state = lock(&STATE);
         if !state.wheel_cycle {
@@ -981,15 +1655,11 @@ fn on_wheel(item: &Pinned, args: &PointerRoutedEventArgs) {
     if delta == 0 {
         return;
     }
-    let app_id = state.app_id.get_or_insert_with(|| app_id(&button)).clone();
-    if app_id.is_empty() {
-        return;
-    }
     let Some(step) = motion::wheel_step(&mut state, delta, unsafe { GetTickCount64() }) else {
         return;
     };
     let _ = args.SetHandled(true);
-    motion::post_window_cycle(receiver, taskbar, app_id, step);
+    motion::post_window_cycle(receiver, taskbar, item.app_id.clone(), step);
 }
 
 /// Taskbar AppId from the button's automation id `Appid: <id>`; stable across reorder and
@@ -1074,11 +1744,19 @@ fn on_copy_data(l: LPARAM) -> LRESULT {
         return 0;
     }
     let data = unsafe { &*data };
-    if data.dwData != proto::WBM6 || data.lpData.is_null() {
+    if data.lpData.is_null() {
         return 0;
     }
     let bytes =
         unsafe { core::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize) };
+    match data.dwData {
+        proto::WBM6 => on_monitors(bytes),
+        proto::WBS1 => on_groups(bytes),
+        _ => 0,
+    }
+}
+
+fn on_monitors(bytes: &[u8]) -> LRESULT {
     let Some(entries) = proto::decode(bytes) else {
         return 0;
     };
@@ -1088,7 +1766,7 @@ fn on_copy_data(l: LPARAM) -> LRESULT {
     {
         return 0;
     }
-    let monitors = entries
+    let monitors: Vec<Config> = entries
         .iter()
         .map(|e| Config {
             taskbar: e.taskbar as isize,
@@ -1098,9 +1776,51 @@ fn on_copy_data(l: LPARAM) -> LRESULT {
             keep_pinned: e.keep_pinned,
             accent_state: e.accent_state,
             accent_color: e.accent_color,
+            stack_ranges: stacks::sanitize_spans(e.stack_ranges),
+            identity_mask: e.identity_mask,
+            reveal_stacks: e.flags & proto::FLAG_REVEAL_STACKS != 0,
+            pointer_on_bar: e.flags & proto::FLAG_POINTER != 0,
+            collapse_stacks: e.flags & proto::FLAG_COLLAPSE_STACKS != 0,
         })
         .collect();
-    lock(&STATE).monitors = monitors;
+    let leave = {
+        let mut state = lock(&STATE);
+        let root = state.hovered.as_ref().map_or(0, |h| h.root);
+        let previous = state.config(root);
+        let cleared = monitors.is_empty();
+        state.monitors = monitors;
+        let effective = state.config(root);
+        if cleared
+            || !effective.pointer_on_bar
+            || !effective.collapse_stacks
+            || (effective.stack_ranges == 0 && effective.identity_mask == 0)
+            || effective.stack_ranges != previous.stack_ranges
+            || effective.identity_mask != previous.identity_mask
+        {
+            state.take_hover()
+        } else {
+            None
+        }
+    };
+    if let Some(leave) = leave {
+        leave.post(false, false);
+    }
+    refresh(None);
+    1
+}
+
+fn on_groups(bytes: &[u8]) -> LRESULT {
+    let Some(groups) = proto::decode_stacks(bytes) else {
+        return 0;
+    };
+    let leave = {
+        let mut state = lock(&STATE);
+        state.groups = groups.into();
+        state.take_hover()
+    };
+    if let Some(leave) = leave {
+        leave.post(false, false);
+    }
     refresh(None);
     1
 }
@@ -1113,6 +1833,9 @@ pub(crate) fn restore_all() {
         state.hover_mode = 0;
         state.wheel_cycle = false;
         state.monitors.clear();
+        state.groups.clear();
+        state.hovered = None;
+        state.drag = None;
         (state.items.clone(), state.pinned.clone())
     };
     for item in items {
@@ -1129,12 +1852,19 @@ pub(crate) fn restore_all() {
         let queue = item.queue.clone();
         let _ = queue.TryEnqueue(&DispatcherQueueHandler::new(move || {
             let _ = std::panic::catch_unwind(|| {
-                if let (Some(button), Ok(mut hidden)) =
-                    (item.button.get(), item.hidden_by_us.try_lock())
-                    && *hidden
-                {
-                    *hidden = false;
-                    let _ = set_visibility(&button, VISIBLE);
+                if let Ok(mut ui) = item.ui.try_lock() {
+                    if let Some(button) = item.button.get()
+                        && ui.hidden_by_us
+                    {
+                        ui.hidden_by_us = false;
+                        let _ = set_visibility(&button, VISIBLE);
+                    }
+                    // A dormant folder tile would still cover the anchor app.
+                    if let Some(badge) = ui.badge.as_ref().and_then(UiWeak::get) {
+                        let _ = badge
+                            .cast::<UIElement>()
+                            .and_then(|b| b.SetVisibility(COLLAPSED));
+                    }
                 }
                 if let (Some(panel), Ok(mut state)) = (item.panel.get(), item.motion.try_lock()) {
                     let hovering = state.hovering;

@@ -71,9 +71,8 @@ scene rules, tray modes and translations. New German UI text fails the test unti
 ## Rust core (in progress, not released)
 
 `rust/` holds a Rust rebuild of the core: taskbar styles, tray visibility, pinned hiding, themes and
-`MonitorLayouts`, motion, hotkeys, hidden apps, profiles, the styled clock, the Alt capsule and the media rail, driven
-by the same `settings.json`. It has no settings window, updater, app stacks or
-scenes yet, so the C# build stays the shipped app until parity. Read `rust/AGENTS.md` before changing anything in
+`MonitorLayouts`, motion, hotkeys, hidden apps, profiles, the styled clock, the Alt capsule, the media rail, app folders
+and the folder shelf, driven by the same `settings.json`. It has no settings window, updater or scenes yet, so the C# build stays the shipped app until parity. Read `rust/AGENTS.md` before changing anything in
 `rust/`: architecture, DLL safety rules, live-test steps, release rules and the parity table. Publish the Rust build
 only as a GitHub pre-release with an asset not named `TaskbarTweaker.zip`, so the updater never installs it.
 

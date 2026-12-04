@@ -24,6 +24,7 @@ mod gfx;
 mod hider;
 mod media;
 mod settings;
+mod stacks;
 mod win;
 
 use bindings::*;
@@ -37,6 +38,8 @@ const WM_FOREGROUND: u32 = 0x8000 + 42;
 const WM_LOCATION: u32 = 0x8000 + 43;
 const WM_EXPLORER_SHOW: u32 = 0x8000 + 44;
 const WM_WHEEL_CYCLE: u32 = 0x8000 + 45;
+/// Posted to itself after a WBD1 drop, so Explorer's WM_COPYDATA returns at once.
+const WM_STACK_DROP: u32 = 0x8000 + 46;
 const WM_COPYDATA: u32 = 0x004A;
 const WM_INPUT: u32 = 0x00FF;
 const WM_DISPLAYCHANGE: u32 = 0x007E;
@@ -84,11 +87,13 @@ thread_local! {
     static APPLIED_NEEDS: Cell<Needs> = Cell::new(Needs::default());
     static LAST_MAXIMIZED: Cell<bool> = const { Cell::new(false) };
     static DISPLAY_RETRIES: Cell<u32> = const { Cell::new(0) };
-    static MESSAGES: Cell<(u32, u32, u32)> = const { Cell::new((0, 0, 0)) };
+    /// winBar.Exit, TaskbarCreated, SHELLHOOK, winBar.Folders.
+    static MESSAGES: Cell<(u32, u32, u32, u32)> = const { Cell::new((0, 0, 0, 0)) };
     static SHELL_HOOK: Cell<bool> = const { Cell::new(false) };
     /// Key of the hotkey that fired last, until it is released: ignores key repeat.
     static HOTKEY_HELD: Cell<u16> = const { Cell::new(0) };
     static PENDING_WHEEL: RefCell<Option<proto::Wheel>> = const { RefCell::new(None) };
+    static PENDING_DROP: RefCell<Option<proto::Drop>> = const { RefCell::new(None) };
 }
 
 fn register_message(name: &str) -> u32 {
@@ -103,9 +108,19 @@ fn main() {
         exit_running();
         return;
     }
-    if has("--folders") || args.first().is_some_and(|a| a == "--workspace") {
+    if has("--folders") {
+        // shortcut: the C# build shows the shelf from this process; here the running winBar does.
+        let running = win::find_window("winBar.Rust");
+        if running.is_null() {
+            message_box("Start winBar first, then open the folder shelf again.");
+        } else {
+            let _ = unsafe { PostMessageW(running, register_message("winBar.Folders"), 0, 0) };
+        }
+        return;
+    }
+    if args.first().is_some_and(|a| a == "--workspace") {
         message_box(
-            "This winBar function is not in the Rust build yet. Use the C# build for folders and workspaces.",
+            "This winBar function is not in the Rust build yet. Use the C# build for workspaces.",
         );
         return;
     }
@@ -211,6 +226,7 @@ fn run() {
         register_message("winBar.Exit"),
         register_message("TaskbarCreated"),
         register_message("SHELLHOOK"),
+        register_message("winBar.Folders"),
     ));
     // A hidden top-level window: message-only windows miss broadcasts (exit, TaskbarCreated, setting changes).
     let shell = unsafe {
@@ -503,9 +519,20 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "TaskbarTweaker";
 
 fn show_menu(shell: HWND) {
-    let Some((current, follow, lang, presentation, lens, focusing, profiles)) =
+    let Some((current, follow, lang, presentation, lens, focusing, profiles, stack_groups)) =
         ENGINE.with_borrow(|e| {
             e.as_ref().map(|e| {
+                let stack_groups: Vec<(usize, String)> = e
+                    .store
+                    .settings
+                    .app_stacks
+                    .groups
+                    .iter()
+                    .enumerate()
+                    .take(4)
+                    .filter(|(_, g)| g.enabled && !g.launch_paths.is_empty())
+                    .map(|(slot, g)| (slot, g.name.clone()))
+                    .collect();
                 (
                     e.store.theme_match().map(|t| t.id),
                     e.store.settings.follow_windows_theme,
@@ -514,6 +541,7 @@ fn show_menu(shell: HWND) {
                     e.store.settings.focus_lens,
                     e.focus_until.is_some(),
                     [e.store.profile(0).is_some(), e.store.profile(1).is_some()],
+                    stack_groups,
                 )
             })
         })
@@ -621,6 +649,21 @@ fn show_menu(shell: HWND) {
             profile_menu as usize,
             t(lang, "Profiles", "Profile", "Profil"),
         );
+        let stack_menu = CreatePopupMenu();
+        for (slot, name) in &stack_groups {
+            add(stack_menu, 0, MENU_STACK_LAUNCH + slot, name);
+        }
+        add(
+            menu,
+            0x10 | if stack_groups.is_empty() { 0x1 } else { 0 },
+            stack_menu as usize,
+            t(
+                lang,
+                "Launch app stack",
+                "App-Stapel starten",
+                "App-Stäpel starte",
+            ),
+        );
         add(menu, 0x800, 0, "");
         add(
             menu,
@@ -697,6 +740,79 @@ fn poll_overlays(shell: HWND) {
 }
 
 const MENU_POWER: usize = 230;
+const MENU_STACK_LAUNCH: usize = 240;
+const MENU_REMOVE: usize = 250;
+const MENU_WINDOW: usize = 300;
+
+/// Right-click on an app in a folder.
+fn remove_menu(shell: HWND, slot: usize, app_id: &str) {
+    let lang = current_language();
+    let menu = unsafe { CreatePopupMenu() };
+    add_item(
+        menu,
+        0,
+        MENU_REMOVE,
+        t(
+            lang,
+            "Remove from folder",
+            "Aus Ordner entfernen",
+            "Us em Ordner entferne",
+        ),
+    );
+    if popup(shell, menu) == MENU_REMOVE {
+        change_settings(shell, |e| e.remove_stack_member(slot, app_id));
+    }
+}
+
+/// Window overview of a folder app: its window titles.
+fn window_menu(shell: HWND, windows: &[(isize, String)]) {
+    let menu = unsafe { CreatePopupMenu() };
+    for (i, (_, title)) in windows.iter().enumerate().take(30) {
+        add_item(menu, 0, MENU_WINDOW + i, title);
+    }
+    let chosen = popup(shell, menu).checked_sub(MENU_WINDOW);
+    if let Some(&(window, _)) = chosen.and_then(|i| windows.get(i)) {
+        cycle::bring(window as HWND);
+    }
+}
+
+/// Tray menu "Launch app stack": starts every launch file of a group (`LaunchStack`).
+fn launch_stack(slot: usize) {
+    let (paths, lang) = ENGINE.with_borrow(|e| {
+        e.as_ref()
+            .and_then(|e| {
+                let s = &e.store.settings;
+                let group = s.app_stacks.groups.get(slot)?;
+                Some((group.launch_paths.clone(), language(&s.language)))
+            })
+            .unwrap_or((Vec::new(), Language::English))
+    });
+    let mut done: Vec<&String> = Vec::new();
+    let mut failed = 0;
+    for path in &paths {
+        if done.iter().any(|p| p.eq_ignore_ascii_case(path)) {
+            continue;
+        }
+        done.push(path);
+        if !stacks::launch_path(path) {
+            failed += 1;
+        }
+    }
+    if failed > 0 {
+        let text = match lang {
+            Language::English => {
+                format!("{failed} apps could not be started. Check the paths in the app stack.")
+            }
+            Language::German => format!(
+                "{failed} Apps konnten nicht gestartet werden. Prüfe die Pfade im App-Stapel."
+            ),
+            Language::Swiss => {
+                format!("{failed} Apps händ nöd chönne gstartet werde. Prüef d Pfäd im App-Stapel.")
+            }
+        };
+        message_box(&text);
+    }
+}
 
 /// A click on the Alt capsule.
 fn capsule_action(shell: HWND, action: capsule::Action) {
@@ -785,6 +901,9 @@ fn run_command(shell: HWND, command: usize) {
             }
         }
         MENU_PRESENTATION => toggle_presentation(shell),
+        id if (MENU_STACK_LAUNCH..MENU_STACK_LAUNCH + 4).contains(&id) => {
+            launch_stack(id - MENU_STACK_LAUNCH)
+        }
         MENU_FOCUS_LENS => change_settings(shell, |engine| {
             let lens = !engine.store.settings.focus_lens;
             engine.store.set("FocusLens", lens.into());
@@ -856,6 +975,16 @@ fn on_hotkey(shell: HWND, key: u16) {
         modifiers,
         key: u32::from(key),
     };
+    // Ctrl+Alt+F1-F12 open app folders.
+    if modifiers == 3 && (0x70..=0x7B).contains(&key) {
+        HOTKEY_HELD.set(key);
+        ENGINE.with_borrow_mut(|e| {
+            e.as_mut()
+                .map(|e| e.open_stack_shortcut(u32::from(key) - 0x6F))
+        });
+        poll_overlays(shell);
+        return;
+    }
     let action = ENGINE.with_borrow(|e| {
         e.as_ref()
             .and_then(|e| e.store.settings.shortcuts.iter().position(|c| *c == chord))
@@ -868,8 +997,11 @@ fn on_hotkey(shell: HWND, key: u16) {
             let _ = unsafe { PostMessageW(shell, WM_TRAY, 0, 0x007B) };
         }
         2 => toggle_presentation(shell),
+        1 => {
+            ENGINE.with_borrow_mut(|e| e.as_mut().map(Engine::toggle_shelf));
+            poll_overlays(shell);
+        }
         3 | 4 => apply_profile(shell, action - 3),
-        // Folder shelf: not in the Rust build yet (phase 5).
         _ => {}
     }
 }
@@ -942,9 +1074,22 @@ unsafe extern "system" fn window_proc(shell: HWND, message: u32, w: WPARAM, l: L
 }
 
 fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
-    let (exit, taskbar_created, shell_hook) = MESSAGES.get();
+    let (exit, taskbar_created, shell_hook, folders) = MESSAGES.get();
     match message {
         _ if message == exit && exit != 0 => exit_app(shell),
+        _ if message == folders && folders != 0 => {
+            ENGINE.with_borrow_mut(|e| e.as_mut().map(Engine::toggle_shelf));
+            poll_overlays(shell);
+        }
+        proto::MSG_STACK_HOVER => {
+            if let Some((slot, entered, clicked)) = proto::read_stack_hover(l) {
+                ENGINE.with_borrow_mut(|e| {
+                    e.as_mut()
+                        .map(|e| e.stack_hover(w as HWND, slot, entered, clicked))
+                });
+                poll_overlays(shell);
+            }
+        }
         _ if message == taskbar_created && taskbar_created != 0 => {
             ENGINE.with_borrow_mut(|e| e.as_mut().map(Engine::explorer_restarted));
             tray(shell, 0x0); // NIM_ADD: the old icon died with Explorer
@@ -971,6 +1116,11 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
                 } else if !down {
                     if HOTKEY_HELD.get() == key {
                         HOTKEY_HELD.set(0);
+                    }
+                } else if key == 0x1B {
+                    // Esc closes an open folder or the shelf.
+                    if ENGINE.with_borrow_mut(|e| e.as_mut().is_some_and(Engine::close_popup)) {
+                        poll_overlays(shell);
                     }
                 } else if HOTKEY_HELD.get() != key && !matches!(key, 0x10 | 0x11) {
                     on_hotkey(shell, key);
@@ -1006,20 +1156,39 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         engine::WM_INJECTED => refresh(shell, false),
         media::WM_MEDIA => poll_overlays(shell),
         gfx::WM_SURFACE_MOUSE => {
-            let action =
+            let followup =
                 ENGINE.with_borrow_mut(|e| e.as_mut().and_then(|e| e.surface_mouse(w as HWND, l)));
-            if let Some(action) = action {
-                capsule_action(shell, action);
+            match followup {
+                Some(engine::Followup::Capsule(action)) => capsule_action(shell, action),
+                Some(engine::Followup::RemoveMenu { slot, app_id }) => {
+                    remove_menu(shell, slot, &app_id)
+                }
+                Some(engine::Followup::Windows(windows)) => window_menu(shell, &windows),
+                None => {}
             }
             poll_overlays(shell);
         }
         WM_COPYDATA => {
+            // A drop of one app icon on another. Reply at once; the UI Automation lookup is slow.
+            if let Some(drop) =
+                read_copy_data(l, proto::WBD1).and_then(|bytes| proto::decode_drop(&bytes))
+            {
+                PENDING_DROP.set(Some(drop));
+                let _ = unsafe { PostMessageW(shell, WM_STACK_DROP, 0, 0) };
+                return Some(1);
+            }
             // A wheel notch over an app icon. Reply at once; Explorer waits at most 300 ms.
             let wheel =
                 read_copy_data(l, proto::WBC1).and_then(|bytes| proto::decode_wheel(&bytes));
             PENDING_WHEEL.set(Some(wheel?));
             let _ = unsafe { PostMessageW(shell, WM_WHEEL_CYCLE, 0, 0) };
             return Some(1);
+        }
+        WM_STACK_DROP => {
+            if let Some(drop) = PENDING_DROP.take() {
+                ENGINE.with_borrow_mut(|e| e.as_mut().map(|e| e.stack_drop(&drop)));
+                refresh(shell, false);
+            }
         }
         WM_WHEEL_CYCLE => {
             if let Some(wheel) = PENDING_WHEEL.take() {

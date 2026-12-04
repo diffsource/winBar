@@ -13,7 +13,8 @@ use crate::colors::Colors;
 use crate::cycle::WindowCycle;
 use crate::hider::ProgramHider;
 use crate::media::Media;
-use crate::settings::{self, MonitorLayout, Settings, Store};
+use crate::settings::{self, MonitorLayout, Settings, StackMember, Store};
+use crate::stacks::{self, Click, Owner, Popup};
 use crate::win::{self, Rect, Screen, Taskbar};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -66,6 +67,20 @@ struct Sent {
     hover: Option<u32>,
     wheel: Option<bool>,
     receiver: Option<usize>,
+    stacks: Option<(u64, usize)>,
+    stack_groups: Option<Vec<u8>>,
+}
+
+/// What the shell does after input on a surface; menus run there, outside the engine borrow.
+pub enum Followup {
+    Capsule(crate::capsule::Action),
+    /// Right-click on an app in a folder: offer "Remove from folder".
+    RemoveMenu {
+        slot: usize,
+        app_id: String,
+    },
+    /// Window overview of an app: its windows, most recent first.
+    Windows(Vec<(isize, String)>),
 }
 
 pub struct Engine {
@@ -77,6 +92,11 @@ pub struct Engine {
     pub clock: Clock,
     pub capsule: Capsule,
     pub media: Media,
+    /// The open app folder or folder shelf.
+    pub popup: Option<Popup>,
+    /// Folders show as one tile (AutoCompact decides while it is on).
+    stack_collapse: bool,
+    next_density: Instant,
     /// Presentation mode (Ctrl+Alt+P): not saved, like the C# build.
     pub presentation: bool,
     /// End of the running focus session.
@@ -189,6 +209,9 @@ impl Engine {
             clock: Clock::default(),
             capsule: Capsule::default(),
             media: Media::default(),
+            popup: None,
+            stack_collapse: true,
+            next_density: now,
             presentation: false,
             focus_until: None,
             tap: core::ptr::null_mut(),
@@ -352,7 +375,23 @@ impl Engine {
         } else if now >= self.right_reveal_until {
             self.right_revealed = false;
         }
-        let pinned_hidden = s.hide_pinned_until_alt && !self.pinned_revealed;
+        let stack_ranges = s.app_stacks.pack_ranges();
+        let identity_mask = s.app_stacks.identity_mask();
+        let has_stacks = stack_ranges != 0 || identity_mask != 0;
+        // Folders replace pinned hiding: both would fight over the same buttons.
+        let pinned_hidden = !has_stacks && s.hide_pinned_until_alt && !self.pinned_revealed;
+        if has_stacks && now >= self.next_density {
+            self.next_density = now + Duration::from_secs(2);
+            self.stack_collapse = stack_collapse(&s, &bars, self.stack_collapse);
+        }
+        let stack_flags = if has_stacks {
+            alt as usize
+                | (on_bar as usize) << 1
+                | (self.stack_collapse as usize) << 2
+                | (identity_mask as usize) << 3
+        } else {
+            0
+        };
         let mouse_peek = settings::has_mouse_peek(&s.right_modes);
         let quiet = self.quiet();
         let tray_mask = if quiet {
@@ -433,11 +472,26 @@ impl Engine {
                 post(tap, proto::MSG_WHEEL, s.wheel_cycle as usize, 0);
                 self.sent.wheel = Some(s.wheel_cycle);
             }
-            // Wheel events go to the hover receiver; only register while they are wanted.
-            let receiver = if s.wheel_cycle { shell as usize } else { 0 };
+            // Folder hover, drops (which create the first folder) and wheel notches go to the receiver.
+            let receiver = shell as usize;
             if self.sent.receiver != Some(receiver) {
                 post(tap, proto::MSG_HOVER_RECEIVER, receiver, 0);
                 self.sent.receiver = Some(receiver);
+            }
+            if self.sent.stacks != Some((stack_ranges, stack_flags)) {
+                post(
+                    tap,
+                    proto::MSG_STACKS,
+                    stack_ranges as usize,
+                    stack_flags as isize,
+                );
+                self.sent.stacks = Some((stack_ranges, stack_flags));
+            }
+            if let Some(groups) = stacks::payload(&s)
+                && self.sent.stack_groups.as_ref() != Some(&groups)
+                && send_copy_data(tap, proto::WBS1, &groups)
+            {
+                self.sent.stack_groups = Some(groups);
             }
         }
 
@@ -479,7 +533,8 @@ impl Engine {
         let require_helper = s.has_native_overrides()
             || s.hover_animation != 0
             || s.entrance_animation != 0
-            || s.wheel_cycle;
+            || s.wheel_cycle
+            || has_stacks;
         let wants_helper = hide_background || tray_mask != 0 || pinned_hidden || require_helper;
         if tap.is_null() && wants_helper {
             self.inject(shell);
@@ -502,8 +557,9 @@ impl Engine {
                 .iter()
                 .any(|l| l.appearance && l.context_style);
         self.needs = Needs {
-            alt: any_peek || s.hide_pinned_until_alt || layout_pins || lens,
-            pointer: any_mouse_peek
+            alt: any_peek || s.hide_pinned_until_alt || layout_pins || lens || has_stacks,
+            pointer: has_stacks
+                || any_mouse_peek
                 || self.pinned_revealed
                 || self.right_revealed
                 || (alt && (any_peek || s.hide_pinned_until_alt || layout_pins)),
@@ -523,6 +579,9 @@ impl Engine {
         };
         if s.entrance_animation == 0 {
             self.autohide.forget_entrance();
+        }
+        if s.hide_taskbar || quiet {
+            self.popup = None;
         }
         self.update_overlays(shell, &s, &bars, alt, pointer);
     }
@@ -595,7 +654,11 @@ impl Engine {
         self.clock.hover(pointer, bars);
         self.media
             .update(bars, pointer, lang != crate::Language::English);
-        self.needs.hover_poll = self.clock.card_possible()
+        if self.popup.as_mut().is_some_and(|p| p.expired(pointer)) {
+            self.popup = None;
+        }
+        self.needs.hover_poll = self.popup.is_some()
+            || self.clock.card_possible()
             || self.media.shown()
             || self.capsule.visible()
             || (alt && !s.hide_taskbar);
@@ -603,16 +666,290 @@ impl Engine {
         self.needs.media_tick = self.media.playing();
     }
 
-    /// Mouse input on a surface; returns a capsule action for the shell.
-    pub fn surface_mouse(&mut self, window: HWND, l: LPARAM) -> Option<crate::capsule::Action> {
+    /// Mouse input on a surface; returns what the shell must do next.
+    pub fn surface_mouse(&mut self, window: HWND, l: LPARAM) -> Option<Followup> {
         let (message, x, y) = crate::gfx::unpack(l);
         if self.capsule.window() == Some(window) {
-            return self.capsule.mouse(message, x, y);
+            return self.capsule.mouse(message, x, y).map(Followup::Capsule);
+        }
+        if let Some(popup) = self.popup.as_mut().filter(|p| p.window() == window) {
+            let click = popup.mouse(message, x, y)?;
+            return self.popup_click(click);
         }
         if self.media.card_window() == Some(window) && message == 0x0202 {
             self.media.click(x, y);
         }
         None
+    }
+
+    fn popup_click(&mut self, click: Click) -> Option<Followup> {
+        match click {
+            Click::Close => self.popup = None,
+            Click::Folder(path) => {
+                self.popup = None;
+                stacks::open_folder(&path);
+            }
+            Click::Menu { slot, member } => {
+                return Some(Followup::RemoveMenu {
+                    slot,
+                    app_id: member.app_id,
+                });
+            }
+            Click::App { slot, member } => {
+                self.popup = None;
+                let windows = crate::cycle::app_windows();
+                let mine = stacks::member_windows(&member, &windows);
+                let overview = self
+                    .store
+                    .settings
+                    .app_stacks
+                    .groups
+                    .get(slot)
+                    .is_some_and(|g| g.app_click_mode == 1);
+                let followup = if overview && mine.len() > 1 {
+                    Some(Followup::Windows(
+                        mine.iter()
+                            .map(|w| (w.handle as isize, w.title.clone()))
+                            .collect(),
+                    ))
+                } else if let Some(window) = mine.first() {
+                    crate::cycle::bring(window.handle);
+                    None
+                } else {
+                    stacks::open_app(&member);
+                    None
+                };
+                self.remember_last_used(slot, &member.app_id);
+                return followup;
+            }
+        }
+        None
+    }
+
+    /// `RememberLastUsed`: marks the app launched last in an identity folder.
+    fn remember_last_used(&mut self, slot: usize, app_id: &str) {
+        let mut stacks = self.store.settings.app_stacks.clone();
+        let Some(group) = stacks
+            .groups
+            .get_mut(slot)
+            .filter(|g| !g.members.is_empty())
+        else {
+            return;
+        };
+        if group
+            .last_used
+            .as_deref()
+            .is_some_and(|id| id.eq_ignore_ascii_case(app_id))
+        {
+            return;
+        }
+        group.last_used = Some(app_id.to_string());
+        self.store.set_stacks(&stacks, None);
+        let _ = self.store.save();
+    }
+
+    /// "Remove from folder": a folder left with one app is removed.
+    pub fn remove_stack_member(&mut self, slot: usize, app_id: &str) {
+        let mut stacks = self.store.settings.app_stacks.clone();
+        if stacks.remove_member(slot, app_id) {
+            self.popup = None;
+            self.store.set_stacks(&stacks, None);
+            let _ = self.store.save();
+        }
+    }
+
+    pub fn close_popup(&mut self) -> bool {
+        self.popup.take().is_some()
+    }
+
+    /// `OnStackPreviewHover`: the helper reports the pointer on or off a folder tile.
+    pub fn stack_hover(&mut self, bar: HWND, slot: u32, entered: bool, clicked: bool) {
+        let slot = slot as usize;
+        let same = |p: &Popup| {
+            p.owner()
+                == Owner::Stack {
+                    bar: bar as isize,
+                    slot,
+                    keyboard: false,
+                }
+        };
+        if !entered {
+            // A drag needs the folder out of the pointer path at once.
+            if clicked {
+                self.popup = None;
+            } else if let Some(popup) = self.popup.as_mut().filter(|p| same(p)) {
+                popup.schedule_close();
+            }
+            return;
+        }
+        // Explorer can deliver a queued move after the pointer left the taskbar.
+        let pointer = win::cursor();
+        let bars = win::taskbars();
+        let Some(visible) = bars
+            .iter()
+            .filter_map(|b| crate::clock::visible_bar(b.bounds, b.screen.bounds))
+            .find(|r| r.contains(pointer.0, pointer.1))
+        else {
+            return;
+        };
+        let s = &self.store.settings;
+        let layout = bars
+            .iter()
+            .find(|b| b.handle == bar)
+            .filter(|_| self.native_ready)
+            .and_then(|b| s.layout_for(&b.screen.device));
+        let config = s.app_stacks.for_layout(layout);
+        let group = config
+            .groups
+            .get(slot)
+            .filter(|g| config.enabled && g.enabled && !s.hide_taskbar && !self.presentation);
+        let Some(group) = group else {
+            if let Some(popup) = self.popup.as_mut() {
+                popup.schedule_close();
+            }
+            return;
+        };
+        // A click-open folder must not cover another folder tile the pointer moves to.
+        if self.popup.as_ref().is_some_and(|p| !same(p)) {
+            self.popup = None;
+        }
+        if group.open_on_click && !clicked {
+            return;
+        }
+        if let Some(popup) = self.popup.as_mut() {
+            popup.cancel_close();
+            return;
+        }
+        let anchor = stacks::hover_anchor(visible, pointer.0);
+        let empty = empty_folder_text(s);
+        self.popup = Popup::open_stack(s, group, slot, bar as isize, anchor, false, empty);
+    }
+
+    /// Ctrl+Alt+F1-F12 (`OpenStackByShortcut`): toggles the folder with that key on the primary bar.
+    pub fn open_stack_shortcut(&mut self, key: u32) {
+        let s = &self.store.settings;
+        let found = s
+            .app_stacks
+            .groups
+            .iter()
+            .enumerate()
+            .find(|(_, g)| g.enabled && g.members.len() >= 2 && g.shortcut_key == key);
+        let Some((slot, group)) = found.filter(|_| !s.hide_taskbar && !self.presentation) else {
+            return;
+        };
+        let bars = win::taskbars();
+        let Some(bar) = bars.iter().find(|b| b.screen.primary).or(bars.first()) else {
+            return;
+        };
+        if self
+            .popup
+            .take()
+            .is_some_and(|p| matches!(p.owner(), Owner::Stack { slot: open, .. } if open == slot))
+        {
+            return;
+        }
+        let empty = empty_folder_text(s);
+        self.popup = Popup::open_stack(
+            s,
+            group,
+            slot,
+            bar.handle as isize,
+            stacks::center_anchor(bar.bounds),
+            true,
+            empty,
+        );
+    }
+
+    /// The folder shelf (Ctrl+Alt+O, `--folders`): toggles it on the bar under the pointer, else
+    /// on the primary bar.
+    pub fn toggle_shelf(&mut self) {
+        if self.popup.take().is_some_and(|p| p.owner() == Owner::Shelf) {
+            return;
+        }
+        let s = &self.store.settings;
+        let pointer = win::cursor();
+        let bars = win::taskbars();
+        let anchor = match bars
+            .iter()
+            .find(|b| b.bounds.contains(pointer.0, pointer.1))
+        {
+            Some(b) if b.bounds.width() > b.bounds.height() => {
+                stacks::hover_anchor(b.bounds, pointer.0)
+            }
+            _ => match bars.iter().find(|b| b.screen.primary).or(bars.first()) {
+                Some(b) => stacks::center_anchor(b.bounds),
+                None => return,
+            },
+        };
+        let lang = crate::language(&s.language);
+        self.popup = Popup::open_shelf(
+            &s.folder_paths,
+            anchor,
+            crate::t(lang, "Folder shelf", "Ordnerstapel", "Ordnerstapel").to_string(),
+            crate::t(
+                lang,
+                "Your folders, one click away",
+                "Deine Ordner, ein Klick entfernt",
+                "Dini Ordner, en Klick wiit ewäg",
+            ),
+            crate::t(
+                lang,
+                "No folders selected yet. Add some in winBar settings.",
+                "Noch keine Ordner ausgewählt. Füge sie in den winBar-Einstellungen hinzu.",
+                "No kei Ordner usgwählt. Füeg sie i de winBar-Iistellige dezue.",
+            ),
+        );
+    }
+
+    /// `CreateStackFromDrag`: an app icon was dropped on another one in the taskbar.
+    pub fn stack_drop(&mut self, drop: &proto::Drop) {
+        let s = &self.store.settings;
+        if s.hide_taskbar || self.presentation {
+            return;
+        }
+        let bars = win::taskbars();
+        let Some(bar) = bars.iter().find(|b| b.handle as u64 == drop.taskbar) else {
+            return;
+        };
+        let windows = crate::cycle::app_windows();
+        let apps = crate::cycle::taskbar_apps(bar.handle, &windows);
+        let mut source = String::from_utf16_lossy(&drop.source);
+        let mut target = String::from_utf16_lossy(&drop.target);
+        // Explorer's own event can lag behind the pointer: trust the icon under the start point.
+        if let Some((x, y)) = drop.start {
+            let mut starts = apps.iter().filter(|a| a.bounds.contains(x, y));
+            if let (Some(only), None) = (starts.next(), starts.next()) {
+                source.clone_from(&only.app_id);
+            }
+        }
+        let (x, y) = drop.point;
+        let mut under = apps
+            .iter()
+            .filter(|a| a.bounds.contains(x, y) && !a.app_id.eq_ignore_ascii_case(&source));
+        match (under.next(), under.next()) {
+            (Some(only), None) => target.clone_from(&only.app_id),
+            _ if target.is_empty() => return,
+            _ => {}
+        }
+        let member = |id: &str| {
+            apps.iter()
+                .find(|a| a.app_id.eq_ignore_ascii_case(id))
+                .map(|a| StackMember {
+                    app_id: a.app_id.clone(),
+                    name: a.name.clone(),
+                    launch_path: a.launch_path.clone(),
+                })
+        };
+        let (Some(source), Some(target)) = (member(&source), member(&target)) else {
+            return;
+        };
+        let mut stacks = s.app_stacks.clone();
+        let Some(key) = stacks.apply_drop(&source, &target) else {
+            return;
+        };
+        let device = bar.screen.device.clone();
+        self.store.set_stacks(&stacks, Some((&device, &key)));
+        let _ = self.store.save();
     }
 
     /// Explorer moved a taskbar window: start the entrance motion when its auto-hide reveal
@@ -767,15 +1104,29 @@ impl Engine {
                     s.keep_pinned,
                 ),
             };
+            let stacks = s.app_stacks.for_layout(layout);
+            let (stack_ranges, identity_mask) = (stacks.pack_ranges(), stacks.identity_mask());
+            // Alt, pointer and collapse matter only to bars with folders; elsewhere they would
+            // make the helper re-apply every button whenever the pointer crosses the bar.
+            let stacks_here = stack_ranges != 0 || identity_mask != 0;
+            let on_bar = bar.bounds.contains(pointer.0, pointer.1);
+            let flag = |on: bool, bit: u32| if on { bit } else { 0 };
             entries.push(proto::MonitorEntry {
                 taskbar: bar.handle as u64,
+                stack_ranges,
+                identity_mask,
                 tray_mask,
-                flags: if style > 0 { proto::FLAG_BACKGROUND } else { 0 }
-                    | if hide_pinned { proto::FLAG_PINNED } else { 0 },
+                flags: flag(style > 0, proto::FLAG_BACKGROUND)
+                    | flag(hide_pinned && !stacks_here, proto::FLAG_PINNED)
+                    | flag(stacks_here && alt, proto::FLAG_REVEAL_STACKS)
+                    | flag(stacks_here && on_bar, proto::FLAG_POINTER)
+                    | flag(
+                        stacks_here && self.stack_collapse,
+                        proto::FLAG_COLLAPSE_STACKS,
+                    ),
                 keep_pinned,
                 accent_state,
                 accent_color,
-                ..Default::default()
             });
         }
         let Some(payload) = proto::encode(&entries) else {
@@ -784,7 +1135,7 @@ impl Engine {
         if self.sent.snapshot.as_ref() == Some(&payload) {
             return true;
         }
-        let sent = send_copy_data(self.tap, &payload);
+        let sent = send_copy_data(self.tap, proto::WBM6, &payload);
         self.sent.snapshot = sent.then_some(payload);
         sent
     }
@@ -830,7 +1181,10 @@ impl Engine {
         self.hider.release();
         let (tap, _) = tap_window();
         if !tap.is_null() {
-            let _ = proto::encode(&[]).map(|empty| send_copy_data(tap, &empty));
+            let _ = proto::encode(&[]).map(|empty| send_copy_data(tap, proto::WBM6, &empty));
+            let _ = proto::encode_stacks(&Default::default())
+                .map(|empty| send_copy_data(tap, proto::WBS1, &empty));
+            post(tap, proto::MSG_STACKS, 0, 0);
             post(tap, proto::MSG_BACKGROUND, 0, 0);
             post(tap, proto::MSG_TRAY, 0, 0);
             post(tap, proto::MSG_PINNED, 0, 0);
@@ -842,6 +1196,7 @@ impl Engine {
         self.autohide.release();
         self.clock.hide_all();
         self.capsule.hide();
+        self.popup = None;
         self.media.enable(false, core::ptr::null_mut());
         for &handle in self.applied.keys() {
             win::set_accent(handle as HWND, 0, 0);
@@ -853,11 +1208,56 @@ impl Engine {
     }
 }
 
+/// `AutoCompact`: estimates how full the widest horizontal bar is, with 8 % hysteresis.
+fn stack_collapse(s: &Settings, bars: &[Taskbar], collapsed: bool) -> bool {
+    let stacks = &s.app_stacks;
+    if !stacks.auto_compact {
+        return true;
+    }
+    let width = bars
+        .iter()
+        .map(|b| b.bounds)
+        .filter(|r| r.width() > r.height() * 3)
+        .map(|r| r.width())
+        .max()
+        .unwrap_or(0);
+    let pins = stacks
+        .groups
+        .iter()
+        .filter(|g| g.enabled && g.members.is_empty())
+        .map(|g| g.start + g.count - 1)
+        .max()
+        .unwrap_or(0);
+    let estimated = pins * 44 + crate::cycle::app_windows().len() as i64 * 44 + 270;
+    let percent = if width > 0 {
+        estimated * 100 / i64::from(width)
+    } else {
+        0
+    };
+    let threshold = stacks.compact_at.clamp(45, 95);
+    if percent >= threshold {
+        true
+    } else if percent <= threshold - 8 {
+        false
+    } else {
+        collapsed
+    }
+}
+
+fn empty_folder_text(s: &Settings) -> &'static str {
+    crate::t(
+        crate::language(&s.language),
+        "No selected apps are running yet.",
+        "Noch keine ausgewählte App läuft.",
+        "No kei usgwählti App lauft.",
+    )
+}
+
 fn post(window: HWND, message: u32, w: usize, l: isize) {
     let _ = unsafe { PostMessageW(window, message, w, l) };
 }
 
-fn send_copy_data(window: HWND, payload: &[u8]) -> bool {
+fn send_copy_data(window: HWND, kind: usize, payload: &[u8]) -> bool {
     #[repr(C)]
     struct CopyData {
         data: usize,
@@ -865,7 +1265,7 @@ fn send_copy_data(window: HWND, payload: &[u8]) -> bool {
         pointer: *const u8,
     }
     let copy = CopyData {
-        data: proto::WBM6,
+        data: kind,
         size: payload.len() as u32,
         pointer: payload.as_ptr(),
     };

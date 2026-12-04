@@ -1,0 +1,326 @@
+//! App stacks (taskbar folders): which pinned buttons fold into a stack and the folder tile on
+//! the anchor. Port of `SanitizeSpans`, `StackForPosition`, the stack part of `ApplyPinnedCore`
+//! and the badge it builds in tap/TaskbarTap.cpp. The XAML functions run on the button's UI thread.
+
+use crate::bindings::Windows::UI::Color;
+use crate::bindings::Windows::UI::Xaml::Controls::{Border, Canvas, Grid, Panel, TextBlock};
+use crate::bindings::Windows::UI::Xaml::Media::SolidColorBrush;
+use crate::bindings::Windows::UI::Xaml::{
+    CornerRadius, FrameworkElement, HorizontalAlignment, Thickness, UIElement, VerticalAlignment,
+    Visibility,
+};
+use crate::bindings::Windows::Win32::{
+    GetAsyncKeyState, GetSystemMetrics, SM_SWAPBUTTON, VK_LBUTTON, VK_RBUTTON,
+};
+use windows_core::{Interface, Result};
+
+/// Where a pinned button sits in a stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Stack {
+    pub(crate) slot: u32,
+    /// Members present on this taskbar.
+    pub(crate) size: u32,
+    /// The anchor stays visible and carries the badge or folder tile.
+    pub(crate) anchor: bool,
+    /// AppId group (WBS1) rather than a positional span.
+    pub(crate) identity: bool,
+}
+
+/// Drops spans with fewer than two members, past position 31 or overlapping an earlier group.
+pub(crate) fn sanitize_spans(requested: u64) -> u64 {
+    let mut accepted = 0;
+    let mut occupied = 0u64;
+    for group in 0..4 {
+        let span = (requested >> (group * 10)) & 0x3FF;
+        let (start, count) = (span & 31, (span >> 5) & 31);
+        if count < 2 || start + count > 32 {
+            continue;
+        }
+        let bits = ((1u64 << count) - 1) << start;
+        if occupied & bits != 0 {
+            continue;
+        }
+        occupied |= bits;
+        accepted |= span << (group * 10);
+    }
+    accepted
+}
+
+/// Positional stack containing the `position`-th tracked button of a taskbar.
+pub(crate) fn stack_for_position(position: u32, spans: u64) -> Option<Stack> {
+    (0..4).find_map(|slot| {
+        let span = (spans >> (slot * 10)) & 0x3FF;
+        let (start, count) = ((span & 31) as u32, ((span >> 5) & 31) as u32);
+        (count >= 2 && position >= start && position < start + count).then_some(Stack {
+            slot,
+            size: count,
+            anchor: position == start,
+            identity: false,
+        })
+    })
+}
+
+/// The first enabled AppId group containing `app_id`, if at least two of its members are on the
+/// same taskbar row (`present`, including this button). A member shown twice makes the group
+/// ambiguous: it stays unfolded rather than hiding the wrong button.
+pub(crate) fn identity_stack(
+    groups: &[proto::StackGroup],
+    mask: u32,
+    app_id: &[u16],
+    present: &[&[u16]],
+) -> Option<Stack> {
+    let (slot, group) = groups.iter().enumerate().take(4).find(|(slot, group)| {
+        mask & (1 << slot) != 0 && group.ids.iter().any(|id| proto::same_id(id, app_id))
+    })?;
+    let mut first = None;
+    let mut size = 0;
+    for id in &group.ids {
+        match present.iter().filter(|p| proto::same_id(p, id)).count() {
+            0 => {}
+            1 => {
+                first.get_or_insert(id);
+                size += 1;
+            }
+            _ => return None,
+        }
+    }
+    (size >= 2).then(|| Stack {
+        slot: slot as u32,
+        size,
+        anchor: first.is_some_and(|first| proto::same_id(first, app_id)),
+        identity: true,
+    })
+}
+
+/// `on_demand`: the pinned-app setting would hide this button. Anchors and expanded stacks stay;
+/// a positional stack folds only pinned-only members, an identity stack all its members.
+pub(crate) fn should_hide(
+    on_demand: bool,
+    pinned_only: bool,
+    stack: Option<Stack>,
+    expanded: bool,
+) -> bool {
+    if expanded || stack.is_some_and(|s| s.anchor) {
+        return false;
+    }
+    on_demand || stack.is_some_and(|s| s.identity || pinned_only)
+}
+
+/// GetAsyncKeyState reports physical buttons; with swapped mouse buttons the primary one is the right.
+pub(crate) fn primary_button_down() -> bool {
+    let key = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
+        VK_RBUTTON
+    } else {
+        VK_LBUTTON
+    };
+    (unsafe { GetAsyncKeyState(key) } as u16) & 0x8000 != 0
+}
+
+fn activate<T: windows_core::RuntimeName + Interface>() -> Result<T> {
+    // Filtered bindings have no constructors; activate the class directly.
+    windows_core::factory::<T, windows_core::imp::IGenericFactory>()?.ActivateInstance::<T>()
+}
+
+fn brush(a: u8, r: u8, g: u8, b: u8) -> Result<SolidColorBrush> {
+    let brush = SolidColorBrush::new()?;
+    brush.SetColor(Color { a, r, g, b })?;
+    Ok(brush)
+}
+
+fn align(element: &impl Interface, h: i32, v: i32) -> Result<()> {
+    let element = element.cast::<FrameworkElement>()?;
+    element.SetHorizontalAlignment(HorizontalAlignment(h))?;
+    element.SetVerticalAlignment(VerticalAlignment(v))
+}
+
+const LEFT_OR_TOP: i32 = 0;
+const CENTER: i32 = 1;
+const RIGHT: i32 = 2;
+
+fn corners(radius: f64) -> CornerRadius {
+    CornerRadius {
+        top_left: radius,
+        top_right: radius,
+        bottom_right: radius,
+        bottom_left: radius,
+    }
+}
+
+/// Badge for a stack anchor, added to its `IconPanel` grid. A positional stack gets a small count
+/// in the corner. An identity stack gets a folder tile with four initials inside a transparent
+/// hit area over the whole button: if the pointer reaches TaskListButton itself, Explorer opens
+/// its thumbnail preview or the anchor app.
+pub(crate) fn build_badge(identity: bool) -> Result<Border> {
+    let badge = activate::<Border>()?;
+    let side = if identity { 34.0 } else { 15.0 };
+    let frame = badge.cast::<FrameworkElement>()?;
+    frame.SetWidth(side)?;
+    frame.SetHeight(side)?;
+    badge.SetCornerRadius(corners(if identity { 9.0 } else { 8.0 }))?;
+    badge.SetBackground(&brush(220, 38, 55, 79)?)?;
+    badge.SetBorderBrush(&brush(180, 196, 219, 249)?)?;
+    badge.SetBorderThickness(Thickness {
+        left: 1.0,
+        top: 1.0,
+        right: 1.0,
+        bottom: 1.0,
+    })?;
+    if identity {
+        align(&badge, CENTER, CENTER)?;
+    } else {
+        align(&badge, RIGHT, LEFT_OR_TOP)?;
+    }
+    badge.cast::<UIElement>()?.SetIsHitTestVisible(identity)?;
+    if !identity {
+        let count = activate::<TextBlock>()?;
+        count.SetFontSize(9.0)?;
+        count.SetForeground(&brush(255, 255, 255, 255)?)?;
+        align(&count, CENTER, CENTER)?;
+        badge.SetChild(&count)?;
+        return Ok(badge);
+    }
+    let canvas = Canvas::new()?;
+    let cells = canvas.cast::<Panel>()?.Children()?;
+    for glyph in 0..4 {
+        let cell = activate::<Border>()?;
+        let frame = cell.cast::<FrameworkElement>()?;
+        frame.SetWidth(12.0)?;
+        frame.SetHeight(12.0)?;
+        cell.SetCornerRadius(corners(3.0))?;
+        cell.SetBackground(&brush(82, 255, 255, 255)?)?;
+        let letter = activate::<TextBlock>()?;
+        letter.SetFontSize(8.0)?;
+        align(&letter, CENTER, CENTER)?;
+        cell.SetChild(&letter)?;
+        let left = if glyph % 2 == 1 { 18.0 } else { 4.0 };
+        let top = if glyph / 2 == 1 { 18.0 } else { 4.0 };
+        Canvas::SetLeft(&cell, left)?;
+        Canvas::SetTop(&cell, top)?;
+        cells.Append(&cell.cast::<UIElement>()?)?;
+    }
+    badge.SetChild(&canvas)?;
+    let hit = activate::<Border>()?;
+    hit.SetBackground(&brush(0, 0, 0, 0)?)?;
+    Grid::SetRowSpan(&hit, 8)?;
+    Grid::SetColumnSpan(&hit, 8)?;
+    hit.SetChild(&badge)?;
+    Ok(hit)
+}
+
+/// Positional badge text: the number of apps in the stack.
+pub(crate) fn paint_count(badge: &Border, size: u32) -> Result<()> {
+    badge
+        .Child()?
+        .cast::<TextBlock>()?
+        .SetText(&size.to_string())
+}
+
+/// Folder tile color (ARGB, alpha ignored) and initials; one cell per member present, up to four.
+pub(crate) fn paint_folder(hit: &Border, color: u32, glyphs: [u16; 4], size: u32) -> Result<()> {
+    let tint = Color {
+        a: 255,
+        r: (color >> 16) as u8,
+        g: (color >> 8) as u8,
+        b: color as u8,
+    };
+    let folder = hit.Child()?.cast::<Border>()?;
+    folder.SetBackground(&brush(tint.a, tint.r, tint.g, tint.b)?)?;
+    let light =
+        f64::from(tint.r) * 0.2126 + f64::from(tint.g) * 0.7152 + f64::from(tint.b) * 0.0722
+            > 143.0;
+    let foreground = if light {
+        brush(255, 25, 39, 57)?
+    } else {
+        brush(255, 255, 255, 255)?
+    };
+    let cells = folder.Child()?.cast::<Panel>()?.Children()?;
+    for (index, glyph) in (0u32..).zip(glyphs) {
+        let cell = cells.GetAt(index)?.cast::<Border>()?;
+        let letter = cell.Child()?.cast::<TextBlock>()?;
+        let text = if glyph == 0 {
+            String::new()
+        } else {
+            String::from_utf16_lossy(&[glyph])
+        };
+        letter.SetText(&text)?;
+        letter.SetForeground(&foreground)?;
+        cell.cast::<UIElement>()?
+            .SetVisibility(Visibility(if index < size { 0 } else { 1 }))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    fn span(start: u64, count: u64) -> u64 {
+        start | count << 5
+    }
+
+    #[test]
+    fn spans_drop_short_overflowing_and_overlapping_groups() {
+        let requested = span(0, 3) | span(2, 2) << 10 | span(4, 1) << 20 | span(5, 2) << 30;
+        assert_eq!(sanitize_spans(requested), span(0, 3) | span(5, 2) << 30);
+        assert_eq!(sanitize_spans(span(31, 2)), 0);
+        assert_eq!(sanitize_spans(span(30, 2) << 10), span(30, 2) << 10);
+    }
+
+    #[test]
+    fn position_finds_its_stack_and_anchor() {
+        let spans = span(1, 3) | span(6, 2) << 10;
+        assert_eq!(stack_for_position(0, spans), None);
+        let anchor = stack_for_position(1, spans).unwrap();
+        assert!(anchor.anchor && anchor.slot == 0 && anchor.size == 3);
+        assert!(!stack_for_position(3, spans).unwrap().anchor);
+        assert_eq!(stack_for_position(4, spans), None);
+        assert_eq!(stack_for_position(7, spans).unwrap().slot, 1);
+    }
+
+    fn utf16(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    #[test]
+    fn identity_groups_need_two_unique_members() {
+        let mut groups: Vec<proto::StackGroup> = vec![Default::default(); 4];
+        groups[2].ids = vec![utf16("Mail"), utf16("Chrome"), utf16("Edge")];
+        let (chrome, edge, mail) = (utf16("chrome"), utf16("Edge"), utf16("Mail"));
+        let present = [chrome.as_slice(), edge.as_slice()];
+        let stack = identity_stack(&groups, 4, &edge, &present).unwrap();
+        assert_eq!((stack.slot, stack.size, stack.anchor), (2, 2, false));
+        assert!(
+            identity_stack(&groups, 4, &chrome, &present)
+                .unwrap()
+                .anchor
+        );
+        assert_eq!(identity_stack(&groups, 1, &edge, &present), None);
+        assert_eq!(identity_stack(&groups, 4, &mail, &[mail.as_slice()]), None);
+        let twice = [chrome.as_slice(), edge.as_slice(), edge.as_slice()];
+        assert_eq!(identity_stack(&groups, 4, &chrome, &twice), None);
+    }
+
+    #[test]
+    fn anchors_and_expanded_stacks_stay_visible() {
+        let member = |identity| {
+            Some(Stack {
+                slot: 0,
+                size: 2,
+                anchor: false,
+                identity,
+            })
+        };
+        let anchor = Some(Stack {
+            anchor: true,
+            ..member(true).unwrap()
+        });
+        assert!(should_hide(false, true, member(false), false));
+        assert!(!should_hide(false, false, member(false), false));
+        assert!(should_hide(false, false, member(true), false));
+        assert!(!should_hide(true, true, anchor, false));
+        assert!(!should_hide(true, true, member(true), true));
+        assert!(should_hide(true, true, None, false));
+        assert!(!should_hide(false, true, None, false));
+    }
+}
