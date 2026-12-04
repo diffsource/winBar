@@ -9,6 +9,7 @@ use crate::bindings::Windows::Foundation::Rect;
 use crate::bindings::Windows::System::{DispatcherQueue, DispatcherQueueHandler};
 use crate::bindings::Windows::UI::Color;
 use crate::bindings::Windows::UI::Xaml::Automation::Peers::FrameworkElementAutomationPeer;
+use crate::bindings::Windows::UI::Xaml::Input::{PointerEventHandler, PointerRoutedEventArgs};
 use crate::bindings::Windows::UI::Xaml::Media::{
     AcrylicBackgroundSource, AcrylicBrush, Brush, IAcrylicBrushFactory, SolidColorBrush,
     VisualTreeHelper, XamlCompositionBrushBase,
@@ -19,9 +20,11 @@ use crate::bindings::Windows::UI::Xaml::{
     IUIElement10, UIElement, Visibility, VisualStateGroup, VisualStateManager,
 };
 use crate::bindings::Windows::Win32::{
-    FindWindowExW, FindWindowW, GetClassNameW, GetWindowRect, HWND, IXamlDiagnostics,
-    InstanceHandle, IsWindow, LPARAM, LRESULT, POINT, PtInRect, RECT, VisualElement, WPARAM,
+    FindWindowExW, FindWindowW, GetClassNameW, GetTickCount64, GetWindowRect, HWND,
+    IXamlDiagnostics, InstanceHandle, IsWindow, LPARAM, LRESULT, POINT, PtInRect, RECT,
+    VisualElement, WPARAM,
 };
+use crate::motion::{self, Motion};
 use crate::{guard, lock, wide};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
@@ -75,6 +78,11 @@ struct State {
     owners: Vec<(usize, isize)>,
     items: Vec<Arc<Item>>,
     pinned: Vec<Arc<Pinned>>,
+    /// Icon hover motion: 0 off, 1 magnify, 2 lift, 3 quick pop.
+    hover_mode: u32,
+    wheel_cycle: bool,
+    /// App window that receives wheel notches (`proto::WBC1`), or 0.
+    receiver: isize,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -92,6 +100,9 @@ static STATE: Mutex<State> = Mutex::new(State {
     owners: Vec::new(),
     items: Vec::new(),
     pinned: Vec::new(),
+    hover_mode: 0,
+    wheel_cycle: false,
+    receiver: 0,
 });
 
 impl State {
@@ -169,11 +180,13 @@ struct ItemUi {
 struct Pinned {
     handle: InstanceHandle,
     button: UiWeak<FrameworkElement>,
+    panel: UiWeak<FrameworkElement>,
     states: UiWeak<VisualStateGroup>,
     parent: usize,
     queue: DispatcherQueue,
     root: usize,
     hidden_by_us: Mutex<bool>,
+    motion: Mutex<Motion>,
 }
 
 fn set_visibility(button: &FrameworkElement, visibility: Visibility) -> windows_core::Result<()> {
@@ -708,8 +721,9 @@ fn track_pinned(diag: &IXamlDiagnostics, handle: InstanceHandle) {
             .Name()
             .is_ok_and(|name| name == "RunningIndicatorStates")
         {
-            let (Some(weak_button), Some(weak_group), Ok(queue)) = (
+            let (Some(weak_button), Some(weak_panel), Some(weak_group), Ok(queue)) = (
                 UiWeak::new(&button),
+                UiWeak::new(&panel),
                 UiWeak::new(&group),
                 DispatcherQueue::GetForCurrentThread(),
             ) else {
@@ -727,11 +741,13 @@ fn track_pinned(diag: &IXamlDiagnostics, handle: InstanceHandle) {
             let item = Arc::new(Pinned {
                 handle,
                 button: weak_button,
+                panel: weak_panel,
                 states: weak_group,
                 parent: parent_identity,
                 queue,
                 root: root_identity(&ui),
                 hidden_by_us: Mutex::new(false),
+                motion: Mutex::new(Motion::default()),
             });
             let owner = owner_from_element(&ui);
             {
@@ -751,6 +767,7 @@ fn track_pinned(diag: &IXamlDiagnostics, handle: InstanceHandle) {
                 // Dropping the revoker would remove the handler; Explorer owns the element's lifetime.
                 core::mem::forget(revoker);
             }
+            watch_pointer(&ui, &item);
             apply_pinned(&item);
             return;
         }
@@ -841,11 +858,214 @@ pub(crate) fn on_message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> 
             refresh(None);
             Some(1)
         }
-        // App stacks and hover notifications are not part of the Rust core yet: accept and ignore.
-        proto::MSG_STACKS | proto::MSG_HOVER_RECEIVER => Some(1),
+        proto::MSG_HOVER_RECEIVER => {
+            let receiver = w as isize;
+            let receiver = if receiver != 0 && unsafe { IsWindow(receiver as HWND) }.as_bool() {
+                receiver
+            } else {
+                0
+            };
+            lock(&STATE).receiver = receiver;
+            Some(LRESULT::from(receiver != 0))
+        }
+        proto::MSG_HOVER_MOTION => {
+            if w > 3 {
+                return Some(0);
+            }
+            let pinned = {
+                let mut state = lock(&STATE);
+                state.hover_mode = w as u32;
+                state.pinned.clone()
+            };
+            for item in pinned {
+                let queue = item.queue.clone();
+                enqueue(&queue, move || hover(&item, None));
+            }
+            Some(1)
+        }
+        proto::MSG_ENTRANCE => Some(start_entrance(w, l)),
+        proto::MSG_WHEEL => {
+            lock(&STATE).wheel_cycle = w != 0;
+            Some(1)
+        }
+        // App stacks are not part of the Rust core yet: accept and ignore.
+        proto::MSG_STACKS => Some(1),
         0x004A => Some(on_copy_data(l)),
         _ => None,
     }
+}
+
+/// `PointerEventHandler` boxed as `IReference<T>`, the form C++/WinRT's `box_value` gives
+/// `UIElement::AddHandler`. The newtype only adds `Send + Sync`, which the stock
+/// `IReference::from` asks for: WinRT delegates are agile.
+#[repr(transparent)]
+#[derive(Clone)]
+struct AgileHandler(PointerEventHandler);
+// SAFETY: windows-rs delegates implement IAgileObject and our closures are Send + Sync.
+unsafe impl Send for AgileHandler {}
+unsafe impl Sync for AgileHandler {}
+impl windows_core::imp::TypeKind for AgileHandler {
+    type TypeKind = windows_core::imp::InterfaceType;
+}
+impl windows_core::RuntimeType for AgileHandler {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        <PointerEventHandler as windows_core::RuntimeType>::SIGNATURE;
+}
+
+/// Hover springs and wheel notches on an app button. Explorer may class-handle wheel input
+/// before ordinary subscribers, so the wheel handler also sees handled events.
+// The generated PointerEntered/PointerExited event helpers do not compile across modules
+// (windows-bindgen 0.101), so all three go through AddHandler.
+fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
+    let events = [
+        (UIElement::PointerEnteredEvent(), Some(true)),
+        (UIElement::PointerExitedEvent(), Some(false)),
+        (UIElement::PointerWheelChangedEvent(), None),
+    ];
+    for (event, entered) in events {
+        let Ok(event) = event else { continue };
+        let target = item.clone();
+        let handler = PointerEventHandler::new(move |_, args| {
+            guard((), || match entered {
+                Some(entered) => hover(&target, Some(entered)),
+                None => {
+                    if let Ok(args) = args.ok() {
+                        on_wheel(&target, args);
+                    }
+                }
+            });
+        });
+        let Ok(boxed) =
+            windows_reference::IReference::from(AgileHandler(handler)).cast::<IInspectable>()
+        else {
+            continue;
+        };
+        let _ = button.AddHandler(&event, &boxed, entered.is_none());
+    }
+}
+/// `hovering: None` re-applies the last pointer state, after the hover mode changed.
+fn hover(item: &Pinned, hovering: Option<bool>) {
+    let mode = lock(&STATE).hover_mode;
+    let (Some(panel), Ok(mut state)) = (item.panel.get(), item.motion.try_lock()) else {
+        return;
+    };
+    let hovering = hovering.unwrap_or(state.hovering);
+    motion::hover(&panel, &mut state, mode, hovering);
+}
+
+fn on_wheel(item: &Pinned, args: &PointerRoutedEventArgs) {
+    let (receiver, taskbar) = {
+        let state = lock(&STATE);
+        if !state.wheel_cycle {
+            return;
+        }
+        (state.receiver, state.owner(item.root))
+    };
+    if receiver == 0 || taskbar == 0 {
+        return;
+    }
+    let (Some(button), Ok(mut state)) = (item.button.get(), item.motion.try_lock()) else {
+        return;
+    };
+    let Ok(properties) = button
+        .cast::<UIElement>()
+        .and_then(|b| args.GetCurrentPoint(&b))
+        .and_then(|point| point.Properties())
+    else {
+        return;
+    };
+    if properties.IsHorizontalMouseWheel().unwrap_or(true) {
+        return;
+    }
+    let delta = properties.MouseWheelDelta().unwrap_or(0);
+    if delta == 0 {
+        return;
+    }
+    let app_id = state.app_id.get_or_insert_with(|| app_id(&button)).clone();
+    if app_id.is_empty() {
+        return;
+    }
+    let Some(step) = motion::wheel_step(&mut state, delta, unsafe { GetTickCount64() }) else {
+        return;
+    };
+    let _ = args.SetHandled(true);
+    motion::post_window_cycle(receiver, taskbar, app_id, step);
+}
+
+/// Taskbar AppId from the button's automation id `Appid: <id>`; stable across reorder and
+/// open/close. Empty when the button has none.
+fn app_id(button: &FrameworkElement) -> Vec<u16> {
+    let id = FrameworkElementAutomationPeer::CreatePeerForElement(button)
+        .and_then(|peer| peer.GetAutomationId())
+        .unwrap_or_default();
+    match id.strip_prefix("Appid: ") {
+        Some(id) if !id.is_empty() && id.encode_utf16().count() <= 256 => {
+            id.encode_utf16().collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Auto-hide reveal: animate the XAML content of one taskbar. Returns the number of roots.
+fn start_entrance(w: WPARAM, l: LPARAM) -> LRESULT {
+    let taskbar = w as isize;
+    let mode = (l & 0xFF) as u32;
+    let duration = l >> 8;
+    if !(1..=3).contains(&mode)
+        || !(80..=450).contains(&duration)
+        || !unsafe { IsWindow(taskbar as HWND) }.as_bool()
+    {
+        return 0;
+    }
+    let class = wide("Shell_SecondaryTrayWnd");
+    let single_taskbar = unsafe {
+        FindWindowExW(
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+            PCWSTR(class.as_ptr()),
+            PCWSTR::null(),
+        )
+    }
+    .is_null();
+    let targets: Vec<Arc<Item>> = {
+        let state = lock(&STATE);
+        let mut seen = Vec::new();
+        state
+            .items
+            .iter()
+            .filter(|item| {
+                let owner = state.owner(item.root);
+                let key = if item.root != 0 {
+                    item.root
+                } else {
+                    Arc::as_ptr(item) as usize
+                };
+                item.background_fill
+                    && (owner == 0 || owner == taskbar)
+                    && !seen.contains(&key)
+                    && {
+                        seen.push(key);
+                        true
+                    }
+            })
+            .cloned()
+            .collect()
+    };
+    for item in &targets {
+        let item = item.clone();
+        let queue = item.queue.clone();
+        enqueue(&queue, move || {
+            let Some(element) = item.element.get() else {
+                return;
+            };
+            let owner = owner_from_element(&element);
+            if (owner != 0 && owner != taskbar) || (owner == 0 && !single_taskbar) {
+                return;
+            }
+            motion::entrance(&element, mode, duration as u32);
+        });
+    }
+    targets.len() as LRESULT
 }
 
 fn on_copy_data(l: LPARAM) -> LRESULT {
@@ -890,6 +1110,8 @@ pub(crate) fn restore_all() {
     let (items, pinned) = {
         let mut state = lock(&STATE);
         state.global = Config::default();
+        state.hover_mode = 0;
+        state.wheel_cycle = false;
         state.monitors.clear();
         (state.items.clone(), state.pinned.clone())
     };
@@ -913,6 +1135,10 @@ pub(crate) fn restore_all() {
                 {
                     *hidden = false;
                     let _ = set_visibility(&button, VISIBLE);
+                }
+                if let (Some(panel), Ok(mut state)) = (item.panel.get(), item.motion.try_lock()) {
+                    let hovering = state.hovering;
+                    motion::hover(&panel, &mut state, 0, hovering);
                 }
             });
         }));

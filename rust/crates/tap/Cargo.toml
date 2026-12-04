@@ -12,6 +12,9 @@ crate-type = ["cdylib"]
 proto = { path = "../proto" }
 windows-core = "=0.101.0"
 windows-collections = "=0.101.0"
+windows-numerics = "=0.101.0"
+windows-reference = "=0.101.0"
+windows-time = "=0.101.0"
 
 [lints]
 workspace = true

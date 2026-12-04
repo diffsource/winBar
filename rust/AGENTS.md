@@ -6,8 +6,8 @@ Read the root `AGENTS.md` first (history rewrite warning, settings.json fields).
 
 The Rust build covers the **core** of winBar: taskbar styles 0-5, themes, Windows accent, app and wallpaper tints,
 Clarity, context style for maximized windows, Follow Windows light/dark, hide taskbar, right-area modes (tray, clock,
-Quick Settings, language), pinned hiding with Alt, and per-monitor `MonitorLayouts`. The phase 2 app side is in: taskbar hover and
-entrance motion, wheel window cycle, fullscreen reveal, edge handle and the Start with Windows tray toggle. It has a tray menu, `--exit` and `--tray`.
+Quick Settings, language), pinned hiding with Alt, and per-monitor `MonitorLayouts`. Phase 2 is in: taskbar hover and entrance
+motion, wheel window cycle, fullscreen reveal, edge handle and the Start with Windows tray toggle. It has a tray menu, `--exit` and `--tray`.
 
 The C# build is still the shipped app. The Rust build is **not** a replacement until the parity table below is done.
 
@@ -23,7 +23,7 @@ The C# build is still the shipped app. The Rust build is **not** a replacement u
 | `crates/app/src/autohide.rs` | Auto-hide extras: entrance animation trigger, fullscreen reveal (raise and mark not-fullscreen), edge handle pills. |
 | `crates/app/src/cycle.rs` | Wheel window cycle: AppId to EXE via UI Automation, window list, activate next or previous. |
 | `crates/app/src/win.rs` | Small Win32 helpers: screens, taskbars, registry, process paths, `SetWindowCompositionAttribute`. |
-| `crates/tap` | `TaskbarTap.dll`, loaded into Explorer via `InitializeXamlDiagnosticsEx`. `lib.rs`: COM entry points and panic guard. `xaml.rs`: XAML tree tracking and the effects. |
+| `crates/tap` | `TaskbarTap.dll`, loaded into Explorer via `InitializeXamlDiagnosticsEx`. `lib.rs`: COM entry points and panic guard. `xaml.rs`: XAML tree tracking and the effects. `motion.rs`: hover springs, entrance animation, wheel notches. |
 | `crates/gen` | Generates `bindings.rs` for app and tap from `app.txt` / `tap.txt` with `windows-bindgen`. |
 | `../bench` | `measure.ps1` and recorded results. |
 | `../tests/RustCompatTests.cs`, `../tests/fixtures` | C# side of the settings round-trip test. |
@@ -62,6 +62,10 @@ kept.
 **New Windows API.** Add the name to `crates/gen/app.txt` (or `tap.txt`), run `cargo run -p gen`, commit the
 regenerated `bindings.rs`. For XAML types in `tap.txt`, list only the members you use (`Type::{Member}`); the full type
 set makes the file 35k lines. CI fails if the committed bindings differ from the generator output.
+
+windows-bindgen 0.101 limits in `tap`: generated event helpers (`button.PointerEntered(..)`) do not compile when the
+delegate lives in another module, and filtered classes have no `new()`. Subscribe with `AddHandler` and a boxed
+delegate (see `AgileHandler` in `xaml.rs`), and activate with `windows_core::factory` (see `motion.rs`).
 
 **New message to the DLL.** Add the id to `proto`, handle it in `xaml.rs::on_message`, send it from `engine.rs` with
 dedupe. The C++ helper ignores unknown messages, so check the reply where it matters.
@@ -119,7 +123,6 @@ Port in this order; each line names the C# source.
 
 | Phase | Feature | C# source |
 | --- | --- | --- |
-| 2 | Rust DLL side of hover motion, entrance animation and wheel notches (the app side works with the C++ helper) | `tap/TaskbarTap.cpp` (`ApplyHoverEffect`, `AnimateEntrance`, `PointerWheelChanged`) |
 | 3 | Hotkeys (observe only, `RegisterHotKey` swallows AltGr combos), hidden and presentation apps, focus lens, profiles | `ShortcutConfig.cs`, `ShortcutSettingsDialog.cs`, `FocusSessionDialog.cs`, `Program.cs` (`SavedProfile`) |
 | 4 | Direct2D surfaces: styled clock and hover card, Alt capsule, media rail, audio, power mode | `TaskbarExtras.cs`, `MediaRail.cs`, `AudioEndpointControl.cs`, `PowerMode.cs` |
 | 5 | App stacks and folder shelf | `AppStackConfig.cs`, `StackFolderPopup.cs`, `StackWindowPreviewPopup.cs`, `IdentityStackProtocol.cs`, `TaskbarAppDiscovery.cs`, `FolderStackPopup.cs`, `FolderStackTaskbarLauncher.cs`, `AppStackLauncher.cs` |
@@ -128,5 +131,5 @@ Port in this order; each line names the C# source.
 | 8 | Updater and Holm installer, then the release switch | `ReleaseUpdater.cs`, `HolmInstaller.cs` |
 
 Also still open for the core: the Rust DLL has not run inside Explorer yet; Alt reveal, context style, multi-monitor,
-a 10-minute idle CPU run of the Rust build, and all of phase 2 (entrance, edge handle, fullscreen reveal, wheel
-cycle, autostart) are not verified live (see `../bench/results.md`).
+a 10-minute idle CPU run of the Rust build, and all of phase 2 (hover, entrance, edge handle, fullscreen reveal,
+wheel cycle, autostart; in the Rust DLL also whether XAML accepts the boxed `AddHandler` delegate) are not verified live (see `../bench/results.md`).

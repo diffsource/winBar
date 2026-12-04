@@ -26,6 +26,7 @@
     clippy::restriction
 )]
 mod bindings;
+mod motion;
 mod xaml;
 
 use bindings::Windows::Win32::*;

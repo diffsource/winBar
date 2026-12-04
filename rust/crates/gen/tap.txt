@@ -3,16 +3,16 @@
 IXamlDiagnostics IVisualTreeService3 IVisualTreeServiceCallback2 VisualElement VisualMutationType ParentChildRelation VisualElementState
 IObjectWithSite IClassFactory IVisualTreeService::{AdviseVisualTreeChange}
 RegisterClassW CreateWindowExW DefWindowProcW FindWindowW FindWindowExW GetWindowRect PtInRect IsWindow
-GetClassNameW PostMessageW GetModuleHandleExW COPYDATASTRUCT HWND_MESSAGE WM_COPYDATA WM_APP
+GetClassNameW PostMessageW SendMessageTimeoutW GetTickCount64 SMTO_ABORTIFHUNG SMTO_BLOCK GetModuleHandleExW COPYDATASTRUCT HWND_MESSAGE WM_COPYDATA WM_APP
 CLASS_E_NOAGGREGATION CLASS_E_CLASSNOTAVAILABLE GET_MODULE_HANDLE_EX_FLAG_PIN GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT
-Windows.UI.Xaml.UIElement::{Opacity, Visibility, XamlRoot, OpacityProperty, VisibilityProperty}
-Windows.UI.Xaml.FrameworkElement::{}
+Windows.UI.Xaml.UIElement::{Opacity, Visibility, XamlRoot, OpacityProperty, VisibilityProperty, PointerEnteredEvent, PointerExitedEvent, PointerWheelChangedEvent, AddHandler}
+Windows.UI.Xaml.FrameworkElement::{ActualWidth, ActualHeight}
 Windows.UI.Xaml.DependencyObject::{RegisterPropertyChangedCallback}
 Windows.UI.Xaml.DependencyProperty::{}
 Windows.UI.Xaml.VisualStateManager::{GetVisualStateGroups}
 Windows.UI.Xaml.VisualStateGroup::{Name, CurrentState, CurrentStateChanged}
 Windows.UI.Xaml.VisualState::{Name}
-Windows.UI.Xaml.XamlRoot::{}
+Windows.UI.Xaml.XamlRoot::{Content}
 Windows.UI.Xaml.Media.VisualTreeHelper::{GetParent, GetChildrenCount, GetChild}
 Windows.UI.Xaml.Media.Brush::{Opacity}
 Windows.UI.Xaml.Media.SolidColorBrush::{CreateInstance, Color}
@@ -22,3 +22,21 @@ Windows.UI.Xaml.Shapes.Shape::{Fill, FillProperty}
 Windows.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer::{CreatePeerForElement}
 Windows.UI.Xaml.Automation.Peers.AutomationPeer::{GetBoundingRectangle, GetAutomationId}
 Windows.System.DispatcherQueue::{GetForCurrentThread, TryEnqueue}
+Windows.UI.Xaml.RoutedEvent::{}
+Windows.UI.Xaml.Input.PointerEventHandler
+Windows.UI.Xaml.Input.PointerRoutedEventArgs::{GetCurrentPoint, Handled}
+Windows.UI.Input.PointerPoint::{Properties}
+Windows.UI.Input.PointerPointProperties::{IsHorizontalMouseWheel, MouseWheelDelta}
+Windows.UI.Xaml.Hosting.ElementCompositionPreview::{GetElementVisual, SetIsTranslationEnabled}
+Windows.UI.Composition.CompositionObject::{Compositor, StartAnimation, StopAnimation}
+Windows.UI.Composition.Visual::{Scale, CenterPoint, Opacity}
+Windows.UI.Composition.Compositor::{CreateSpringVector3Animation, CreateVector3KeyFrameAnimation, CreateScalarKeyFrameAnimation, CreateCubicBezierEasingFunction}
+Windows.UI.Composition.CompositionAnimation::{}
+Windows.UI.Composition.CompositionEasingFunction::{}
+Windows.UI.Composition.CubicBezierEasingFunction::{}
+Windows.UI.Composition.SpringVector3NaturalMotionAnimation::{DampingRatio, Period}
+Windows.UI.Composition.Vector3NaturalMotionAnimation::{FinalValue}
+Windows.UI.Composition.KeyFrameAnimation::{Duration}
+Windows.UI.Composition.Vector3KeyFrameAnimation::{InsertKeyFrame, InsertKeyFrameWithEasingFunction}
+Windows.UI.Composition.ScalarKeyFrameAnimation::{InsertKeyFrame, InsertKeyFrameWithEasingFunction}
+Windows.UI.ViewManagement.UISettings::{AnimationsEnabled}
