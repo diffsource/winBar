@@ -1,0 +1,17 @@
+[package]
+name = "tap"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "TaskbarTap"
+crate-type = ["cdylib"]
+
+[dependencies]
+proto = { path = "../proto" }
+windows-core = "=0.101.0"
+windows-collections = "=0.101.0"
+
+[lints]
+workspace = true

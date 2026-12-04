@@ -1,0 +1,664 @@
+//! winBar (TaskbarTweaker.exe), Rust core: taskbar styles, tray visibility and pinned hiding,
+//! driven by settings.json. No settings window yet: the C# build stays the full app until parity.
+//!
+//! Everything runs on one thread with a plain message loop. There is no permanent timer: work
+//! happens on window messages, WinEvents and raw Alt input; timers run only while a setting
+//! needs them (see `engine::Needs`).
+#![windows_subsystem = "windows"]
+
+#[allow(
+    non_snake_case,
+    non_camel_case_types,
+    non_upper_case_globals,
+    dead_code,
+    clippy::all
+)]
+mod bindings;
+mod colors;
+mod engine;
+mod settings;
+mod win;
+
+use bindings::*;
+use engine::{Engine, Needs};
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicPtr, Ordering};
+use windows_core::PCWSTR;
+
+const WM_TRAY: u32 = 0x8000 + 41;
+const WM_FOREGROUND: u32 = 0x8000 + 42;
+const WM_LOCATION: u32 = 0x8000 + 43;
+const WM_EXPLORER_SHOW: u32 = 0x8000 + 44;
+const WM_INPUT: u32 = 0x00FF;
+const WM_DISPLAYCHANGE: u32 = 0x007E;
+const WM_SETTINGCHANGE: u32 = 0x001A;
+const WM_THEMECHANGED: u32 = 0x031A;
+const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
+const WM_TIMER: u32 = 0x0113;
+
+const TIMER_POINTER: usize = 1;
+const TIMER_INJECT: usize = 2;
+const TIMER_CLARITY: usize = 3;
+const TIMER_LEGACY_PINNED: usize = 4;
+const TIMER_DEBOUNCE: usize = 5;
+const TIMER_DISPLAY: usize = 6;
+
+const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
+const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
+const EVENT_OBJECT_SHOW: u32 = 0x8002;
+const EVENT_OBJECT_LOCATIONCHANGE: u32 = 0x800B;
+const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
+
+static SHELL: AtomicPtr<HWND__> = AtomicPtr::new(core::ptr::null_mut());
+
+#[derive(Default)]
+struct Hooks {
+    foreground: Option<HWINEVENTHOOK>,
+    location: Option<(HWINEVENTHOOK, u32)>,
+    explorer: Option<(HWINEVENTHOOK, u32)>,
+}
+
+thread_local! {
+    static ENGINE: RefCell<Option<Engine>> = const { RefCell::new(None) };
+    static HOOKS: RefCell<Hooks> = RefCell::new(Hooks::default());
+    static APPLIED_NEEDS: Cell<Needs> = Cell::new(Needs::default());
+    static LAST_MAXIMIZED: Cell<bool> = const { Cell::new(false) };
+    static DISPLAY_RETRIES: Cell<u32> = const { Cell::new(0) };
+    static MESSAGES: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+}
+
+fn register_message(name: &str) -> u32 {
+    let name = win::wide(name);
+    unsafe { RegisterWindowMessageW(PCWSTR(name.as_ptr())) }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let has = |flag: &str| args.iter().any(|a| a == flag);
+    if has("--exit") {
+        exit_running();
+        return;
+    }
+    if has("--folders") || args.first().is_some_and(|a| a == "--workspace") {
+        message_box(
+            "This winBar function is not in the Rust build yet. Use the C# build for folders and workspaces.",
+        );
+        return;
+    }
+    // `--tray` is accepted for compatibility (the autostart entry uses it); the core always starts in the tray.
+    // `--updated` comes from the C# updater and needs nothing here.
+    let quiet = has("--tray") || has("--updated");
+    if !single_instance() {
+        if !quiet {
+            message_box("winBar is already running. Stop it first with: TaskbarTweaker.exe --exit");
+        }
+        return;
+    }
+    let _ = unsafe { CoInitializeEx(core::ptr::null_mut(), 2) }; // COINIT_APARTMENTTHREADED, for WIC and IDesktopWallpaper
+    run();
+}
+
+fn message_box(text: &str) {
+    let (text, title) = (win::wide(text), win::wide("winBar"));
+    unsafe {
+        MessageBoxW(
+            core::ptr::null_mut(),
+            PCWSTR(text.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            0x40,
+        )
+    }; // MB_ICONINFORMATION
+}
+
+/// Other TaskbarTweaker.exe processes (C# or Rust build), excluding this one.
+fn other_instances() -> Vec<u32> {
+    let mut pids = Vec::new();
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(0x2, 0); // TH32CS_SNAPPROCESS
+        if snapshot as isize == -1 {
+            return pids;
+        }
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let me = GetCurrentProcessId();
+        let mut ok = Process32FirstW(snapshot, &mut entry).as_bool();
+        while ok {
+            if entry.th32ProcessID != me
+                && win::from_wide(&entry.szExeFile).eq_ignore_ascii_case("TaskbarTweaker.exe")
+            {
+                pids.push(entry.th32ProcessID);
+            }
+            ok = Process32NextW(snapshot, &mut entry).as_bool();
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    pids
+}
+
+/// Waits up to `ms` for a process to end. True when it ended (or cannot be opened).
+fn wait_for_exit(pid: u32, ms: u32) -> bool {
+    unsafe {
+        let process = OpenProcess(0x0010_0000, false.into(), pid); // SYNCHRONIZE
+        if process.is_null() {
+            return true;
+        }
+        let ended = WaitForSingleObject(process, ms) == 0;
+        let _ = CloseHandle(process);
+        ended
+    }
+}
+
+/// Lets scripts and agents stop the tray instance cleanly (taskbar restored), as the C# build does.
+fn exit_running() {
+    let others = other_instances();
+    let _ = unsafe { PostMessageW(win::HWND_BROADCAST, register_message("winBar.Exit"), 0, 0) };
+    for pid in others {
+        wait_for_exit(pid, 5000);
+    }
+}
+
+/// One instance at a time, whichever build: two would fight over the taskbar.
+fn single_instance() -> bool {
+    let name = win::wide("Local\\winBar.TaskbarTweaker.Rust");
+    let mutex = unsafe { CreateMutexW(core::ptr::null_mut(), true.into(), PCWSTR(name.as_ptr())) };
+    if mutex.is_null() || unsafe { GetLastError() } == 183 {
+        return false; // ERROR_ALREADY_EXISTS; the handle lives until the process ends
+    }
+    // Another Rust instance that lost the mutex is exiting right now; a C# instance stays.
+    other_instances()
+        .into_iter()
+        .all(|pid| wait_for_exit(pid, 1000))
+}
+
+fn run() {
+    let instance = unsafe { GetModuleHandleW(PCWSTR::null()) };
+    let class = win::wide("winBar.Rust");
+    let wc = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(window_proc),
+        hInstance: instance,
+        lpszClassName: PCWSTR(class.as_ptr()),
+        ..Default::default()
+    };
+    unsafe { RegisterClassExW(&wc) };
+    MESSAGES.set((
+        register_message("winBar.Exit"),
+        register_message("TaskbarCreated"),
+    ));
+    // A hidden top-level window: message-only windows miss broadcasts (exit, TaskbarCreated, setting changes).
+    let shell = unsafe {
+        CreateWindowExW(
+            0x80, // WS_EX_TOOLWINDOW
+            PCWSTR(class.as_ptr()),
+            PCWSTR(class.as_ptr()),
+            0,
+            0,
+            0,
+            0,
+            0,
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+            instance,
+            core::ptr::null_mut(),
+        )
+    };
+    if shell.is_null() {
+        return;
+    }
+    SHELL.store(shell, Ordering::Release);
+    let mut engine = Engine::new(settings::Store::load(&settings::Store::default_path()));
+    engine.sync_windows_theme(true);
+    ENGINE.with_borrow_mut(|e| *e = Some(engine));
+    tray(shell, 0x0000_0000); // NIM_ADD
+    refresh(shell, false);
+    let mut message = MSG::default();
+    while unsafe { GetMessageW(&mut message, core::ptr::null_mut(), 0, 0) }.as_bool() {
+        unsafe {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+/// Runs a refresh and adapts timers, hooks and raw input to what the settings now need.
+fn refresh(shell: HWND, clarity: bool) {
+    let needs = ENGINE.with_borrow_mut(|engine| {
+        let engine = engine.as_mut()?;
+        engine.refresh(shell, clarity);
+        Some(engine.needs)
+    });
+    if let Some(needs) = needs {
+        apply_needs(shell, needs);
+    }
+}
+
+fn apply_needs(shell: HWND, needs: Needs) {
+    let old = APPLIED_NEEDS.replace(needs);
+    let timer = |on: bool, was: bool, id: usize, ms: u32| unsafe {
+        if on && !was {
+            SetTimer(shell, id, ms, None);
+        } else if !on && was {
+            let _ = KillTimer(shell, id);
+        }
+    };
+    timer(needs.pointer, old.pointer, TIMER_POINTER, 100);
+    timer(needs.inject, old.inject, TIMER_INJECT, 1000);
+    timer(needs.clarity, old.clarity, TIMER_CLARITY, 2000);
+    timer(
+        needs.legacy_pinned,
+        old.legacy_pinned,
+        TIMER_LEGACY_PINNED,
+        5000,
+    );
+    if needs.alt != old.alt {
+        let device = RAWINPUTDEVICE {
+            usUsagePage: 1,
+            usUsage: 6,                                   // keyboard
+            dwFlags: if needs.alt { 0x100 } else { 0x1 }, // RIDEV_INPUTSINK : RIDEV_REMOVE
+            hwndTarget: if needs.alt {
+                shell
+            } else {
+                core::ptr::null_mut()
+            },
+        };
+        let _ = unsafe { RegisterRawInputDevices(&device, 1, size_of::<RAWINPUTDEVICE>() as u32) };
+    }
+    HOOKS.with_borrow_mut(|hooks| {
+        if needs.foreground && hooks.foreground.is_none() {
+            let hook = unsafe {
+                SetWinEventHook(
+                    EVENT_SYSTEM_FOREGROUND,
+                    EVENT_SYSTEM_MINIMIZEEND,
+                    core::ptr::null_mut(),
+                    Some(on_win_event),
+                    0,
+                    0,
+                    WINEVENT_SKIPOWNPROCESS,
+                )
+            };
+            hooks.foreground = (!hook.is_null()).then_some(hook);
+        } else if !needs.foreground
+            && let Some(hook) = hooks.foreground.take()
+        {
+            let _ = unsafe { UnhookWinEvent(hook) };
+        }
+        retarget_location_hook(hooks, needs.foreground_location);
+        // Explorer shows new taskbars after display changes, and re-shows hidden ones.
+        let explorer = win::window_process(win::find_window("Shell_TrayWnd"));
+        if hooks.explorer.is_some_and(|(_, pid)| pid != explorer)
+            && let Some((hook, _)) = hooks.explorer.take()
+        {
+            let _ = unsafe { UnhookWinEvent(hook) };
+        }
+        if hooks.explorer.is_none() && explorer != 0 {
+            let hook = unsafe {
+                SetWinEventHook(
+                    EVENT_OBJECT_SHOW,
+                    EVENT_OBJECT_SHOW,
+                    core::ptr::null_mut(),
+                    Some(on_win_event),
+                    explorer,
+                    0,
+                    0,
+                )
+            };
+            hooks.explorer = (!hook.is_null()).then_some((hook, explorer));
+        }
+    });
+}
+
+/// Location events only for the foreground window's thread: a global hook would fire for every
+/// window and cursor move.
+fn retarget_location_hook(hooks: &mut Hooks, wanted: bool) {
+    let foreground = unsafe { GetForegroundWindow() };
+    let mut pid = 0;
+    let thread = if wanted && !foreground.is_null() {
+        unsafe { GetWindowThreadProcessId(foreground, &mut pid) }
+    } else {
+        0
+    };
+    if hooks.location.is_some_and(|(_, t)| t == thread) {
+        return;
+    }
+    if let Some((hook, _)) = hooks.location.take() {
+        let _ = unsafe { UnhookWinEvent(hook) };
+    }
+    if thread != 0 {
+        let hook = unsafe {
+            SetWinEventHook(
+                EVENT_OBJECT_LOCATIONCHANGE,
+                EVENT_OBJECT_LOCATIONCHANGE,
+                core::ptr::null_mut(),
+                Some(on_win_event),
+                pid,
+                thread,
+                WINEVENT_SKIPOWNPROCESS,
+            )
+        };
+        hooks.location = (!hook.is_null()).then_some((hook, thread));
+    }
+    LAST_MAXIMIZED.set(!foreground.is_null() && unsafe { IsZoomed(foreground) }.as_bool());
+}
+
+/// Out-of-context WinEvents arrive through this thread's message loop; post to keep handling in one place.
+unsafe extern "system" fn on_win_event(
+    _: HWINEVENTHOOK,
+    event: u32,
+    window: HWND,
+    object: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    let shell = SHELL.load(Ordering::Acquire);
+    let message = match event {
+        EVENT_OBJECT_LOCATIONCHANGE if object == 0 => WM_LOCATION,
+        EVENT_OBJECT_SHOW if object == 0 => WM_EXPLORER_SHOW,
+        EVENT_SYSTEM_FOREGROUND..=EVENT_SYSTEM_MINIMIZEEND => WM_FOREGROUND,
+        _ => return,
+    };
+    let _ = unsafe { PostMessageW(shell, message, window as usize, 0) };
+}
+
+/// Coalesces bursts of events into one refresh.
+fn debounce(shell: HWND) {
+    unsafe { SetTimer(shell, TIMER_DEBOUNCE, 50, None) };
+}
+
+fn tray(shell: HWND, action: u32) {
+    let mut data = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: shell,
+        uID: 1,
+        uFlags: 0x1 | 0x2 | 0x4, // NIF_MESSAGE | NIF_ICON | NIF_TIP
+        uCallbackMessage: WM_TRAY,
+        ..Default::default()
+    };
+    unsafe {
+        let size = GetSystemMetrics(49); // SM_CXSMICON
+        data.hIcon = LoadImageW(
+            GetModuleHandleW(PCWSTR::null()),
+            PCWSTR(std::ptr::without_provenance::<u16>(1)), // MAKEINTRESOURCE(1): the icon from the resource file
+            1,
+            size,
+            size,
+            0,
+        ) as HICON;
+    }
+    for (slot, unit) in data.szTip.iter_mut().zip("winBar".encode_utf16()) {
+        *slot = unit;
+    }
+    let _ = unsafe { Shell_NotifyIconW(action, &mut data) };
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Language {
+    English,
+    German,
+    Swiss,
+}
+
+fn language(setting: &str) -> Language {
+    match setting.trim() {
+        "Deutsch" | "German" => Language::German,
+        "Schwiizerdütsch" | "Swiss German" => Language::Swiss,
+        "System" if unsafe { GetUserDefaultUILanguage() } & 0x3FF == 0x07 => Language::German,
+        _ => Language::English,
+    }
+}
+
+fn t(
+    language: Language,
+    english: &'static str,
+    german: &'static str,
+    swiss: &'static str,
+) -> &'static str {
+    match language {
+        Language::English => english,
+        Language::German => german,
+        Language::Swiss => swiss,
+    }
+}
+
+const MENU_THEME: usize = 100;
+const MENU_FOLLOW: usize = 200;
+const MENU_RELOAD: usize = 201;
+const MENU_EXIT: usize = 202;
+
+fn show_menu(shell: HWND) {
+    let Some((current, follow, lang)) = ENGINE.with_borrow(|e| {
+        e.as_ref().map(|e| {
+            (
+                e.store.theme_match().map(|t| t.id),
+                e.store.settings.follow_windows_theme,
+                language(&e.store.settings.language),
+            )
+        })
+    }) else {
+        return;
+    };
+    let add = |menu: HMENU, flags: u32, id: usize, text: &str| {
+        let text = win::wide(text);
+        let _ = unsafe { AppendMenuW(menu, flags, id, PCWSTR(text.as_ptr())) };
+    };
+    let checked = |on: bool| if on { 0x8 } else { 0 }; // MF_CHECKED
+    let command = unsafe {
+        let menu = CreatePopupMenu();
+        let themes = CreatePopupMenu();
+        for (i, theme) in settings::THEMES.iter().enumerate() {
+            add(
+                themes,
+                checked(current == Some(theme.id)),
+                MENU_THEME + i,
+                theme.name,
+            );
+        }
+        add(
+            menu,
+            0x10,
+            themes as usize,
+            t(lang, "Themes", "Designs", "Designs"),
+        ); // MF_POPUP
+        add(
+            menu,
+            checked(follow),
+            MENU_FOLLOW,
+            t(
+                lang,
+                "Follow Windows light/dark mode",
+                "Windows-Modus hell/dunkel folgen",
+                "Em Windows-Modus hell/dunkel folge",
+            ),
+        );
+        add(
+            menu,
+            0,
+            MENU_RELOAD,
+            t(
+                lang,
+                "Reload settings.json",
+                "settings.json neu laden",
+                "settings.json neu lade",
+            ),
+        );
+        add(menu, 0x800, 0, ""); // MF_SEPARATOR
+        add(menu, 0, MENU_EXIT, t(lang, "Exit", "Beenden", "Beände"));
+        let (x, y) = win::cursor();
+        let _ = SetForegroundWindow(shell);
+        // The menu runs a modal loop that dispatches messages: no engine borrow is held here.
+        let command =
+            TrackPopupMenu(menu, 0x100 | 0x2, x, y, 0, shell, core::ptr::null()).0 as usize; // TPM_RETURNCMD | TPM_RIGHTBUTTON
+        let _ = PostMessageW(shell, 0, 0, 0); // WM_NULL, so the menu closes on the next outside click
+        let _ = DestroyMenu(menu);
+        command
+    };
+    match command {
+        MENU_EXIT => exit_app(shell),
+        MENU_FOLLOW => change_settings(shell, |engine| {
+            let follow = !engine.store.settings.follow_windows_theme;
+            engine.store.set("FollowWindowsTheme", follow.into());
+            let _ = engine.store.save();
+            engine.sync_windows_theme(true);
+        }),
+        MENU_RELOAD => change_settings(shell, |engine| {
+            engine.store = settings::Store::load(&settings::Store::default_path());
+            engine.sync_windows_theme(true);
+        }),
+        id if (MENU_THEME..MENU_THEME + settings::THEMES.len()).contains(&id) => {
+            change_settings(shell, |engine| {
+                if let Some(theme) = settings::THEMES.get(id - MENU_THEME) {
+                    engine.store.apply_theme(theme);
+                    // Picking a theme by hand ends following the Windows mode, as in the C# build.
+                    engine.store.set("FollowWindowsTheme", false.into());
+                    let _ = engine.store.save();
+                }
+            })
+        }
+        _ => {}
+    }
+}
+
+fn change_settings(shell: HWND, change: impl FnOnce(&mut Engine)) {
+    ENGINE.with_borrow_mut(|engine| engine.as_mut().map(change));
+    refresh(shell, true);
+}
+
+fn exit_app(shell: HWND) {
+    ENGINE.with_borrow_mut(|engine| {
+        if let Some(engine) = engine.as_mut() {
+            engine.restore();
+        }
+    });
+    tray(shell, 0x2); // NIM_DELETE
+    unsafe {
+        let _ = DestroyWindow(shell);
+        PostQuitMessage(0);
+    }
+}
+
+/// Alt pressed or released: raw input reports every key, so filter for VK_MENU.
+fn is_alt_input(handle: LPARAM) -> bool {
+    let mut input = RAWINPUT::default();
+    let mut size = size_of::<RAWINPUT>() as u32;
+    let read = unsafe {
+        GetRawInputData(
+            handle as HRAWINPUT,
+            0x1000_0003,
+            &mut input as *mut RAWINPUT as LPVOID,
+            &mut size,
+            size_of::<RAWINPUTHEADER>() as u32,
+        ) // RID_INPUT
+    };
+    read != u32::MAX && input.header.dwType == 1 && unsafe { input.data.keyboard.VKey } == 0x12 // RIM_TYPEKEYBOARD, VK_MENU
+}
+
+unsafe extern "system" fn window_proc(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let handled = std::panic::catch_unwind(|| handle(shell, message, w, l));
+    match handled {
+        Ok(Some(result)) => result,
+        Ok(None) => unsafe { DefWindowProcW(shell, message, w, l) },
+        Err(_) => {
+            // Never leave the taskbar half-styled after a bug: restore it and quit.
+            let _ = std::panic::catch_unwind(|| exit_app(shell));
+            0
+        }
+    }
+}
+
+fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
+    let (exit, taskbar_created) = MESSAGES.get();
+    match message {
+        _ if message == exit && exit != 0 => exit_app(shell),
+        _ if message == taskbar_created && taskbar_created != 0 => {
+            ENGINE.with_borrow_mut(|e| e.as_mut().map(Engine::explorer_restarted));
+            tray(shell, 0x0); // NIM_ADD: the old icon died with Explorer
+            refresh(shell, true);
+        }
+        WM_TRAY => {
+            if matches!(l as u32 & 0xFFFF, 0x0202 | 0x0205 | 0x007B) {
+                show_menu(shell); // WM_LBUTTONUP, WM_RBUTTONUP, WM_CONTEXTMENU
+            }
+            return Some(0);
+        }
+        WM_INPUT => {
+            if is_alt_input(l) {
+                refresh(shell, false);
+            }
+            return None; // DefWindowProc releases the input
+        }
+        WM_FOREGROUND => {
+            HOOKS.with_borrow_mut(|hooks| {
+                retarget_location_hook(hooks, APPLIED_NEEDS.get().foreground_location)
+            });
+            refresh(shell, false);
+        }
+        WM_LOCATION => {
+            // Only maximize and restore matter; ignore ordinary moves and resizes.
+            let window = w as HWND;
+            if window == unsafe { GetForegroundWindow() } {
+                let maximized = unsafe { IsZoomed(window) }.as_bool();
+                if LAST_MAXIMIZED.replace(maximized) != maximized {
+                    refresh(shell, false);
+                }
+            }
+        }
+        WM_EXPLORER_SHOW => {
+            let class = win::class_name(w as HWND);
+            if class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd" {
+                debounce(shell);
+            }
+        }
+        engine::WM_INJECTED => refresh(shell, false),
+        WM_DISPLAYCHANGE => {
+            ENGINE.with_borrow_mut(|e| e.as_mut().map(Engine::display_changed));
+            refresh(shell, true);
+            // Explorer creates the taskbars of new displays a little later.
+            DISPLAY_RETRIES.set(3);
+            unsafe { SetTimer(shell, TIMER_DISPLAY, 1500, None) };
+        }
+        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
+            // Decode the wallpaper again only when it (SPI_SETDESKWALLPAPER) or the theme changed.
+            let wallpaper = message != WM_SETTINGCHANGE || w == 0x14;
+            ENGINE.with_borrow_mut(|e| {
+                if let Some(e) = e.as_mut() {
+                    e.theme_changed(wallpaper);
+                    e.sync_windows_theme(false);
+                }
+            });
+            refresh(shell, false);
+        }
+        WM_TIMER => {
+            match w {
+                TIMER_DEBOUNCE => {
+                    let _ = unsafe { KillTimer(shell, TIMER_DEBOUNCE) };
+                    refresh(shell, false);
+                }
+                TIMER_DISPLAY => {
+                    let left = DISPLAY_RETRIES.get().saturating_sub(1);
+                    DISPLAY_RETRIES.set(left);
+                    if left == 0 {
+                        let _ = unsafe { KillTimer(shell, TIMER_DISPLAY) };
+                    }
+                    refresh(shell, false);
+                }
+                TIMER_CLARITY => refresh(shell, true),
+                TIMER_POINTER => {
+                    if ENGINE.with_borrow_mut(|e| e.as_mut().is_some_and(Engine::pointer_moved)) {
+                        refresh(shell, false);
+                    }
+                }
+                TIMER_LEGACY_PINNED => {
+                    ENGINE.with_borrow_mut(|e| e.as_mut().map(Engine::resend_pinned));
+                    refresh(shell, false);
+                }
+                _ => refresh(shell, false),
+            }
+            return Some(0);
+        }
+        0x0010 => return Some(0), // WM_CLOSE: only --exit or the tray menu end winBar
+        _ => return None,
+    }
+    Some(0)
+}

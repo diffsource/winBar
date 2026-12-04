@@ -17,6 +17,8 @@
   <ItemGroup>
     <Compile Remove="tap\**" />
     <Compile Remove="tests\**" />
+    <Compile Remove="rust\**" />
+    <None Remove="rust\**" />
     <None Remove="tests\**" />
     <InternalsVisibleTo Include="winBar.Tests" />
     <EmbeddedResource Include="winbar.ico" LogicalName="winbar.ico" />

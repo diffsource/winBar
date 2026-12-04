@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "1.16.6"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+windows-bindgen = "=0.101.0"
+
+[profile.release]
+# Unwind, not abort: TaskbarTap.dll runs inside explorer.exe, where a panic must be caught, never kill the host.
+panic = "unwind"
+lto = true
+codegen-units = 1
+strip = true
+opt-level = 3
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "allow"

@@ -1,0 +1,24 @@
+// TaskbarTap.dll: XAML diagnostics TAP running inside explorer.exe.
+// Member lists keep the generated file small; add a member here before using it.
+IXamlDiagnostics IVisualTreeService3 IVisualTreeServiceCallback2 VisualElement VisualMutationType ParentChildRelation VisualElementState
+IObjectWithSite IClassFactory IVisualTreeService::{AdviseVisualTreeChange}
+RegisterClassW CreateWindowExW DefWindowProcW FindWindowW FindWindowExW GetWindowRect PtInRect IsWindow
+GetClassNameW PostMessageW GetModuleHandleExW COPYDATASTRUCT HWND_MESSAGE WM_COPYDATA WM_APP
+CLASS_E_NOAGGREGATION CLASS_E_CLASSNOTAVAILABLE GET_MODULE_HANDLE_EX_FLAG_PIN GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT
+Windows.UI.Xaml.UIElement::{Opacity, Visibility, XamlRoot, OpacityProperty, VisibilityProperty}
+Windows.UI.Xaml.FrameworkElement::{}
+Windows.UI.Xaml.DependencyObject::{RegisterPropertyChangedCallback}
+Windows.UI.Xaml.DependencyProperty::{}
+Windows.UI.Xaml.VisualStateManager::{GetVisualStateGroups}
+Windows.UI.Xaml.VisualStateGroup::{Name, CurrentState, CurrentStateChanged}
+Windows.UI.Xaml.VisualState::{Name}
+Windows.UI.Xaml.XamlRoot::{}
+Windows.UI.Xaml.Media.VisualTreeHelper::{GetParent, GetChildrenCount, GetChild}
+Windows.UI.Xaml.Media.Brush::{Opacity}
+Windows.UI.Xaml.Media.SolidColorBrush::{CreateInstance, Color}
+Windows.UI.Xaml.Media.AcrylicBrush::{CreateInstance, BackgroundSource, TintColor, TintOpacity, FallbackColor}
+Windows.UI.Xaml.Shapes.Rectangle::{}
+Windows.UI.Xaml.Shapes.Shape::{Fill, FillProperty}
+Windows.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer::{CreatePeerForElement}
+Windows.UI.Xaml.Automation.Peers.AutomationPeer::{GetBoundingRectangle, GetAutomationId}
+Windows.System.DispatcherQueue::{GetForCurrentThread, TryEnqueue}

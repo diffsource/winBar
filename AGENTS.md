@@ -68,6 +68,28 @@ Run before every release; CI runs it on every push. The tests cover settings loa
 scene rules, tray modes and translations. New German UI text fails the test until it also has a Swiss German line in
 `SwissGermanTranslations.cs`.
 
+## Rust core (in progress, not released)
+
+`rust/` holds a Rust rebuild of the core: taskbar styles, tray visibility, pinned hiding, themes and
+`MonitorLayouts`, driven by the same `settings.json`. It has no settings window, updater, hotkeys, stacks or
+scenes yet, so the C# build stays the shipped app until parity. Do not publish the Rust build as a release.
+
+```powershell
+cd rust
+cargo build --release          # target\x86_64-pc-windows-msvc\release\TaskbarTweaker.exe + TaskbarTap.dll
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace         # run `cargo build --workspace` first: the DLL smoke test loads the built DLL
+```
+
+- Needs the Rust toolchain from `rust/rust-toolchain.toml` and MSVC with the Windows SDK (`rc.exe` for the icon
+  and version resource).
+- Windows API bindings are generated. To use a new API, add its name to `rust/crates/gen/app.txt` or `tap.txt`
+  and run `cargo run -p gen`; commit the regenerated `bindings.rs`. CI fails when they are out of date.
+- Only one winBar runs at a time, either build. `--exit` from either build stops the other one.
+- The Rust DLL (`TaskbarTweakerTapR1`) stays inactive in an Explorer that already has the C++ DLL loaded. To test
+  it, Explorer must restart, which closes all File Explorer windows: ask the user first.
+- `bench\measure.ps1` records memory and CPU of the running build and Explorer to `bench\results.jsonl`.
+
 ## settings.json fields
 
 Integers unless noted. Defaults in brackets.

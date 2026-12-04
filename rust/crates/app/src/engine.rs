@@ -1,0 +1,712 @@
+//! Decides the taskbar look and pushes it to Explorer: window accents, helper messages and the
+//! per-monitor WBM6 snapshot. Port of the visual pass in Program.cs (MainForm timer, Taskbar,
+//! SendMonitorLayouts) and MonitorAccent.cs.
+//!
+//! `refresh` runs on events (window messages, WinEvents, raw Alt input) instead of a 100 ms
+//! timer; `Needs` tells the shell which events and timers the current settings require.
+
+use crate::bindings::*;
+use crate::colors::Colors;
+use crate::settings::{self, MonitorLayout, Settings, Store};
+use crate::win::{self, Rect, Screen, Taskbar};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+use windows_core::{PCSTR, PCWSTR};
+
+/// Posted to the shell window when an injection attempt finished.
+pub const WM_INJECTED: u32 = 0x8000 + 40;
+const ACCENT_FOR_STYLE: [u32; 6] = [0, 2, 2, 3, 4, 2];
+
+/// What the current settings and state need from the shell.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Needs {
+    /// Raw keyboard input, to react to Alt.
+    pub alt: bool,
+    /// 100 ms pointer timer: Peek modes, or a reveal that ends when the pointer leaves.
+    pub pointer: bool,
+    /// Foreground, minimize and maximize events.
+    pub foreground: bool,
+    /// Location events of the foreground window (maximize and restore).
+    pub foreground_location: bool,
+    /// 2 s Clarity sampling.
+    pub clarity: bool,
+    /// Injection retry while the helper is missing.
+    pub inject: bool,
+    /// Re-send pinned hiding every 5 s to the older C++ helper.
+    pub legacy_pinned: bool,
+}
+
+#[derive(Default)]
+struct Sent {
+    background: Option<bool>,
+    tray: Option<u32>,
+    pinned: Option<usize>,
+    accent: Option<(u32, u32)>,
+    snapshot: Option<Vec<u8>>,
+}
+
+pub struct Engine {
+    pub store: Store,
+    pub colors: Colors,
+    tap: HWND,
+    sent: Sent,
+    applied: HashMap<isize, (i32, u32)>,
+    native_ready: bool,
+    pinned_revealed: bool,
+    right_revealed: bool,
+    right_reveal_until: Instant,
+    /// Pointer over a bar, and over its right area, at the last pointer tick.
+    pointer_state: Option<(bool, bool)>,
+    last_system_light: Option<bool>,
+    // Injection
+    injecting: Arc<AtomicBool>,
+    injected_pid: Arc<AtomicU32>,
+    next_inject: Instant,
+    fast_inject_until: Instant,
+    last_inject: Option<Instant>,
+    explorer_crashes: u32,
+    inject_disabled: bool,
+    pub needs: Needs,
+}
+
+/// MonitorVisual: the appearance that applies to one display.
+#[derive(Clone, Copy)]
+struct Visual {
+    style: u32,
+    color: u32,
+    auto_contrast: bool,
+    app_accent: bool,
+    context_style: bool,
+    maximized_style: u32,
+    wallpaper_accent: bool,
+}
+
+fn visual(s: &Settings, layout: Option<&MonitorLayout>, native_ready: bool) -> Visual {
+    let any_remembered = !s.app_accent_colors.is_empty();
+    match layout.filter(|l| native_ready && l.appearance) {
+        Some(l) => Visual {
+            style: l.style,
+            color: l.color,
+            auto_contrast: l.auto_contrast,
+            app_accent: l.app_accent || any_remembered,
+            context_style: l.context_style,
+            maximized_style: l.maximized_style,
+            wallpaper_accent: s.wallpaper_accent,
+        },
+        None => Visual {
+            style: s.style,
+            color: s.color,
+            auto_contrast: s.auto_contrast,
+            app_accent: s.app_accent || any_remembered,
+            context_style: s.context_style,
+            maximized_style: s.maximized_style,
+            wallpaper_accent: s.wallpaper_accent,
+        },
+    }
+}
+
+/// Windows treats a zero-alpha acrylic tint inconsistently. One alpha step keeps 0% opacity
+/// effectively transparent without jumping to a dark tint.
+pub fn ensure_acrylic_color(argb: u32) -> u32 {
+    if argb & 0xFF00_0000 != 0 {
+        return argb;
+    }
+    let rgb = argb & 0xFF_FFFF;
+    0x0100_0000 | if rgb == 0 { 0x2A405A } else { rgb }
+}
+
+/// NearRightArea: the pointer is over the tray end of a bar.
+fn near_right_area(bar: Rect, (x, y): (i32, i32)) -> bool {
+    bar.contains(x, y)
+        && if bar.width() > bar.height() * 3 {
+            x >= bar.right - (bar.width() / 3).min(260)
+        } else {
+            y >= bar.bottom - (bar.height() / 3).min(260)
+        }
+}
+
+fn same_screen(a: Option<&Screen>, b: &Screen) -> bool {
+    a.is_some_and(|a| a.device.eq_ignore_ascii_case(&b.device))
+}
+
+/// The helper window in Explorer: the Rust DLL first, then the C++ one.
+pub fn tap_window() -> (HWND, bool) {
+    let rust = win::find_message_window(proto::TAP_CLASS);
+    if !rust.is_null() {
+        return (rust, false);
+    }
+    for class in proto::LEGACY_TAP_CLASSES {
+        let legacy = win::find_message_window(class);
+        if !legacy.is_null() {
+            return (legacy, true);
+        }
+    }
+    (core::ptr::null_mut(), false)
+}
+
+impl Engine {
+    pub fn new(store: Store) -> Self {
+        let now = Instant::now();
+        Self {
+            store,
+            colors: Colors::default(),
+            tap: core::ptr::null_mut(),
+            sent: Sent::default(),
+            applied: HashMap::new(),
+            native_ready: false,
+            pinned_revealed: false,
+            right_revealed: false,
+            right_reveal_until: now,
+            pointer_state: None,
+            last_system_light: None,
+            injecting: Arc::new(AtomicBool::new(false)),
+            injected_pid: Arc::new(AtomicU32::new(0)),
+            next_inject: now,
+            fast_inject_until: now + Duration::from_secs(30),
+            last_inject: None,
+            explorer_crashes: 0,
+            inject_disabled: false,
+            needs: Needs::default(),
+        }
+    }
+
+    /// Explorer restarted: new taskbar windows, no helper yet.
+    pub fn explorer_restarted(&mut self) {
+        let now = Instant::now();
+        // A helper that crashes Explorer would otherwise be injected again on every restart.
+        if self
+            .last_inject
+            .is_some_and(|at| now - at < Duration::from_secs(60))
+        {
+            self.explorer_crashes += 1;
+            if self.explorer_crashes >= 2 {
+                self.inject_disabled = true;
+            }
+        }
+        self.next_inject = now;
+        self.fast_inject_until = now + Duration::from_secs(30);
+        self.applied.clear();
+        self.sent = Sent::default();
+    }
+
+    /// Theme or accent changed; Windows may also reset the window accent then.
+    pub fn theme_changed(&mut self, wallpaper: bool) {
+        self.colors.invalidate_system();
+        if wallpaper {
+            self.colors.invalidate_wallpaper();
+        }
+        self.applied.clear();
+    }
+
+    pub fn display_changed(&mut self) {
+        self.colors.invalidate_wallpaper();
+    }
+
+    /// Follow Windows light/dark: apply the chosen theme only when the Windows mode changed,
+    /// so a theme picked under the same mode is not undone. Returns true when settings changed.
+    pub fn sync_windows_theme(&mut self, force: bool) -> bool {
+        if !self.store.settings.follow_windows_theme {
+            self.last_system_light = None;
+            return false;
+        }
+        let light = win::system_uses_light_theme();
+        if !force && self.last_system_light == Some(light) {
+            return false;
+        }
+        self.last_system_light = Some(light);
+        let s = &self.store.settings;
+        let wanted = if light {
+            &s.light_theme_id
+        } else {
+            &s.dark_theme_id
+        };
+        // Shared (imported) themes are not available in the Rust build yet: use the built-in default.
+        let Some(theme) = settings::find_theme(wanted)
+            .or_else(|| settings::find_theme(if light { "pearl" } else { "glass" }))
+        else {
+            return false;
+        };
+        if self.store.theme_match().is_some_and(|t| t.id == theme.id) {
+            return false;
+        }
+        self.store.apply_theme(theme);
+        let _ = self.store.save();
+        true
+    }
+
+    /// The 100 ms pointer timer's cheap check: true when a refresh could change something,
+    /// that is the pointer entered or left a bar or its right area, or a tray reveal may expire.
+    pub fn pointer_moved(&mut self) -> bool {
+        let pointer = win::cursor();
+        let state = win::taskbar_windows()
+            .into_iter()
+            .filter_map(win::window_rect)
+            .fold((false, false), |(on, near), bar| {
+                (
+                    on || bar.contains(pointer.0, pointer.1),
+                    near || near_right_area(bar, pointer),
+                )
+            });
+        let changed = self.pointer_state.replace(state) != Some(state);
+        changed || self.right_revealed
+    }
+
+    /// Recomputes and sends the look. `clarity_reread` re-samples Clarity's pixels.
+    pub fn refresh(&mut self, shell: HWND, clarity_reread: bool) {
+        let s = self.store.settings.clone();
+        if clarity_reread {
+            self.colors.new_clarity_round();
+        }
+        let now = Instant::now();
+        let alt = win::alt_down();
+        let pointer = win::cursor();
+        let bars = win::taskbars();
+        let on_bar = bars.iter().any(|b| b.bounds.contains(pointer.0, pointer.1));
+        let near_right = bars.iter().any(|b| near_right_area(b.bounds, pointer));
+
+        if alt {
+            self.pinned_revealed = true;
+        } else if self.pinned_revealed && !on_bar {
+            self.pinned_revealed = false;
+        }
+        // RightAreaModes.UpdateAltReveal: Alt reveals the tray; it stays while the pointer is over it.
+        if alt || (self.right_revealed && near_right) {
+            self.right_revealed = true;
+            self.right_reveal_until = now + Duration::from_millis(450);
+        } else if now >= self.right_reveal_until {
+            self.right_revealed = false;
+        }
+        let pinned_hidden = s.hide_pinned_until_alt && !self.pinned_revealed;
+        let mouse_peek = settings::has_mouse_peek(&s.right_modes);
+        let tray_mask = settings::hidden_mask(
+            &s.right_modes,
+            self.right_revealed,
+            mouse_peek && near_right,
+        );
+
+        let foreground = unsafe { GetForegroundWindow() };
+        let maximized = !foreground.is_null() && unsafe { IsZoomed(foreground) }.as_bool();
+        let foreground_screen = win::screen_of(foreground);
+        let sample_icon = s.app_accent || s.monitor_layouts.iter().any(|l| l.app_accent);
+        let app_tint = if sample_icon || !s.app_accent_colors.is_empty() {
+            self.colors
+                .app_tint(foreground, sample_icon, |path| s.accent_color_for(path))
+        } else {
+            None
+        };
+
+        let (tap, legacy) = tap_window();
+        if tap != self.tap {
+            // A new helper knows nothing yet: send everything, also to a reused HWND value.
+            self.tap = tap;
+            self.sent = Sent::default();
+            if !tap.is_null() {
+                // An earlier winBar may have left stacks or hover on the helper: clear them.
+                post(tap, proto::MSG_STACKS, 0, 0);
+                post(tap, proto::MSG_HOVER_RECEIVER, 0, 0);
+            }
+        }
+        let mut clarity = false;
+        self.native_ready = !tap.is_null()
+            && self.send_snapshot(
+                &s,
+                &bars,
+                alt,
+                pointer,
+                foreground_screen.as_ref(),
+                maximized,
+                app_tint,
+                &mut clarity,
+            );
+
+        let active_style = if s.context_style && maximized {
+            s.maximized_style
+        } else {
+            s.style
+        };
+        let hide_background = active_style > 0;
+        if !tap.is_null() {
+            if self.sent.background != Some(hide_background) {
+                post(tap, proto::MSG_BACKGROUND, hide_background as usize, 0);
+                self.sent.background = Some(hide_background);
+            }
+            if self.sent.tray != Some(tray_mask) {
+                post(tap, proto::MSG_TRAY, tray_mask as usize, 0);
+                self.sent.tray = Some(tray_mask);
+            }
+            let pinned = ((s.keep_pinned as usize) << 1) | pinned_hidden as usize;
+            if self.sent.pinned != Some(pinned) {
+                post(tap, proto::MSG_PINNED, pinned, 0);
+                self.sent.pinned = Some(pinned);
+            }
+        }
+
+        // The global brush follows the primary display.
+        let screens = win::screens();
+        if let Some(primary) = screens.iter().find(|screen| screen.primary) {
+            let global = visual(&s, None, false);
+            let active = same_screen(foreground_screen.as_ref(), primary);
+            let accent = self.resolve(primary, global, active, maximized, app_tint, &mut clarity);
+            if !tap.is_null() && self.sent.accent != Some(accent) {
+                post(tap, proto::MSG_ACCENT, accent.0 as usize, accent.1 as isize);
+                self.sent.accent = Some(accent);
+            }
+        }
+        let native_brush = self.native_ready || !tap.is_null();
+        self.apply_accents(
+            &s,
+            &bars,
+            foreground_screen.as_ref(),
+            maximized,
+            app_tint,
+            native_brush,
+            &mut clarity,
+        );
+        if s.hide_taskbar {
+            for bar in &bars {
+                let _ = unsafe { ShowWindow(bar.handle, 0) }; // SW_HIDE
+            }
+        }
+
+        let require_helper = s.has_native_overrides();
+        let wants_helper = hide_background || tray_mask != 0 || pinned_hidden || require_helper;
+        if tap.is_null() && wants_helper {
+            self.inject(shell);
+        }
+        let layout_modes = s
+            .monitor_layouts
+            .iter()
+            .filter(|l| l.native_visibility)
+            .filter_map(|l| l.right_modes);
+        let any_peek = settings::has_peek(&s.right_modes)
+            || layout_modes.clone().any(|m| settings::has_peek(&m));
+        let any_mouse_peek =
+            mouse_peek || layout_modes.clone().any(|m| settings::has_mouse_peek(&m));
+        let layout_pins = s
+            .monitor_layouts
+            .iter()
+            .any(|l| l.native_pinned && l.hide_pinned_until_alt);
+        let context = s.context_style
+            || s.monitor_layouts
+                .iter()
+                .any(|l| l.appearance && l.context_style);
+        self.needs = Needs {
+            alt: any_peek || s.hide_pinned_until_alt || layout_pins,
+            pointer: any_mouse_peek
+                || self.pinned_revealed
+                || self.right_revealed
+                || (alt && (any_peek || s.hide_pinned_until_alt || layout_pins)),
+            foreground: context
+                || sample_icon
+                || !s.app_accent_colors.is_empty()
+                || s.has_native_overrides(),
+            foreground_location: context,
+            clarity,
+            inject: tap.is_null() && wants_helper && !self.inject_disabled,
+            legacy_pinned: legacy && pinned_hidden,
+        };
+    }
+
+    /// MonitorAccent.Resolve: accent state and ABGR tint for one display.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve(
+        &mut self,
+        screen: &Screen,
+        v: Visual,
+        active_here: bool,
+        maximized: bool,
+        app_tint: Option<u32>,
+        clarity: &mut bool,
+    ) -> (u32, u32) {
+        let style = if v.context_style && maximized && active_here {
+            v.maximized_style
+        } else {
+            v.style
+        }
+        .min(5);
+        let mut color = if style == 5 {
+            *clarity = true;
+            self.colors.clarity_tint(screen)
+        } else if v.wallpaper_accent {
+            self.colors.wallpaper_tint(screen, v.color)
+        } else if let (true, true, Some(tint)) = (v.app_accent, active_here, app_tint) {
+            (v.color & 0xFF00_0000) | tint
+        } else if v.auto_contrast {
+            self.colors.system_tint(v.color)
+        } else {
+            v.color
+        };
+        let state = ACCENT_FOR_STYLE[style as usize];
+        if state == 4 {
+            color = ensure_acrylic_color(color);
+        }
+        (state, if style == 1 { 0 } else { proto::to_abgr(color) })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_accents(
+        &mut self,
+        s: &Settings,
+        bars: &[Taskbar],
+        fg: Option<&Screen>,
+        maximized: bool,
+        app_tint: Option<u32>,
+        native_brush: bool,
+        clarity: &mut bool,
+    ) {
+        for bar in bars {
+            let v = visual(s, s.layout_for(&bar.screen.device), self.native_ready);
+            let (state, abgr) = self.resolve(
+                &bar.screen,
+                v,
+                same_screen(fg, &bar.screen),
+                maximized,
+                app_tint,
+                clarity,
+            );
+            // The XAML fill owns tint and opacity. Keep the window transparent beneath it,
+            // otherwise its backdrop turns solid before the brush samples it.
+            let (state, abgr) = if native_brush && (2..=4).contains(&state) {
+                (2, 0)
+            } else {
+                (state as i32, abgr)
+            };
+            if self.applied.get(&(bar.handle as isize)) == Some(&(state, abgr)) {
+                continue;
+            }
+            if win::set_accent(bar.handle, state, abgr)
+                || (state == 4 && win::set_accent(bar.handle, 2, abgr))
+            {
+                self.applied.insert(bar.handle as isize, (state, abgr));
+            }
+        }
+        self.applied
+            .retain(|handle, _| bars.iter().any(|b| b.handle as isize == *handle));
+    }
+
+    /// SendMonitorLayouts: one WBM6 entry per taskbar. Returns true when the helper has it.
+    #[allow(clippy::too_many_arguments)]
+    fn send_snapshot(
+        &mut self,
+        s: &Settings,
+        bars: &[Taskbar],
+        alt: bool,
+        pointer: (i32, i32),
+        fg: Option<&Screen>,
+        maximized: bool,
+        app_tint: Option<u32>,
+        clarity: &mut bool,
+    ) -> bool {
+        if bars.is_empty() || bars.len() > proto::MAX_ENTRIES {
+            return false;
+        }
+        let mut entries = Vec::with_capacity(bars.len());
+        for bar in bars {
+            let layout = s.layout_for(&bar.screen.device);
+            let v = visual(s, layout, true);
+            let active = same_screen(fg, &bar.screen);
+            let style = if v.context_style && maximized && active {
+                v.maximized_style
+            } else {
+                v.style
+            };
+            let (accent_state, accent_color) =
+                self.resolve(&bar.screen, v, active, maximized, app_tint, clarity);
+            let modes = layout
+                .filter(|l| l.native_visibility)
+                .and_then(|l| l.right_modes)
+                .unwrap_or(s.right_modes);
+            let pointer_revealed =
+                settings::has_mouse_peek(&modes) && near_right_area(bar.bounds, pointer);
+            let tray_mask =
+                settings::hidden_mask(&modes, alt || self.right_revealed, pointer_revealed);
+            let (hide_pinned, keep_pinned) = match layout.filter(|l| l.native_pinned) {
+                Some(l) => (l.hide_pinned_until_alt && !alt, l.keep_pinned),
+                None => (
+                    s.hide_pinned_until_alt && !self.pinned_revealed,
+                    s.keep_pinned,
+                ),
+            };
+            entries.push(proto::MonitorEntry {
+                taskbar: bar.handle as u64,
+                tray_mask,
+                flags: if style > 0 { proto::FLAG_BACKGROUND } else { 0 }
+                    | if hide_pinned { proto::FLAG_PINNED } else { 0 },
+                keep_pinned,
+                accent_state,
+                accent_color,
+                ..Default::default()
+            });
+        }
+        let Some(payload) = proto::encode(&entries) else {
+            return false;
+        };
+        if self.sent.snapshot.as_ref() == Some(&payload) {
+            return true;
+        }
+        let sent = send_copy_data(self.tap, &payload);
+        self.sent.snapshot = sent.then_some(payload);
+        sent
+    }
+
+    /// Loads TaskbarTap.dll into Explorer on a worker thread; it posts `WM_INJECTED` when done.
+    fn inject(&mut self, shell: HWND) {
+        let now = Instant::now();
+        if self.inject_disabled
+            || now < self.next_inject
+            || self.injecting.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        // Explorer may still be starting: retry every second just after sign-in or a restart, later every 5 s.
+        self.next_inject =
+            now + Duration::from_secs(if now < self.fast_inject_until { 1 } else { 5 });
+        let dll = win::exe_dir().join("TaskbarTap.dll");
+        let pid = win::window_process(win::find_window("Shell_TrayWnd"));
+        // Injected fine but no window: an old DLL from the same path is loaded. Re-injecting would stack it up.
+        if pid == 0 || pid == self.injected_pid.load(Ordering::Acquire) || !dll.is_file() {
+            self.injecting.store(false, Ordering::Release);
+            return;
+        }
+        self.last_inject = Some(now);
+        let (injecting, injected) = (self.injecting.clone(), self.injected_pid.clone());
+        let shell = shell as usize;
+        std::thread::spawn(move || {
+            if inject_into(pid, &dll) {
+                injected.store(pid, Ordering::Release);
+            }
+            injecting.store(false, Ordering::Release);
+            let _ = unsafe { PostMessageW(shell as HWND, WM_INJECTED, 0, 0) };
+        });
+    }
+
+    /// The older C++ helper needs pinned hiding re-sent now and then (Program.cs Taskbar.Tap).
+    pub fn resend_pinned(&mut self) {
+        self.sent.pinned = None;
+    }
+
+    /// Puts Explorer's own look back: clears snapshot, accents, helper state and shows the taskbar.
+    pub fn restore(&mut self) {
+        let (tap, _) = tap_window();
+        if !tap.is_null() {
+            let _ = proto::encode(&[]).map(|empty| send_copy_data(tap, &empty));
+            post(tap, proto::MSG_BACKGROUND, 0, 0);
+            post(tap, proto::MSG_TRAY, 0, 0);
+            post(tap, proto::MSG_PINNED, 0, 0);
+        }
+        for &handle in self.applied.keys() {
+            win::set_accent(handle as HWND, 0, 0);
+        }
+        self.applied.clear();
+        for bar in win::taskbar_windows() {
+            let _ = unsafe { ShowWindow(bar, 5) }; // SW_SHOW
+        }
+    }
+}
+
+fn post(window: HWND, message: u32, w: usize, l: isize) {
+    let _ = unsafe { PostMessageW(window, message, w, l) };
+}
+
+fn send_copy_data(window: HWND, payload: &[u8]) -> bool {
+    #[repr(C)]
+    struct CopyData {
+        data: usize,
+        size: u32,
+        pointer: *const u8,
+    }
+    let copy = CopyData {
+        data: proto::WBM6,
+        size: payload.len() as u32,
+        pointer: payload.as_ptr(),
+    };
+    let mut result = 0usize;
+    let ok = unsafe {
+        SendMessageTimeoutW(
+            window,
+            0x004A,
+            0,
+            &copy as *const CopyData as LPARAM,
+            0x0003,
+            500,
+            &mut result,
+        ) // SMTO_BLOCK | SMTO_ABORTIFHUNG
+    };
+    ok != 0 && result != 0
+}
+
+/// Explorer accepts only its own endpoint names (VisualDiagConnection1, 2, ...) and rejects
+/// others with ERROR_NOT_FOUND; names are reusable, so scan from 1.
+fn inject_into(pid: u32, dll: &std::path::Path) -> bool {
+    type Initialize = unsafe extern "system" fn(
+        PCWSTR,
+        u32,
+        PCWSTR,
+        PCWSTR,
+        windows_core::GUID,
+        PCWSTR,
+    ) -> windows_core::HRESULT;
+    let library = win::wide("Windows.UI.Xaml.dll");
+    let module = unsafe { LoadLibraryW(PCWSTR(library.as_ptr())) };
+    if module.is_null() {
+        return false;
+    }
+    let Some(address) = (unsafe {
+        GetProcAddress(
+            module,
+            PCSTR(c"InitializeXamlDiagnosticsEx".as_ptr().cast()),
+        )
+    }) else {
+        return false;
+    };
+    let initialize: Initialize = unsafe { core::mem::transmute(address) };
+    let dll = win::wide(&dll.to_string_lossy());
+    let clsid = windows_core::GUID::from_u128(proto::TAP_CLSID);
+    for i in 1..=100 {
+        let endpoint = win::wide(&format!("VisualDiagConnection{i}"));
+        let hr = unsafe {
+            initialize(
+                PCWSTR(endpoint.as_ptr()),
+                pid,
+                PCWSTR::null(),
+                PCWSTR(dll.as_ptr()),
+                clsid,
+                PCWSTR::null(),
+            )
+        };
+        if hr.is_ok() {
+            return true;
+        }
+        if hr.0 != 0x80070490_u32 as i32 {
+            return false;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn acrylic_never_gets_zero_alpha() {
+        assert_eq!(ensure_acrylic_color(0x0000_0000), 0x012A_405A);
+        assert_eq!(ensure_acrylic_color(0x0012_3456), 0x0112_3456);
+        assert_eq!(ensure_acrylic_color(0x8012_3456), 0x8012_3456);
+    }
+
+    #[test]
+    fn near_right_area_uses_the_tray_end() {
+        let bar = Rect {
+            left: 0,
+            top: 1032,
+            right: 1920,
+            bottom: 1080,
+        };
+        assert!(near_right_area(bar, (1800, 1050)));
+        assert!(!near_right_area(bar, (900, 1050)));
+        assert!(!near_right_area(bar, (1800, 1000)));
+    }
+}

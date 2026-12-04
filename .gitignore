@@ -7,3 +7,6 @@ tap/*.dll
 tap/*.obj
 tap/*.lib
 tap/*.exp
+
+# Rust core (rust/), built with cargo
+rust/target/
