@@ -175,7 +175,10 @@ workspace placement on mixed DPI). Phase 6 shortcuts: window pairs are chosen fr
 one under the pointer. Phase 7 was checked live on one 2880 × 1800 display at 200 % scaling with the Rust DLL: all 14 pages render,
 a style change reaches the taskbar, the right area appears with a nearby pointer, idle with the window open is about
 60 ms CPU per minute and 4.6 MB private memory. Not verified: other scalings, screen reader names, keyboard order.
-Phase 7 shortcuts: native light controls instead of the C# dark styling and theme preview cards; no "remember
+Phase 7 look: native controls painted in the C# palette (`ui.rs`: navy sidebar with logo and icons, white section
+cards, custom-drawn switches and buttons, colored title bar), so keyboard and screen readers still see standard
+controls. Phase 7 shortcuts: no hover fades or switch animation, native dropdowns, a flat logo color instead of the
+gradient, no theme preview cards; no "remember
 app colors" editor, one-click cleanup profile, Holm section, unpin-all or entrance preview; app folder members are
 edited on the taskbar (drag, right-click), not in a picker; scene rules offer scene, days and times (no monitor or app
 conditions); time zones show their Windows ids; reset keeps language and shortcuts instead of asking per group.

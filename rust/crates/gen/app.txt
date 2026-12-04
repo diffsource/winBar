@@ -85,3 +85,4 @@ VS_FIXEDFILEINFO
 ShellLink
 IShellLinkW
 IPersistFile
+NMCUSTOMDRAW NMHDR DRAWITEMSTRUCT DwmSetWindowAttribute SetWindowTheme

@@ -194,13 +194,41 @@ impl Canvas {
     pub fn text(
         &self,
         text: &str,
+        area: (f32, f32, f32, f32),
+        size: f32,
+        weight: i32,
+        align: Align,
+        rgb: u32,
+    ) {
+        self.text_in("Segoe UI", text, area, size, weight, align, rgb);
+    }
+
+    /// One Segoe Fluent Icons glyph (Windows 11), centered in its box.
+    pub fn glyph(&self, glyph: char, area: (f32, f32, f32, f32), size: f32, rgb: u32) {
+        let text = glyph.to_string();
+        self.text_in(
+            "Segoe Fluent Icons",
+            &text,
+            area,
+            size,
+            400,
+            Align::Center,
+            rgb,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text_in(
+        &self,
+        family: &str,
+        text: &str,
         (x, y, w, h): (f32, f32, f32, f32),
         size: f32,
         weight: i32,
         align: Align,
         rgb: u32,
     ) {
-        let family = win::wide("Segoe UI");
+        let family = win::wide(family);
         let locale = win::wide("");
         let Ok(format) = (unsafe {
             self.dwrite.CreateTextFormat(
@@ -272,6 +300,37 @@ impl Canvas {
             }
             self.target
                 .FillGeometry(&path, self.paint(rgb), None::<&ID2D1Brush>);
+        }
+    }
+}
+
+/// Draws into a window's device context (owner-drawn controls) with antialiasing. `area` is the
+/// part of the DC to cover, in pixels; `paint` draws in logical units from its top-left corner and
+/// must cover the whole area, since nothing is cleared first.
+pub fn paint_dc(dc: HDC, area: RECT, scale: f32, paint: impl FnOnce(&Canvas)) {
+    let Some((target, dwrite, factory)) = gfx() else {
+        return;
+    };
+    unsafe {
+        if target.BindDC(dc, &area).is_err() {
+            return;
+        }
+        let Ok(brush) = target.CreateSolidColorBrush(&color(0, 1.0), None) else {
+            return;
+        };
+        target.BeginDraw();
+        target.SetTextAntialiasMode(2); // GRAYSCALE, as on the popups
+        let canvas = Canvas {
+            target: target.clone(),
+            dwrite,
+            factory,
+            brush,
+            scale,
+            icons: RefCell::new(Vec::new()),
+        };
+        paint(&canvas);
+        if target.EndDraw(None, None).is_err() {
+            GFX.with_borrow_mut(|slot| *slot = None);
         }
     }
 }
