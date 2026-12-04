@@ -1169,9 +1169,17 @@ impl Page<'_> {
                 act(|shell, _| crate::run_command(shell, crate::MENU_FOCUS_END)),
             ));
         }
-        rows.push(Row::Section(self.l("Focus sessions", "Fokuszeiten", "Fokusziite")));
+        rows.push(Row::Section(self.l(
+            "Focus sessions",
+            "Fokuszeiten",
+            "Fokusziite",
+        )));
         rows.push(Row::Buttons(focus));
-        rows.push(Row::Section(self.l("Screen sharing", "Bildschirmfreigabe", "Bildschirmfreigab")));
+        rows.push(Row::Section(self.l(
+            "Screen sharing",
+            "Bildschirmfreigabe",
+            "Bildschirmfreigab",
+        )));
         rows.push(check(
             format!(
                 "{} ({})",
@@ -1528,9 +1536,21 @@ impl Page<'_> {
         for (i, &(name, key, default, count)) in settings::TWEAKS.iter().enumerate() {
             let section = match i {
                 0 => Some(self.l("Layout and search", "Layout und Suche", "Layout und Suechi")),
-                3 => Some(self.l("System buttons", "Systemschaltflächen", "Systemschaltfläche")),
-                7 => Some(self.l("Status and alerts", "Status und Hinweise", "Status und Hiwiis")),
-                10 => Some(self.l("More Windows controls", "Weitere Windows-Funktionen", "Wiiteri Windows-Funktione")),
+                3 => Some(self.l(
+                    "System buttons",
+                    "Systemschaltflächen",
+                    "Systemschaltfläche",
+                )),
+                7 => Some(self.l(
+                    "Status and alerts",
+                    "Status und Hinweise",
+                    "Status und Hiwiis",
+                )),
+                10 => Some(self.l(
+                    "More Windows controls",
+                    "Weitere Windows-Funktionen",
+                    "Wiiteri Windows-Funktione",
+                )),
                 _ => None,
             };
             if let Some(section) = section {

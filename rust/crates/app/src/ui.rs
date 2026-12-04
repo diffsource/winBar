@@ -660,7 +660,11 @@ impl Ui {
                     let label = self.label(&text, 0);
                     self.hints.push(label);
                     Placed {
-                        shape: if choice_hint { Shape::ChoiceHint } else { Shape::Hint },
+                        shape: if choice_hint {
+                            Shape::ChoiceHint
+                        } else {
+                            Shape::Hint
+                        },
                         label,
                         controls: Vec::new(),
                         card,
