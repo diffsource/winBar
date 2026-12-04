@@ -172,11 +172,13 @@ no search box (folders grow instead of scrolling), no drag in or out of an open 
 right-click menu), the window overview is a menu of window titles, packaged apps count as running only through their
 launch path, and `--folders` needs a running Rust winBar. Phase 6 is not verified live (rule timing, monitor connect,
 workspace placement on mixed DPI). Phase 6 shortcuts: window pairs are chosen from two menus, and the display is the
-one under the pointer. Phase 7 is not verified on screen (layout at 100-200 % scaling, screen reader names, keyboard
-order). Phase 7 shortcuts: native light controls instead of the C# dark styling and theme preview cards; no "remember
+one under the pointer. Phase 7 was checked live on one 2880 × 1800 display at 200 % scaling with the Rust DLL: all 14 pages render,
+a style change reaches the taskbar, the right area appears with a nearby pointer, idle with the window open is about
+60 ms CPU per minute and 4.6 MB private memory. Not verified: other scalings, screen reader names, keyboard order.
+Phase 7 shortcuts: native light controls instead of the C# dark styling and theme preview cards; no "remember
 app colors" editor, one-click cleanup profile, Holm section, unpin-all or entrance preview; app folder members are
 edited on the taskbar (drag, right-click), not in a picker; scene rules offer scene, days and times (no monitor or app
 conditions); time zones show their Windows ids; reset keeps language and shortcuts instead of asking per group.
 Phase 8 is verified against the real latest release (download, digest, unpack, version: the ignored test
-`stages_the_latest_github_release`) but not live: the handover from a running winBar to the staged copy and the
-Holm install are untested.
+`stages_the_latest_github_release`) and the manual check reports "Up to date" live. Untested: the handover from a
+running winBar to a staged copy (needs a newer release) and the Holm install.

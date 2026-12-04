@@ -1834,6 +1834,11 @@ impl Page<'_> {
             });
         }
         if s.scenes.is_empty() {
+            rows.push(Row::Hint(self.l(
+                "Save a scene first. A rule then switches to it on set days and times.",
+                "Speichere zuerst eine Szene. Eine Regel wechselt dann an festen Tagen und Zeiten zu ihr.",
+                "Speicher zersch e Szene. E Regle wächslet dänn a feschte Täg und Ziite zu ihre.",
+            )));
             return rows;
         }
         let (scene, days) = DRAFT.get();

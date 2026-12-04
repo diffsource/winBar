@@ -410,13 +410,15 @@ fn resize_children(window: HWND) {
     unsafe {
         let _ = GetClientRect(window, &mut client);
         let side = 212 * dpi / 96;
+        // Inset so the first entry does not sit against the title bar.
+        let inset = 12 * dpi / 96;
         let _ = SetWindowPos(
             list,
             core::ptr::null_mut(),
-            0,
-            0,
-            side,
-            client.bottom,
+            inset,
+            inset,
+            side - inset,
+            (client.bottom - inset).max(0),
             SWP_MOVE_ONLY,
         );
         let _ = SetWindowPos(
