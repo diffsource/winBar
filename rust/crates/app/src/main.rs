@@ -23,11 +23,14 @@ mod cycle;
 mod engine;
 mod gfx;
 mod hider;
+mod holm;
 mod media;
+mod net;
 mod pages;
 mod settings;
 mod stacks;
 mod ui;
+mod update;
 mod win;
 mod workspace;
 
@@ -69,6 +72,8 @@ const TIMER_CLOCK: usize = 10;
 const TIMER_MEDIA: usize = 11;
 /// One-shot: the next automatic scene check.
 const TIMER_SCENE: usize = 12;
+/// Release check every 12 hours while `AutoUpdates` is on.
+const TIMER_UPDATE: usize = 13;
 
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
 const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
@@ -110,6 +115,10 @@ fn register_message(name: &str) -> u32 {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
+    // A verified update waits in the staging folder: it starts instead of this copy.
+    if update::launch_staged(&args) {
+        return;
+    }
     if has("--exit") {
         exit_running();
         return;
@@ -150,7 +159,7 @@ fn main() {
     // `--tray` is accepted for compatibility (the autostart entry uses it); the core always starts in the tray.
     // `--updated` comes from the C# updater and needs nothing here.
     let quiet = has("--tray") || has("--updated");
-    if !single_instance() {
+    if !single_instance(quiet) {
         if !quiet {
             message_box("winBar is already running. Stop it first with: TaskbarTweaker.exe --exit");
         }
@@ -222,11 +231,25 @@ fn exit_running() {
 }
 
 /// One instance at a time, whichever build: two would fight over the taskbar.
-fn single_instance() -> bool {
+/// `quiet` starts (autostart, an update taking over) wait up to 10 s for an instance that is exiting.
+fn single_instance(quiet: bool) -> bool {
     let name = win::wide("Local\\winBar.TaskbarTweaker.Rust");
-    let mutex = unsafe { CreateMutexW(core::ptr::null_mut(), true.into(), PCWSTR(name.as_ptr())) };
-    if mutex.is_null() || unsafe { GetLastError() } == 183 {
-        return false; // ERROR_ALREADY_EXISTS; the handle lives until the process ends
+    let mut tries = if quiet { 40 } else { 1 };
+    loop {
+        let mutex =
+            unsafe { CreateMutexW(core::ptr::null_mut(), true.into(), PCWSTR(name.as_ptr())) };
+        if !mutex.is_null() && unsafe { GetLastError() } != 183 {
+            break; // the handle lives until the process ends
+        }
+        // ERROR_ALREADY_EXISTS: our own handle would keep the mutex alive, so close it first.
+        if !mutex.is_null() {
+            let _ = unsafe { CloseHandle(mutex) };
+        }
+        tries -= 1;
+        if tries == 0 {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
     }
     // Another Rust instance that lost the mutex is exiting right now; a C# instance stays.
     other_instances()
@@ -295,6 +318,11 @@ fn run(open_settings: bool) {
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false)
     });
+    // Like the C# build: the first check right after start, then every 12 hours.
+    unsafe { SetTimer(shell, TIMER_UPDATE, 12 * 60 * 60 * 1000, None) };
+    if auto_updates() {
+        update::check(false, current_language());
+    }
     if !welcome_seen {
         // Shown once: a later autostart stays quiet even if the tour was closed early.
         ENGINE.with_borrow_mut(|e| {
@@ -1295,6 +1323,28 @@ fn on_hotkey(shell: HWND, key: u16) {
     }
 }
 
+/// `AutoUpdates`, on unless turned off.
+fn auto_updates() -> bool {
+    ENGINE.with_borrow(|e| {
+        e.as_ref()
+            .and_then(|e| e.store.value("AutoUpdates"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true)
+    })
+}
+
+/// The staged copy starts first; this one exits only once that launch worked.
+pub fn install_update(shell: HWND) {
+    let args: Vec<String> = if ui::window().is_null() {
+        vec!["--tray".into()]
+    } else {
+        Vec::new()
+    };
+    if update::launch_staged(&args) {
+        exit_app(shell);
+    }
+}
+
 fn change_settings(shell: HWND, change: impl FnOnce(&mut Engine)) {
     ENGINE.with_borrow_mut(|engine| engine.as_mut().map(change));
     refresh(shell, true);
@@ -1476,6 +1526,31 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
             let _ = unsafe { PostMessageW(shell, WM_WHEEL_CYCLE, 0, 0) };
             return Some(1);
         }
+        update::WM_UPDATE => {
+            ui::sync();
+            if w == 1 {
+                if !auto_updates() && l == 0 {
+                    update::discard_ready();
+                } else if auto_updates() && ui::window().is_null() {
+                    // Restart only while winBar sits in the tray, so nobody loses an open page.
+                    install_update(shell);
+                }
+            }
+            return Some(0);
+        }
+        holm::WM_HOLM => {
+            match w {
+                1 => {
+                    if let Some(release) = holm::take_pending() {
+                        pages::confirm_holm(release, current_language());
+                    }
+                }
+                2 => pages::holm_installed(current_language()),
+                _ => {}
+            }
+            ui::sync();
+            return Some(0);
+        }
         WM_STACK_DROP => {
             if let Some(drop) = PENDING_DROP.take() {
                 ENGINE.with_borrow_mut(|e| e.as_mut().map(|e| e.stack_drop(&drop)));
@@ -1526,6 +1601,11 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
                     check_scenes(shell);
                 }
                 TIMER_SCENE => check_scenes(shell),
+                TIMER_UPDATE => {
+                    if auto_updates() {
+                        update::check(false, current_language());
+                    }
+                }
                 TIMER_CLARITY => refresh(shell, true),
                 TIMER_HOVER | TIMER_MEDIA => poll_overlays(shell),
                 TIMER_CLOCK => {

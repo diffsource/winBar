@@ -13,6 +13,10 @@ use serde_json::{Map, Value, json};
 use std::cell::Cell;
 use windows_core::PCWSTR;
 
+pub fn text(lang: Language, en: &str, de: &str, ch: &str) -> String {
+    tr(lang, en, de, ch)
+}
+
 fn tr(lang: Language, en: &str, de: &str, ch: &str) -> String {
     match lang {
         Language::English => en,
@@ -2348,31 +2352,198 @@ impl Page<'_> {
     }
 
     fn updates(&self) -> Vec<Row> {
-        let s = &self.e.store;
-        let auto = s
+        let lang = self.lang;
+        let auto = self
+            .e
+            .store
             .value("AutoUpdates")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        vec![
+        let status = crate::update::status();
+        let mut rows = vec![
             Row::Hint(format!(
-                "winBar {} (Rust preview). {}",
+                "winBar {} · {}",
                 env!("CARGO_PKG_VERSION"),
-                self.l(
-                    "This preview does not update itself yet. New versions appear on the releases page.",
-                    "Diese Vorschau aktualisiert sich noch nicht selbst. Neue Versionen erscheinen auf der Release-Seite.",
-                    "Die Vorschau aktualisiert sich no nöd sälber. Neui Versione erschiined uf de Release-Siite.",
-                )
+                if status.is_empty() {
+                    self.l(
+                        "Updates come from the stable GitHub releases, checked against GitHub's SHA-256 checksum.",
+                        "Updates kommen aus den stabilen GitHub-Releases und werden mit der SHA-256-Prüfsumme von GitHub geprüft.",
+                        "Updates chömed us de stabile GitHub-Releases und wärdet mit de SHA-256-Prüefsumme vo GitHub prüeft.",
+                    )
+                } else {
+                    status
+                }
             )),
             check(
                 self.l("Install updates automatically", "Updates automatisch installieren", "Updates automatisch installiere"),
                 auto,
-                set_flag("AutoUpdates"),
+                act(move |shell, on| {
+                    save(shell, |e| e.store.set("AutoUpdates", (on != 0).into()));
+                    if on != 0 {
+                        crate::update::check(false, lang);
+                    } else {
+                        crate::update::discard_ready();
+                    }
+                }),
             ),
-            button(
-                self.l("Open the releases page", "Release-Seite öffnen", "Release-Siite öffne"),
-                act(|_, _| shell_open("https://github.com/diffsource/winBar/releases")),
+            Row::Hint(self.l(
+                "A downloaded update starts the next time winBar starts, or right away while winBar sits in the tray.",
+                "Ein geladenes Update startet beim nächsten Start von winBar, oder sofort, solange winBar im Tray liegt.",
+                "Es glades Update startet bim nächschte Start vo winBar, oder grad, solang winBar im Tray lit.",
+            )),
+        ];
+        let mut buttons = vec![(
+            self.l(
+                "Check for updates now",
+                "Jetzt nach Updates suchen",
+                "Jetzt nach Updates sueche",
             ),
-        ]
+            act(move |_, _| crate::update::check(true, lang)),
+        )];
+        if let Some(version) = crate::update::ready() {
+            buttons.insert(
+                0,
+                (
+                    format!(
+                        "{} ({version})",
+                        self.l(
+                            "Restart and update now",
+                            "Jetzt neu starten und aktualisieren",
+                            "Jetzt neu starte und aktualisiere"
+                        )
+                    ),
+                    act(|shell, _| crate::install_update(shell)),
+                ),
+            );
+        }
+        buttons.push((
+            self.l(
+                "Open the releases page",
+                "Release-Seite öffnen",
+                "Release-Siite öffne",
+            ),
+            act(|_, _| shell_open("https://github.com/diffsource/winBar/releases")),
+        ));
+        rows.push(Row::Buttons(buttons));
+
+        rows.push(Row::Section(self.l(
+            "Holm notch",
+            "Holm-Notch",
+            "Holm-Notch",
+        )));
+        rows.push(Row::Hint(self.l(
+            "Holm is a separate app by another developer: a notch at the top of the screen. winBar can install it for you; Holm keeps itself up to date after that.",
+            "Holm ist eine eigene App eines anderen Entwicklers: eine Notch oben am Bildschirm. winBar kann sie für dich installieren; danach hält sich Holm selbst aktuell.",
+            "Holm isch e eigeti App vomne andere Entwickler: e Notch obe am Bildschirm. winBar chan sie für dich installiere; nachher haltet sich Holm sälber aktuell.",
+        )));
+        let installed = crate::holm::is_installed();
+        let holm_status = crate::holm::status();
+        rows.push(Row::Hint(if !holm_status.is_empty() {
+            holm_status
+        } else if installed {
+            self.l(
+                &format!(
+                    "Installed in {}. Holm keeps itself up to date.",
+                    crate::holm::install_directory().display()
+                ),
+                &format!(
+                    "Installiert in {}. Holm hält sich selbst aktuell.",
+                    crate::holm::install_directory().display()
+                ),
+                &format!(
+                    "Installiert in {}. Holm haltet sich sälber aktuell.",
+                    crate::holm::install_directory().display()
+                ),
+            )
+        } else {
+            self.l(
+                "Not installed by winBar.",
+                "Nicht über winBar installiert.",
+                "Nöd über winBar installiert.",
+            )
+        }));
+        let mut holm = Vec::new();
+        if !crate::holm::busy() {
+            holm.push((
+                if installed {
+                    self.l("Open Holm", "Holm öffnen", "Holm öffne")
+                } else {
+                    self.l("Install Holm…", "Holm installieren…", "Holm installiere…")
+                },
+                act(move |_, _| start_holm(lang)),
+            ));
+        }
+        holm.push((
+            self.l("View on GitHub", "Auf GitHub ansehen", "Uf GitHub aaluege"),
+            act(|_, _| shell_open(crate::holm::REPOSITORY)),
+        ));
+        rows.push(Row::Buttons(holm));
+        rows
+    }
+}
+
+fn start_holm(lang: Language) {
+    if crate::holm::is_installed() {
+        if !crate::holm::launch() {
+            crate::holm::set_status(tr(
+                lang,
+                "Holm could not be started.",
+                "Holm konnte nicht gestartet werden.",
+                "Holm het nöd chöne gstartet wärde.",
+            ));
+        }
+    } else if crate::holm::any_running() {
+        crate::holm::set_status(tr(
+            lang,
+            "Holm is already running on this PC, for example from the Microsoft Store. Use that copy.",
+            "Holm läuft bereits auf diesem PC, zum Beispiel aus dem Microsoft Store. Nutze diese Installation.",
+            "Holm lauft scho uf dem PC, zum Bispiel us em Microsoft Store. Nimm die Installation.",
+        ));
+    } else {
+        crate::holm::find_latest(lang);
+    }
+}
+
+/// The user's yes before winBar downloads another developer's app.
+pub fn confirm_holm(release: crate::holm::Release, lang: Language) {
+    let size = release
+        .size
+        .map(|bytes| format!(" ({:.0} MB)", bytes as f64 / 1_048_576.0))
+        .unwrap_or_default();
+    let (label, url, dir) = (
+        release.label(),
+        crate::holm::REPOSITORY,
+        crate::holm::install_directory().display().to_string(),
+    );
+    let question = tr(
+        lang,
+        &format!(
+            "Install Holm {label}{size}?\n\nHolm is made by another developer and is not part of winBar. winBar downloads Holm.exe from {url}, checks it against GitHub's SHA-256 checksum, installs it to\n{dir}\nand starts it. Holm updates itself after that."
+        ),
+        &format!(
+            "Holm {label}{size} installieren?\n\nHolm stammt von einem anderen Entwickler und gehört nicht zu winBar. winBar lädt Holm.exe von {url}, prüft die Datei mit der SHA-256-Prüfsumme von GitHub, installiert sie nach\n{dir}\nund startet sie. Danach aktualisiert sich Holm selbst."
+        ),
+        &format!(
+            "Holm {label}{size} installiere?\n\nHolm chunnt vomne andere Entwickler und ghört nöd zu winBar. winBar ladet Holm.exe vo {url}, prüeft d Datei mit de SHA-256-Prüefsumme vo GitHub, installiert sie nach\n{dir}\nund startet sie. Nachher aktualisiert sich Holm sälber."
+        ),
+    );
+    if message(&question, 0x1 | 0x20) == 1 {
+        // MB_OKCANCEL | MB_ICONQUESTION, IDOK
+        crate::holm::install(release, lang);
+    } else {
+        crate::holm::set_status(String::new());
+    }
+}
+
+pub fn holm_installed(lang: Language) {
+    let label = crate::holm::is_installed();
+    if label && crate::holm::launch() {
+        crate::holm::set_status(tr(
+            lang,
+            "Holm is installed and running. Hover over the notch at the top of the screen to open it.",
+            "Holm ist installiert und läuft. Fahre mit der Maus über die Notch oben am Bildschirm, um sie zu öffnen.",
+            "Holm isch installiert und lauft. Fahr mit de Muus über d Notch obe am Bildschirm, zum sie z öffne.",
+        ));
     }
 }
 

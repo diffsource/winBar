@@ -20,7 +20,9 @@ when an external monitor connects) and window pairs with undo (tray). Phase 7 is
 (`ui.rs`, `pages.rs`) with every page of the C# window, the welcome tour as its first page, shared designs (import and
 export, `SharedThemes`), app folder options, the folder shelf list, scene capture and rules, per-monitor layouts,
 workspace capture, shortcut editing and English, German and Swiss German text. It opens from the tray icon (click or
-menu), the open-settings shortcut, the capsule and a normal start (not `--tray`). It also has `--exit` and `--tray`.
+menu), the open-settings shortcut, the capsule and a normal start (not `--tray`). Phase 8 is in: the release updater
+(same asset contract and staging folder as `ReleaseUpdater.cs`, WinHTTP and CNG instead of crates, `tar.exe` to
+unpack) and the Holm installer, both on the Updates page. It also has `--exit` and `--tray`.
 
 The C# build is still the shipped app. The Rust build is **not** a replacement until the parity table below is done.
 
@@ -44,9 +46,13 @@ The C# build is still the shipped app. The Rust build is **not** a replacement u
 | `crates/app/src/workspace.rs` | Workspace restore (worker thread, 500 ms retries for 10 s), window pairs with undo, local time for scene rules. Scenes and rules themselves are in `settings.rs` and `engine.rs` (`evaluate_scenes`, one-shot timer only while rules exist). |
 | `crates/app/src/ui.rs` | Settings window: page list, native controls (checkbox, dropdown, button, edit), scrolling, DPI, dialog keys. A page is rebuilt from `pages::build` after every change; changes run from a posted message, never inside a control's notification. |
 | `crates/app/src/pages.rs` | The settings pages as rows with their changes, the welcome tour, common dialogs (color, files, folder) and all UI text in three languages. |
+| `crates/app/src/net.rs` | WinHTTP GET with redirects, streaming SHA-256 (CNG), GitHub digest and version parsing, file version info. Blocking: worker threads only. |
+| `crates/app/src/update.rs` | Release updater: check (start and every 12 h while `AutoUpdates`), download, digest, ZIP central-directory check, unpack with `tar.exe`, FileVersion check, `ready.json`; `launch_staged` at startup. |
+| `crates/app/src/holm.rs` | Holm installer: latest stable release, the user's yes on the main thread, download with progress, digest, product name and version, Mark of the Web, Start menu shortcut. |
 | `crates/app/src/win.rs` | Small Win32 helpers: screens, taskbars, registry, process paths, `SetWindowCompositionAttribute`. |
 | `crates/tap` | `TaskbarTap.dll`, loaded into Explorer via `InitializeXamlDiagnosticsEx`. `lib.rs`: COM entry points and panic guard. `xaml.rs`: XAML tree tracking and the effects. `motion.rs`: hover springs, entrance animation, wheel notches. `stacks.rs`: folder tile badge and stack rules. |
 | `crates/gen` | Generates `bindings.rs` for app and tap from `app.txt` / `tap.txt` with `windows-bindgen`. |
+| `release.ps1` | Builds the release and packages the asset (`-Final` names it `TaskbarTweaker.zip`). Publishes nothing. |
 | `../bench` | `measure.ps1` and recorded results. |
 | `../tests/RustCompatTests.cs`, `../tests/fixtures` | C# side of the settings round-trip test. |
 
@@ -130,23 +136,31 @@ Measure with `..\bench\measure.ps1 -Label <name> -Seconds 600` and keep the PC i
 
 ## Releases
 
-The C# updater installs the newest **non-prerelease** GitHub release that has an asset named `TaskbarTweaker.zip`.
-Until parity:
+Both updaters install the newest **non-prerelease** GitHub release that has an asset named `TaskbarTweaker.zip` with
+exactly `TaskbarTweaker.exe` and `TaskbarTap.dll`, exe FileVersion `x.y.z.0` equal to the tag. Until the switch:
 
-- Publish the Rust build only as a **pre-release**, tag `rust-preview-<n>`, asset name `winBar-rust-preview.zip`.
-- Never name a Rust asset `TaskbarTweaker.zip` and never mark a Rust release as latest. That would replace the full
-  app on every user's PC with the core build.
+- Publish the Rust build only as a **pre-release**, tag `rust-preview-<n>`, asset `winBar-rust-preview.zip`
+  (`.\release.ps1`).
+- Never name a Rust asset `TaskbarTweaker.zip` and never mark a Rust release as latest. That would replace the C#
+  app on every user's PC.
+- A Rust build with `AutoUpdates` on moves to the next stable (C#) release, since that is the shipped app.
 
-At parity, the release must contain `TaskbarTweaker.exe` and `TaskbarTap.dll` with FileVersion `x.y.z.0` (taken from
-`workspace.package.version` in `Cargo.toml`), because `ReleaseUpdater.cs` compares it with the tag.
+### Release switch
 
-## Parity: what is still C# only
+Only on the user's explicit request, and only after the live checks below pass:
 
-Port in this order; each line names the C# source.
+1. Live test on the user's PC (ask first: Explorer restarts): every page of the settings window at 100 % and 150 %+
+   scaling, the Rust DLL in Explorer, Alt reveal, context style, multi-monitor, a 10-minute idle CPU run
+   (`bench\measure.ps1`), and one update round: stage a newer test release, then start winBar from the tray.
+2. Bump `version` in `Cargo.toml` (and `TaskbarTweaker.csproj`, so both builds agree) above the latest release.
+3. `.\release.ps1 -Final`, then create the GitHub release `vX.Y.Z` (not a pre-release) with that ZIP. GitHub computes
+   the digest the updaters check.
+4. Update this file and the root `AGENTS.md`: the Rust build is the shipped app; keep the C# build buildable until
+   one release has gone out without problems.
 
-| Phase | Feature | C# source |
-| --- | --- | --- |
-| 8 | Updater and Holm installer, then the release switch | `ReleaseUpdater.cs`, `HolmInstaller.cs` |
+## Parity
+
+All phases are ported; what remains is the release switch above and the live checks below.
 
 Also still open for the core: the Rust DLL has not run inside Explorer yet; Alt reveal, context style, multi-monitor,
 a 10-minute idle CPU run of the Rust build, and all of phase 2 (hover, entrance, edge handle, fullscreen reveal,
@@ -163,3 +177,6 @@ order). Phase 7 shortcuts: native light controls instead of the C# dark styling 
 app colors" editor, one-click cleanup profile, Holm section, unpin-all or entrance preview; app folder members are
 edited on the taskbar (drag, right-click), not in a picker; scene rules offer scene, days and times (no monitor or app
 conditions); time zones show their Windows ids; reset keeps language and shortcuts instead of asking per group.
+Phase 8 is verified against the real latest release (download, digest, unpack, version: the ignored test
+`stages_the_latest_github_release`) but not live: the handover from a running winBar to the staged copy and the
+Holm install are untested.
