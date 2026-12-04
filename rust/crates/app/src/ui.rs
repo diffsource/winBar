@@ -24,6 +24,8 @@ pub enum Row {
     Header(String),
     Section(String),
     Hint(String),
+    /// Helper text aligned under the dropdown it explains.
+    ChoiceHint(String),
     Check {
         label: String,
         on: bool,
@@ -164,6 +166,7 @@ enum Shape {
     Header,
     Section,
     Hint,
+    ChoiceHint,
     Check,
     Choice,
     Buttons,
@@ -639,6 +642,7 @@ impl Ui {
                     true
                 }
             };
+            let choice_hint = matches!(&row, Row::ChoiceHint(_));
             let placed = match row {
                 Row::Header(text) => Placed {
                     shape: Shape::Header,
@@ -652,11 +656,11 @@ impl Ui {
                     controls: Vec::new(),
                     card,
                 },
-                Row::Hint(text) => {
+                Row::Hint(text) | Row::ChoiceHint(text) => {
                     let label = self.label(&text, 0);
                     self.hints.push(label);
                     Placed {
-                        shape: Shape::Hint,
+                        shape: if choice_hint { Shape::ChoiceHint } else { Shape::Hint },
                         label,
                         controls: Vec::new(),
                         card,
@@ -880,7 +884,7 @@ impl Ui {
                 };
                 let column = self.px(300).min(width / 2);
                 match row.shape {
-                    Shape::Header | Shape::Section | Shape::Hint => {
+                    Shape::Header | Shape::Section | Shape::Hint | Shape::ChoiceHint => {
                         let (font, before, after) = match row.shape {
                             Shape::Header => (2, 0, self.px(6)),
                             Shape::Section => (1, self.px(22), self.px(12)),
@@ -888,8 +892,13 @@ impl Ui {
                             _ => (0, 0, self.px(10)),
                         };
                         y += before;
-                        let h = self.text_height(row.label, width, font);
-                        self.place(row.label, margin, y - self.scroll, width, h);
+                        let (x, text_width) = if matches!(&row.shape, Shape::ChoiceHint) {
+                            (margin + width - column, column)
+                        } else {
+                            (margin, width)
+                        };
+                        let h = self.text_height(row.label, text_width, font);
+                        self.place(row.label, x, y - self.scroll, text_width, h);
                         y += h + after;
                     }
                     Shape::Check => {

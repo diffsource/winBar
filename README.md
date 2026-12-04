@@ -50,7 +50,7 @@ Each page has a small visual explanation: compare the normal and maximized taskb
 | **Keyboard shortcuts** | Change the shortcuts for Settings, the folder shelf, presentation mode, and Work/Personal profiles under **Settings → Help and maintenance**. |
 | **Power mode** | Choose Windows efficiency, balanced, or performance from the winBar tray menu. On compatible Samsung laptops, open Samsung Settings from the same menu for the separate Samsung performance mode. |
 | **Presentation mode** | Hide the right side and selected private app buttons with **Ctrl + Alt + P** while sharing your screen. |
-| **Hide app buttons** | Choose running programs or EXE files whose taskbar buttons should be hidden. Their windows remain open and accessible with Alt + Tab. |
+| **Hide app buttons** | Choose running programs or EXE files whose taskbar buttons should be hidden. The apps keep running; remove them from the hidden list to restore their buttons. |
 | **Automatic updates** | Check stable GitHub releases in the background, verify the download, and use the new version on the next normal launch. No forced restart. |
 | **Illustrated settings** | Compare normal and Alt views, preview clock styles and display layouts, and drag the opacity bar from anywhere. Appearance, Taskbar, Clock, Apps, System area, Layouts, Help, and Updates each have their own page. Switch English, German, Swiss German, or system language without restarting. |
 

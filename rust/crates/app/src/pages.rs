@@ -661,6 +661,16 @@ impl Page<'_> {
         let mut rows = vec![
             Row::Section(self.l("Themes", "Designs", "Designs")),
             self.theme_choice(),
+            Row::Buttons(vec![
+                (self.l("Share design…", "Design teilen…", "Design teile…"), act(move |_, _| share_design(lang))),
+                (self.l("Load design…", "Design laden…", "Design lade…"), act(move |shell, _| load_design(shell, lang))),
+            ]),
+            Row::Hint(self.l(
+                "A shared design holds only colors and styles, never apps or profiles.",
+                "Ein geteiltes Design enthält nur Farben und Stile, nie Apps oder Profile.",
+                "Es teilts Design het nur Farbe und Stil, nie Apps oder Profil.",
+            )),
+            Row::Section(self.l("Automatic light and dark", "Automatisch hell und dunkel", "Automatisch häll und dunkel")),
             check(
                 self.l("Follow Windows light and dark mode", "Hellen und dunklen Windows-Modus übernehmen", "Hälle und dunkle Windows-Modus übernäh"),
                 follow,
@@ -685,15 +695,6 @@ impl Page<'_> {
                 follow,
                 pick("DarkThemeId"),
             ),
-            Row::Buttons(vec![
-                (self.l("Share design…", "Design teilen…", "Design teile…"), act(move |_, _| share_design(lang))),
-                (self.l("Load design…", "Design laden…", "Design lade…"), act(move |shell, _| load_design(shell, lang))),
-            ]),
-            Row::Hint(self.l(
-                "A shared design holds only colors and styles, never apps or profiles.",
-                "Ein geteiltes Design enthält nur Farben und Stile, nie Apps oder Profile.",
-                "Es teilts Design het nur Farbe und Stil, nie Apps oder Profil.",
-            )),
             Row::Section(self.l("Style and color", "Stil und Farbe", "Stil und Farb")),
             choice(
                 self.l("Taskbar style", "Taskleisten-Stil", "Taskleischte-Stil"),
@@ -708,7 +709,7 @@ impl Page<'_> {
                     })
                 }),
             ),
-            Row::Hint(match s.style {
+            Row::ChoiceHint(match s.style {
                 0 => self.l("The taskbar looks as Windows draws it.", "Die Taskleiste sieht aus, wie Windows sie zeichnet.", "D Taskleischte gseht us, wie Windows sie zeichnet."),
                 1 => self.l("No background at all: the wallpaper shows through.", "Kein Hintergrund: das Hintergrundbild scheint durch.", "Kei Hintergrund: s Hintergrundbild schiint dure."),
                 2 => self.l("A flat color with your opacity.", "Eine flache Farbe mit deiner Deckkraft.", "E flachi Farb mit dinere Deckchraft."),
@@ -1168,7 +1169,9 @@ impl Page<'_> {
                 act(|shell, _| crate::run_command(shell, crate::MENU_FOCUS_END)),
             ));
         }
+        rows.push(Row::Section(self.l("Focus sessions", "Fokuszeiten", "Fokusziite")));
         rows.push(Row::Buttons(focus));
+        rows.push(Row::Section(self.l("Screen sharing", "Bildschirmfreigabe", "Bildschirmfreigab")));
         rows.push(check(
             format!(
                 "{} ({})",
@@ -1198,9 +1201,9 @@ impl Page<'_> {
             )
         }));
         rows.push(Row::Hint(self.l(
-            "Lists open apps and apps already chosen. Alt+Tab keeps every window reachable.",
-            "Zeigt offene und bereits gewählte Apps. Alt+Tab hält alle Fenster erreichbar.",
-            "Zeigt offeni und scho gwählti Apps. Alt+Tab haltet alli Fänschter erreichbar.",
+            "Lists open apps and apps already chosen. Private apps stay open; turn presentation mode off to restore their buttons.",
+            "Zeigt offene und bereits gewählte Apps. Private Apps bleiben geöffnet; schalte den Modus aus, um ihre Buttons wieder zu sehen.",
+            "Zeigt offeni und scho gwählti Apps. Privati Apps bliibed offe; schalt de Modus uus, demit ihri Chnöpf wieder sichtbar sind.",
         )));
 
         rows.push(Row::Section(self.l(
@@ -1438,9 +1441,9 @@ impl Page<'_> {
             )
         }));
         rows.push(Row::Hint(self.l(
-            "Windows stay open; only their taskbar buttons are hidden. Not every app supports this.",
-            "Fenster bleiben geöffnet; nur ihre Taskleisten-Schaltflächen werden ausgeblendet. Nicht jede App unterstützt dies.",
-            "D Fänschter bliibet offe; nur ihri Taskleischte-Buttons wärdet usblendet. Nöd jedi App macht das mit.",
+            "These apps keep running, but their taskbar buttons disappear. Uncheck an app here to restore its button.",
+            "Diese Apps laufen weiter, aber ihre Taskleisten-Buttons verschwinden. Entferne hier das Häkchen, um einen Button zurückzubringen.",
+            "Die Apps laufed wiiter, aber ihri Taskleischte-Chnöpf verschwindered. Nimm da s Häkli wäg, demit en Chnopf wieder chunnt.",
         )));
         rows
     }
@@ -1523,6 +1526,16 @@ impl Page<'_> {
         ];
         let mut rows = Vec::new();
         for (i, &(name, key, default, count)) in settings::TWEAKS.iter().enumerate() {
+            let section = match i {
+                0 => Some(self.l("Layout and search", "Layout und Suche", "Layout und Suechi")),
+                3 => Some(self.l("System buttons", "Systemschaltflächen", "Systemschaltfläche")),
+                7 => Some(self.l("Status and alerts", "Status und Hinweise", "Status und Hiwiis")),
+                10 => Some(self.l("More Windows controls", "Weitere Windows-Funktionen", "Wiiteri Windows-Funktione")),
+                _ => None,
+            };
+            if let Some(section) = section {
+                rows.push(Row::Section(section));
+            }
             let (en, de, ch) = labels.get(i).copied().unwrap_or((name, name, name));
             let label = tr(lang, en, de, ch);
             let value = win::user_dword(key, name).unwrap_or(default);

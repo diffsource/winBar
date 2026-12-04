@@ -884,8 +884,8 @@ class MainForm : Form
         themeActions.Controls.AddRange([exportTheme, importTheme]);
         themeActions.Tag = Ui.OutsideCard;
         Add(themeActions);
-        Section("Fine-tune your look", "Design anpassen");
         Guide(SettingsIllustrationKind.Appearance);
+        Section("Style and color", "Stil und Farbe");
         var style = Combo("Stil", ["Standard", "Komplett transparent", "Farbe (getönt)", "Blur", "Acrylic", "Kontrast-Transparent"], s.Style);
         (string, string)[] styleHints =
         [
@@ -918,7 +918,7 @@ class MainForm : Form
         alpha.DragCompleted += (_, _) => s.Save();
         Add(alpha, alphaLbl);
         var opacityHint = new Label { AutoSize = true, ForeColor = SystemColors.GrayText };
-        Add(opacityHint);
+        Add(opacityHint, Caption(""));
         style.SelectedIndexChanged += (_, _) =>
         {
             if (reverting) return;
@@ -970,6 +970,7 @@ class MainForm : Form
             ShowColor();
         }
 
+        Section("Color sources", "Farbquellen");
         var autoContrast = Check("Tönung an Windows-Akzent und hell/dunkel anpassen", s.AutoContrast);
         Hint("Takes the tint from your Windows accent color and adjusts it when Windows switches between light and dark.",
             "Übernimmt die Tönung aus deiner Windows-Akzentfarbe und passt sie an, wenn Windows zwischen hell und dunkel wechselt.");
@@ -1012,9 +1013,14 @@ class MainForm : Form
             AppAccent.Invalidate();
             s.Save(); nextVisualRefresh = nextMonitorRefresh = 0;
         };
-        Add(appAccentColors);
-        Add(new Label { Text = "Bei getönten Looks. Das App-Symbol wird nur beim Programmwechsel gelesen; die Farbe bleibt dezent.", AutoSize = true, ForeColor = SystemColors.GrayText });
+        var appColorAction = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
+        appColorAction.Controls.Add(appAccentColors);
+        Add(appColorAction, Caption(Localization.T("App colors", "App-Farben")));
+        Hint("For tinted styles. The active app icon is read only when you switch apps; the color stays subtle.",
+            "Bei getönten Looks. Das App-Symbol wird nur beim Programmwechsel gelesen; die Farbe bleibt dezent.",
+            alignWithControl: true);
 
+        Section("Quick styles", "Schnell-Looks");
         var looks = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = Padding.Empty };
         foreach (var (label, lookStyle, lookColor) in new (string, int, int)[]
         {
@@ -1038,8 +1044,9 @@ class MainForm : Form
             };
             looks.Controls.Add(button);
         }
-        Add(looks, Caption("Schnell-Looks"));
+        Add(looks);
         Hint("Each button sets style, color and opacity in one click.", "Jeder Button setzt Stil, Farbe und Deckkraft mit einem Klick.");
+        Section("Maximized windows", "Maximierte Fenster");
         var contextStyle = Check("Bei maximierten Fenstern anderen Stil verwenden", s.ContextStyle);
         Hint("While a window fills the screen, the taskbar uses the style below, for example solid instead of transparent.",
             "Solange ein Fenster maximiert ist, nutzt die Taskleiste den Stil darunter, zum Beispiel deckend statt transparent.");
@@ -1079,6 +1086,7 @@ class MainForm : Form
         Hint("The taskbar stays hidden, even at the screen edge. Turn this off or quit winBar to bring it back.",
             "Die Taskleiste bleibt versteckt, auch am Bildschirmrand. Schalte dies aus oder beende winBar, um sie zurückzuholen.");
         Guide(SettingsIllustrationKind.Taskbar);
+        Section("Startup", "Autostart");
         var auto = Check("Mit Windows starten (im Tray)", Autostart);
         auto.CheckedChanged += (_, _) => { if (!reverting) Autostart = auto.Checked; };
         Hint("winBar starts hidden in the notification area when you sign in, so your settings apply right away.",
@@ -1244,6 +1252,7 @@ class MainForm : Form
             AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         focusSessionButton.Click += (_, _) => ChooseFocusSession();
         Add(focusSessionButton);
+        Section("Screen sharing", "Bildschirmfreigabe");
         presentationToggle = Check("Bildschirmfreigabe-Modus: rechten Bereich und private Apps verbergen", false);
         presentationToggle.CheckedChanged += (_, _) => SetPresentationMode(presentationToggle.Checked);
         var choosePrivate = new ModernButton { Text = "Private Apps auswählen…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
@@ -1256,7 +1265,8 @@ class MainForm : Form
             if (presentationMode) programHider.Update(CurrentHiddenPrograms);
         };
         Add(choosePrivate);
-        Add(new Label { Text = "Strg+Alt+P schaltet den Modus schnell um. Alt+Tab hält alle Fenster erreichbar.", AutoSize = true, ForeColor = SystemColors.GrayText });
+        Hint("Ctrl+Alt+P toggles this mode. Private apps stay open; turn the mode off to show their buttons again.",
+            "Strg+Alt+P schaltet diesen Modus um. Private Apps bleiben geöffnet; schalte ihn aus, um ihre Buttons wieder zu sehen.");
         Section("App stacks", "App-Stapel");
         var stackSettings = new ModernButton { Text = "App-Stapel einrichten…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         stackSettings.Click += (_, _) =>
@@ -1321,6 +1331,18 @@ class MainForm : Form
         Add(folderActions);
         Add(new Label { Text = "Ein kleines Fach für bis zu 20 Ordner. Strg+Alt+O öffnet es ohne Einstellungen.", AutoSize = true, ForeColor = SystemColors.GrayText });
         Section("Hidden app buttons", "Ausgeblendete App-Symbole");
+        var hiddenStatus = new Label { AutoSize = true, Font = new Font("Segoe UI Semibold", 10), ForeColor = Ui.Ink };
+        void ShowHiddenStatus()
+        {
+            var names = (s.HiddenPrograms ?? []).Select(Path.GetFileNameWithoutExtension)
+                .Where(name => !string.IsNullOrWhiteSpace(name))
+                .Distinct(StringComparer.CurrentCultureIgnoreCase).Take(4).ToArray();
+            hiddenStatus.Text = names.Length == 0 ? Localization.T("No apps hidden", "Keine Apps ausgeblendet") :
+                $"{Localization.T("Hidden now", "Aktuell ausgeblendet")}: {string.Join(", ", names)}" +
+                ((s.HiddenPrograms?.Count ?? 0) > names.Length ? "…" : "");
+        }
+        Add(hiddenStatus);
+        ShowHiddenStatus();
         var choosePrograms = new ModernButton { Text = "Programme auf der Taskleiste ausblenden…", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         choosePrograms.Click += (_, _) =>
         {
@@ -1329,15 +1351,21 @@ class MainForm : Form
             s.HiddenPrograms = dialog.SelectedPaths;
             s.Save();
             programHider.Update(CurrentHiddenPrograms);
+            ShowHiddenStatus();
         };
         Add(choosePrograms);
-        Add(new Label { Text = "Fenster bleiben geöffnet; nur ihre Taskleisten-Schaltflächen werden ausgeblendet. Nicht jede App unterstützt dies.", AutoSize = true, ForeColor = SystemColors.GrayText });
+        Hint("These apps keep running, but their taskbar buttons disappear. Remove an app here to bring its button back.",
+            "Diese Apps laufen weiter, aber ihre Taskleisten-Buttons verschwinden. Entferne eine App hier, um ihren Button zurückzubringen.");
         programHider.Update(CurrentHiddenPrograms);
 
-        Header("Elemente");
+        Header("Elemente", includeSection: false);
+        Section("Layout and search", "Layout und Suche");
         var resets = new List<Action>();
         foreach (var t in Tweaks)
         {
+            if (t.Name == "ShowTaskViewButton") Section("System buttons", "Systemschaltflächen");
+            else if (t.Name == "TaskbarBadges") Section("Status and alerts", "Status und Hinweise");
+            else if (t.Name == "TaskbarSd") Section("More Windows controls", "Weitere Windows-Funktionen");
             if (t.Options is { } opts)
             {
                 var c = Combo(t.Label, opts, t.Get());
@@ -1397,6 +1425,7 @@ class MainForm : Form
             reverting = true;
             try { foreach (var refresh in refreshControls) refresh(); }
             finally { reverting = false; }
+            ShowHiddenStatus();
         };
         UpdateCleanUi();
         void UpdateCleanUi()
@@ -2091,7 +2120,7 @@ class MainForm : Form
             reverting = true;
             try { Localization.Apply(this); Localization.Apply(menu); themePicker.RefreshThemes(); settingsShell.Invalidate(true); }
             finally { reverting = false; }
-            ShowStyle(); ShowAlpha(); ShowProfileStatus(); UpdateCleanUi();
+            ShowStyle(); ShowAlpha(); ShowProfileStatus(); ShowHiddenStatus(); UpdateCleanUi();
         };
         reverting = true;
         try { Localization.Apply(this); Localization.Apply(menu); }
@@ -2681,7 +2710,7 @@ class MainForm : Form
 
     static Label Caption(string text) => new() { Text = text, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 6, 16, 6) };
 
-    void Header(string text)
+    void Header(string text, bool includeSection = true)
     {
         var (key, pageEn, pageDe, descriptionEn, descriptionDe, sectionEn) = text switch
         {
@@ -2701,7 +2730,7 @@ class MainForm : Form
             _ => throw new ArgumentOutOfRangeException(nameof(text), text, "Unknown settings section")
         };
         grid = settingsShell.AddPage(key, pageEn, pageDe, descriptionEn, descriptionDe);
-        if (!builtPages.Add(key))
+        if (!builtPages.Add(key) && includeSection)
             Add(SectionLabel(Localization.T(sectionEn, text)));
     }
 
@@ -2722,11 +2751,11 @@ class MainForm : Form
     }
 
     // Grey line right under a setting that says what it does.
-    Label Hint(string english, string german)
+    Label Hint(string english, string german, bool alignWithControl = false)
     {
         var hint = new Label { Text = Localization.T(english, german), AutoSize = true, ForeColor = SystemColors.GrayText,
             Margin = new Padding(3, 0, 3, LogicalToDeviceUnits(10)) };
-        Add(hint);
+        Add(hint, alignWithControl ? Caption("") : null);
         return hint;
     }
 
@@ -2734,7 +2763,7 @@ class MainForm : Form
     void OptionHint(ComboBox combo, params (string English, string German)[] options)
     {
         foreach (var (english, german) in options) Localization.Register(english, german);
-        var hint = Hint(options[0].English, options[0].German);
+        var hint = Hint(options[0].English, options[0].German, alignWithControl: true);
         void Show() { var (english, german) = options[Math.Clamp(combo.SelectedIndex, 0, options.Length - 1)]; hint.Text = Localization.T(english, german); }
         combo.SelectedIndexChanged += (_, _) => Show();
         Show();
