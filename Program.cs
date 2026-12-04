@@ -766,6 +766,12 @@ class MainForm : Form
         if (followThemeToggle != null) followThemeToggle.Checked = false;
     }
 
+    internal static Icon AppIcon(Size size)
+    {
+        using var stream = typeof(MainForm).Assembly.GetManifestResourceStream("winbar.ico")!;
+        return new Icon(stream, size);
+    }
+
     public MainForm(bool startHidden)
     {
         this.startHidden = startHidden;
@@ -776,7 +782,7 @@ class MainForm : Form
         ClientSize = new Size(LogicalToDeviceUnits(960), Math.Min(LogicalToDeviceUnits(700), Screen.PrimaryScreen!.WorkingArea.Height * 9 / 10));
         MinimumSize = new Size(LogicalToDeviceUnits(740), LogicalToDeviceUnits(500));
         StartPosition = FormStartPosition.CenterScreen;
-        Icon = SystemIcons.Application;
+        Icon = AppIcon(SystemInformation.IconSize);
         Controls.Add(settingsShell);
         altButton = new AltSettingsButton(OpenWindow, ChooseFocusSession, ShowPowerQuickMenu, ShowWorkspaceQuickMenu);
         mediaRail = new MediaRail(this);
@@ -2051,7 +2057,7 @@ class MainForm : Form
             TrayMenuStyle.Refresh(menu);
         };
         menu.Items.Add("Beenden", null, (_, _) => ExitApp());
-        tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "winBar", Visible = true, ContextMenuStrip = menu };
+        tray = new NotifyIcon { Icon = AppIcon(SystemInformation.SmallIconSize), Text = "winBar", Visible = true, ContextMenuStrip = menu };
         tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) OpenWindow(); };
 
         settingsShell.LanguageChoice.SelectedIndex = s.Language switch

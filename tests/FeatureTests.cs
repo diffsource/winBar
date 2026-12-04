@@ -1,5 +1,17 @@
 using System.Drawing;
 
+public sealed class AppIconTests
+{
+    [Theory]
+    [InlineData(16), InlineData(32), InlineData(128)] // System.Drawing.Icon cannot select the 256 frame
+    public void Embedded_app_icon_has_tray_and_window_sizes(int size)
+    {
+        using var icon = MainForm.AppIcon(new Size(size, size));
+        using var bitmap = icon.ToBitmap();
+        Assert.Equal(size, bitmap.Width);
+    }
+}
+
 public sealed class AppStackTests
 {
     static AppStackGroup Range(int start, int count, bool enabled = true) => new() { Start = start, Count = count, Enabled = enabled };
