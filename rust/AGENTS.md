@@ -137,17 +137,17 @@ Measure with `..\bench\measure.ps1 -Label <name> -Seconds 600` and keep the PC i
 ## Releases
 
 Both updaters install the newest **non-prerelease** GitHub release that has an asset named `TaskbarTweaker.zip` with
-exactly `TaskbarTweaker.exe` and `TaskbarTap.dll`, exe FileVersion `x.y.z.0` equal to the tag. Until the switch:
+exactly `TaskbarTweaker.exe` and `TaskbarTap.dll`, exe FileVersion `x.y.z.0` equal to the tag.
 
-- Publish the Rust build only as a **pre-release**, tag `rust-preview-<n>`, asset `winBar-rust-preview.zip`
-  (`.\release.ps1`).
-- Never name a Rust asset `TaskbarTweaker.zip` and never mark a Rust release as latest. That would replace the C#
-  app on every user's PC.
-- A Rust build with `AutoUpdates` on moves to the next stable (C#) release, since that is the shipped app.
+The switch happened with **v1.17.0**: the Rust build is the shipped app, and C# installs update to it. For a release,
+bump `version` in `Cargo.toml` (and `TaskbarTweaker.csproj`, so both builds agree), run `.\release.ps1 -Final`, and
+create the GitHub release `vX.Y.Z` (not a pre-release) with that ZIP. New releases only when the user asks.
 
-### Release switch
+At the switch the user chose to release before these checks were done: the handover from a running Rust winBar to a
+staged Rust update (first possible with the release after v1.17.0), the Holm install, 100 % scaling, multi-monitor and
+a 10-minute idle run. Watch the first update round.
 
-Only on the user's explicit request, and only after the live checks below pass:
+### Release switch (done, kept for reference)
 
 1. Live test on the user's PC (ask first: Explorer restarts): every page of the settings window at 100 % and 150 %+
    scaling, the Rust DLL in Explorer, Alt reveal, context style, multi-monitor, a 10-minute idle CPU run

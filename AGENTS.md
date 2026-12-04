@@ -34,7 +34,7 @@ To change what the user asks for, stop winBar, edit the JSON, start it again.
 ## Change a setting
 
 ```powershell
-$exe  = "$PWD\publish\TaskbarTweaker.exe"          # build first if missing, see below
+$exe  = "$PWD\rust\target\x86_64-pc-windows-msvc\release\TaskbarTweaker.exe"   # build first if missing, see below
 $file = "$env:APPDATA\TaskbarTweaker\settings.json"
 & $exe --exit | Out-Null                            # clean stop: restores the taskbar, waits up to 5 s
 Copy-Item $file "$file.bak" -ErrorAction SilentlyContinue
@@ -54,10 +54,14 @@ Rules:
 
 ## Build
 
+Since v1.17.0 the shipped app is the Rust build in `rust/` (see below). Keep both output files together.
+
+The C# build stays buildable as a fallback until one Rust release has gone out without problems:
+
 ```powershell
 dotnet publish -c Release -o publish -p:PublishSingleFile=true --self-contained false
 ```
-Needs the .NET 10 SDK and MSVC x64 (for `tap\TaskbarTap.dll`). Keep both output files together.
+Needs the .NET 10 SDK and MSVC x64 (for `tap\TaskbarTap.dll`).
 
 ## Test
 
@@ -68,14 +72,14 @@ Run before every release; CI runs it on every push. The tests cover settings loa
 scene rules, tray modes and translations. New German UI text fails the test until it also has a Swiss German line in
 `SwissGermanTranslations.cs`.
 
-## Rust core (in progress, not released)
+## Rust build (shipped since v1.17.0)
 
 `rust/` holds a Rust rebuild of the core: taskbar styles, tray visibility, pinned hiding, themes and
 `MonitorLayouts`, motion, hotkeys, hidden apps, profiles, the styled clock, the Alt capsule, the media rail, app folders
 the folder shelf, scenes, scene rules and workspaces, with a native settings window, driven by the same
-`settings.json`, with its own updater. The C# build stays the shipped app until the release switch. Read `rust/AGENTS.md` before changing anything in
-`rust/`: architecture, DLL safety rules, live-test steps, release rules and the parity table. Publish the Rust build
-only as a GitHub pre-release with an asset not named `TaskbarTweaker.zip`, so the updater never installs it.
+`settings.json`, with its own updater. It is the shipped app since v1.17.0. Read `rust/AGENTS.md` before changing
+anything in `rust/`: architecture, DLL safety rules, live-test steps, release rules and the parity table. Releases:
+`cd rust; .\release.ps1 -Final`, then a GitHub release `vX.Y.Z` with that `TaskbarTweaker.zip`.
 
 ```powershell
 cd rust
