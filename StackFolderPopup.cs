@@ -8,6 +8,8 @@ sealed class StackFolderPopup : Form, IStackPopup
 {
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after,
         int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
 
     readonly Rectangle anchor;
     readonly StackFolderPalette palette;
@@ -20,6 +22,7 @@ sealed class StackFolderPopup : Form, IStackPopup
     long outsideSince;
     long lastRaisedAt;
     bool menuOpen;
+    bool draggingMember;
 
     public Guid GroupId { get; }
 
@@ -45,7 +48,7 @@ sealed class StackFolderPopup : Form, IStackPopup
         if (keyboardOpened) Deactivate += (_, _) => { if (!menuOpen) Close(); };
         idleClose.Tick += (_, _) =>
         {
-            if (menuOpen) { outsideSince = 0; return; }
+            if (menuOpen || draggingMember) { outsideSince = 0; return; }
             if (keyboardOpened && ContainsFocus) return;
             if (Bounds.Contains(Cursor.Position) || anchor.Contains(Cursor.Position))
             { outsideSince = 0; return; }
@@ -208,6 +211,44 @@ sealed class StackFolderPopup : Form, IStackPopup
                 if (opened) RememberLastUsed(settings, group.Id, member.AppId);
                 Close();
             };
+            Point? dragStart = null;
+            Rectangle[] dropZones = [];
+            tile.MouseDown += (_, e) => dragStart = e.Button == MouseButtons.Left ? e.Location : null;
+            tile.MouseUp += (_, _) => dragStart = null;
+            tile.GiveFeedback += (_, e) =>
+            {
+                e.UseDefaultCursors = false;
+                Cursor.Current = dropZones.Any(zone => zone.Contains(Cursor.Position)) ? Cursors.Hand : Cursors.No;
+            };
+            tile.MouseMove += (_, e) =>
+            {
+                if (draggingMember || dragStart is not { } start || e.Button != MouseButtons.Left ||
+                    Math.Abs(e.X - start.X) < SystemInformation.DragSize.Width / 2 &&
+                    Math.Abs(e.Y - start.Y) < SystemInformation.DragSize.Height / 2) return;
+                dragStart = null;
+                draggingMember = true;
+                tile.BeginMemberDrag();
+                CancelClose();
+                try
+                {
+                    dropZones = MonitorTaskbars.Enumerate()
+                        .Select(bar => Rectangle.Intersect(bar.Bounds, bar.Screen.Bounds))
+                        .Where(visible => visible.Width >= 20 && visible.Height >= 20).ToArray();
+                    var data = new DataObject();
+                    data.SetData("winBar.AppStackMember", member.AppId);
+                    tile.DoDragDrop(data, DragDropEffects.Move);
+                    if (!IsVisibleTaskbarDrop(Cursor.Position)) return;
+                    // A closed, unpinned favorite has no native button to restore.
+                    // Open it first so dropping still produces an ordinary button.
+                    bool hasButton = TaskbarAppDiscovery.List().Any(app =>
+                        string.Equals(app.AppId, member.AppId, StringComparison.OrdinalIgnoreCase));
+                    if (!hasButton && !OpenApp(member)) return;
+                    if (!settings.AppStacks.RemoveMember(group.Id, member.AppId)) return;
+                    settings.Save();
+                    Close();
+                }
+                finally { tile.EndMemberDrag(); draggingMember = false; outsideSince = 0; }
+            };
             tile.AllowDrop = CanReceiveFile(member);
             tile.DragEnter += (sender, e) =>
             {
@@ -245,6 +286,23 @@ sealed class StackFolderPopup : Form, IStackPopup
         int x = Math.Clamp(anchor.Left + (anchor.Width - Width) / 2, area.Left + 8, area.Right - Width - 8);
         int y = anchor.Top >= area.Top + area.Height / 2 ? anchor.Top - Height - 8 : anchor.Bottom + 8;
         Location = new Point(x, Math.Clamp(y, area.Top + 8, area.Bottom - Height - 8));
+    }
+
+    internal static bool IsVisibleTaskbarDrop(Point pointer)
+    {
+        foreach (var bar in MonitorTaskbars.Enumerate())
+        {
+            if (!IsVisibleTaskbarDrop(pointer, bar.Screen.Bounds, bar.Bounds)) continue;
+            var hit = WindowFromPoint(pointer);
+            if (hit == bar.Handle || GetAncestor(hit, 2) == bar.Handle) return true;
+        }
+        return false;
+    }
+
+    internal static bool IsVisibleTaskbarDrop(Point pointer, Rectangle screen, Rectangle bar)
+    {
+        var visible = Rectangle.Intersect(bar, screen);
+        return visible.Width >= 20 && visible.Height >= 20 && visible.Contains(pointer);
     }
 
     // Explorer can create its own topmost thumbnail a moment after the folder
@@ -340,7 +398,7 @@ sealed class StackFolderPopup : Form, IStackPopup
     async Task CloseAfterGraceAsync(int generation)
     {
         await Task.Delay(280);
-        if (generation == closeGeneration && !IsDisposed && !menuOpen &&
+        if (generation == closeGeneration && !IsDisposed && !menuOpen && !draggingMember &&
             !Bounds.Contains(Cursor.Position) && !anchor.Contains(Cursor.Position)) Close();
     }
 
@@ -375,6 +433,8 @@ sealed class StackFolderPopup : Form, IStackPopup
         readonly int runningMarkStyle;
         readonly Icon? icon;
         bool hovering;
+        bool memberDragging;
+        long suppressClickUntil;
         public string AppName => member.Name ?? "";
         public string AppId => member.AppId;
         public event EventHandler? Activated;
@@ -396,7 +456,9 @@ sealed class StackFolderPopup : Form, IStackPopup
                 running ? Localization.T("Running", "Läuft") : null,
                 CanReceiveFile(member)
                     ? Localization.T("Drop a file here to open it with this app.", "Datei hier ablegen, um sie mit dieser App zu öffnen.")
-                    : null
+                    : null,
+                Localization.T("Drag to the taskbar to take it out of this folder.",
+                    "Auf die Taskleiste ziehen, um sie aus dem Ordner zu nehmen.")
             }.Where(part => part != null));
             TabStop = true;
             Cursor = Cursors.Hand;
@@ -407,10 +469,13 @@ sealed class StackFolderPopup : Form, IStackPopup
 
         protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hovering = true; Invalidate(); }
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hovering = false; Invalidate(); }
+        public void BeginMemberDrag() { memberDragging = true; suppressClickUntil = Environment.TickCount64 + 1000; Invalidate(); }
+        public void EndMemberDrag() { memberDragging = false; Invalidate(); }
         protected override void OnMouseClick(MouseEventArgs e)
         {
             base.OnMouseClick(e);
-            if (e.Button == MouseButtons.Left) Activated?.Invoke(this, EventArgs.Empty);
+            if (e.Button == MouseButtons.Left && Environment.TickCount64 > suppressClickUntil)
+                Activated?.Invoke(this, EventArgs.Empty);
         }
         protected override void OnKeyDown(KeyEventArgs e)
         {
@@ -426,7 +491,8 @@ sealed class StackFolderPopup : Form, IStackPopup
             var box = new Rectangle(1, 1, Width - 3, Height - 3);
             using var shape = new GraphicsPath();
             shape.AddRoundedRectangle(box, new Size(13, 13));
-            using var fill = new SolidBrush(hovering ? Color.FromArgb(68, palette.Folder) : Color.FromArgb(28, palette.Folder));
+            using var fill = new SolidBrush(memberDragging ? Color.FromArgb(95, palette.Folder) :
+                hovering ? Color.FromArgb(68, palette.Folder) : Color.FromArgb(28, palette.Folder));
             e.Graphics.FillPath(fill, shape);
             if (Focused) { using var focus = new Pen(palette.Folder, 2); e.Graphics.DrawPath(focus, shape); }
             int iconSize = compact ? 31 : 34;

@@ -15,6 +15,7 @@ internal static class SwissGermanTranslations
         ("Optional. Funktioniert bei Desktop-Apps mit mindestens zwei offenen Fenstern; feine Mausräder zählen eine ganze Rastung.", "Optional. Funktioniert bi Desktop-Apps mit mindestens zwei offne Fänschter; fiini Muusräder zähled e ganzi Raschtig."),
         ("Diese App konnte die Datei nicht öffnen.", "Die App het d Datei nöd chöne öffne."),
         ("Datei hier ablegen, um sie mit dieser App zu öffnen.", "Datei da ablegge, zum sie mit dere App z öffne."),
+        ("Auf die Taskleiste ziehen, um sie aus dem Ordner zu nehmen.", "Uf d Taskleischte zieh, zum sie us em Ordner z näh."),
         ("Aus Ordner entfernen", "Us em Ordner entferne"),
         ("Klick auf App-Kachel", "Klick uf d App-Kachle"),
         ("Letztes Fenster", "Letschts Fänschter"),

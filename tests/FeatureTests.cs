@@ -204,6 +204,28 @@ public sealed class FullscreenWindowTests
         Assert.False(Taskbar.LooksFullscreen(new Rectangle(0, 0, 1200, 700), Screen,
             maximized: false, style: unchecked((int)0x90000000)));
     }
+
+    [Fact]
+    public void Fullscreen_reveal_requires_a_hidden_taskbar_edge()
+    {
+        var hiddenBottom = Rectangle.FromLTRB(0, 719, 1280, 767);
+        Assert.True(FullscreenTaskbarReveal.AtHiddenEdge(new Point(640, 719), Screen, hiddenBottom));
+        Assert.False(FullscreenTaskbarReveal.AtHiddenEdge(new Point(640, 716), Screen, hiddenBottom));
+        Assert.False(FullscreenTaskbarReveal.AtHiddenEdge(new Point(640, 719), Screen,
+            Rectangle.FromLTRB(0, 672, 1280, 720)));
+        Assert.True(FullscreenTaskbarReveal.AtHiddenEdge(new Point(640, 0), Screen,
+            Rectangle.FromLTRB(0, -47, 1280, 1)));
+    }
+
+    [Fact]
+    public void Folder_drag_accepts_only_the_visible_taskbar()
+    {
+        var visible = Rectangle.FromLTRB(0, 672, 1280, 720);
+        Assert.True(StackFolderPopup.IsVisibleTaskbarDrop(new Point(640, 700), Screen, visible));
+        Assert.False(StackFolderPopup.IsVisibleTaskbarDrop(new Point(640, 600), Screen, visible));
+        Assert.False(StackFolderPopup.IsVisibleTaskbarDrop(new Point(640, 719), Screen,
+            Rectangle.FromLTRB(0, 719, 1280, 767)));
+    }
 }
 
 public sealed class SceneRuleTests

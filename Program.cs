@@ -620,6 +620,7 @@ class MainForm : Form
     readonly AltSettingsButton altButton;
     readonly DesignClock clock = new();
     readonly TaskbarEdgeHandle edgeHandle = new();
+    readonly FullscreenTaskbarReveal fullscreenReveal = new();
     readonly MediaRail mediaRail;
     IStackPopup? stackPreview;
     IntPtr stackPreviewBar;
@@ -2118,6 +2119,7 @@ class MainForm : Form
                 s.MonitorLayouts.Any(layout => layout.NativeVisibilityEnabled && layout.RightModes is { Length: 4 } modes && RightAreaModes.HasPeek(modes));
             var bars = (pinnedRevealed || s.HidePinnedUntilAlt || hasStacks || anyRightPeek) ? Taskbar.VisibleBounds().ToArray() : [];
             var pointer = Cursor.Position;
+            fullscreenReveal.Poll(pointer, s.HideTaskbar);
             if (altDown) pinnedRevealed = true;
             else if (pinnedRevealed && !bars.Any(r => r.Contains(pointer))) pinnedRevealed = false;
             bool pinnedHidden = !hasStacks && s.HidePinnedUntilAlt && !pinnedRevealed;
