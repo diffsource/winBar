@@ -82,7 +82,7 @@ internal sealed class FullscreenTaskbarReveal : IDisposable
 
     void MarkNotFullscreen(IntPtr foreground)
     {
-        GetWindowThreadProcessId(foreground, out markedPid);
+        if (GetWindowThreadProcessId(foreground, out markedPid) == 0 || markedPid == 0) return;
         ownsProp = GetProp(foreground, NonRude) == IntPtr.Zero &&
             SetProp(foreground, NonRude, new IntPtr(1));
         markedWindow = foreground;
@@ -92,7 +92,8 @@ internal sealed class FullscreenTaskbarReveal : IDisposable
             shellTaskbar.HrInit();
             shellTaskbar.MarkFullscreenWindow(foreground, false);
         }
-        catch (COMException) { /* The property still prevents automatic fullscreen detection. */ }
+        catch (Exception ex) when (ex is COMException or InvalidCastException)
+        { /* The property still prevents automatic fullscreen detection. */ }
     }
 
     void ReleaseMarkedWindow()
