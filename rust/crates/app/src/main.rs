@@ -15,10 +15,14 @@ mod autohide;
     clippy::all
 )]
 mod bindings;
+mod capsule;
+mod clock;
 mod colors;
 mod cycle;
 mod engine;
+mod gfx;
 mod hider;
+mod media;
 mod settings;
 mod win;
 
@@ -51,6 +55,11 @@ const TIMER_DISPLAY: usize = 6;
 const TIMER_FOCUS: usize = 7;
 /// One-shot after a new top-level window: its title and visibility settle first.
 const TIMER_NEW_WINDOW: usize = 8;
+/// Overlay pointer poll (clock card, media card, Alt capsule).
+const TIMER_HOVER: usize = 9;
+/// One-shot at the next minute: styled clock repaint.
+const TIMER_CLOCK: usize = 10;
+const TIMER_MEDIA: usize = 11;
 
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
 const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
@@ -224,6 +233,7 @@ fn run() {
         return;
     }
     SHELL.store(shell, Ordering::Release);
+    gfx::SHELL.store(shell, Ordering::Release);
     let mut engine = Engine::new(settings::Store::load(&settings::Store::default_path()));
     engine.sync_windows_theme(true);
     ENGINE.with_borrow_mut(|e| *e = Some(engine));
@@ -282,6 +292,13 @@ fn apply_needs(shell: HWND, needs: Needs) {
         TIMER_LEGACY_PINNED,
         5000,
     );
+    timer(needs.hover_poll, old.hover_poll, TIMER_HOVER, 150);
+    timer(needs.media_tick, old.media_tick, TIMER_MEDIA, 1000);
+    if needs.clock_tick && !old.clock_tick {
+        unsafe { SetTimer(shell, TIMER_CLOCK, clock::ms_to_next_minute(), None) };
+    } else if !needs.clock_tick && old.clock_tick {
+        let _ = unsafe { KillTimer(shell, TIMER_CLOCK) };
+    }
     if needs.new_windows != SHELL_HOOK.get() {
         let _ = unsafe {
             if needs.new_windows {
@@ -638,6 +655,121 @@ fn show_menu(shell: HWND) {
         let _ = DestroyMenu(menu);
         command
     };
+    run_command(shell, command);
+}
+
+/// Shows a popup menu at the pointer and returns the chosen id (0 for none); destroys the menu.
+fn popup(shell: HWND, menu: HMENU) -> usize {
+    let (x, y) = win::cursor();
+    unsafe {
+        let _ = SetForegroundWindow(shell);
+        // The menu runs a modal loop that dispatches messages: no engine borrow is held here.
+        let command =
+            TrackPopupMenu(menu, 0x100 | 0x2, x, y, 0, shell, core::ptr::null()).0 as usize; // TPM_RETURNCMD | TPM_RIGHTBUTTON
+        let _ = PostMessageW(shell, 0, 0, 0); // WM_NULL, so the menu closes on the next outside click
+        let _ = DestroyMenu(menu);
+        command
+    }
+}
+
+fn add_item(menu: HMENU, flags: u32, id: usize, text: &str) {
+    let text = win::wide(text);
+    let _ = unsafe { AppendMenuW(menu, flags, id, PCWSTR(text.as_ptr())) };
+}
+
+fn current_language() -> Language {
+    ENGINE.with_borrow(|e| {
+        e.as_ref()
+            .map_or(Language::English, |e| language(&e.store.settings.language))
+    })
+}
+
+/// Overlay poll without a full refresh; adapts the timers it needs.
+fn poll_overlays(shell: HWND) {
+    let needs = ENGINE.with_borrow_mut(|e| {
+        let e = e.as_mut()?;
+        e.poll_overlays();
+        Some(e.needs)
+    });
+    if let Some(needs) = needs {
+        apply_needs(shell, needs);
+    }
+}
+
+const MENU_POWER: usize = 230;
+
+/// A click on the Alt capsule.
+fn capsule_action(shell: HWND, action: capsule::Action) {
+    let lang = current_language();
+    match action {
+        // No settings window in the Rust build yet: the tray menu stands in for it.
+        capsule::Action::Settings => show_menu(shell),
+        capsule::Action::Focus => {
+            let focusing =
+                ENGINE.with_borrow(|e| e.as_ref().is_some_and(|e| e.focus_until.is_some()));
+            let menu = unsafe { CreatePopupMenu() };
+            for (i, minutes) in FOCUS_MINUTES.iter().enumerate() {
+                add_item(menu, 0, MENU_FOCUS + i, &format!("{minutes} min"));
+            }
+            add_item(
+                menu,
+                if focusing { 0 } else { 0x1 },
+                MENU_FOCUS_END,
+                t(
+                    lang,
+                    "End focus session",
+                    "Fokuszeit beenden",
+                    "Fokusziit beände",
+                ),
+            );
+            run_command(shell, popup(shell, menu));
+        }
+        capsule::Action::Power => {
+            let current = capsule::power_mode();
+            let menu = unsafe { CreatePopupMenu() };
+            let names = [
+                t(
+                    lang,
+                    "Best efficiency",
+                    "Beste Energieeffizienz",
+                    "Bescht Energieeffizienz",
+                ),
+                t(lang, "Balanced", "Ausbalanciert", "Usbalanciert"),
+                t(lang, "Best performance", "Beste Leistung", "Bescht Leistig"),
+            ];
+            for (i, name) in names.iter().enumerate() {
+                let checked = if current == Some(i) { 0x8 } else { 0 };
+                add_item(menu, checked, MENU_POWER + i, name);
+            }
+            let command = popup(shell, menu);
+            if (MENU_POWER..MENU_POWER + 3).contains(&command)
+                && !capsule::set_power_mode(command - MENU_POWER)
+            {
+                message_box(t(
+                    lang,
+                    "Windows could not change the power mode on this device.",
+                    "Windows konnte den Energiemodus auf diesem Gerät nicht ändern.",
+                    "Windows het dr Energiemodus uf däm Gerät nöd chönne ändere.",
+                ));
+            }
+        }
+        capsule::Action::Sound => {
+            let (open, target) = (win::wide("open"), win::wide("ms-settings:sound"));
+            unsafe {
+                ShellExecuteW(
+                    core::ptr::null_mut(),
+                    PCWSTR(open.as_ptr()),
+                    PCWSTR(target.as_ptr()),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    1, // SW_SHOWNORMAL
+                )
+            };
+        }
+    }
+}
+
+fn run_command(shell: HWND, command: usize) {
     match command {
         MENU_EXIT => exit_app(shell),
         MENU_AUTOSTART => {
@@ -872,6 +1004,15 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
             }
         }
         engine::WM_INJECTED => refresh(shell, false),
+        media::WM_MEDIA => poll_overlays(shell),
+        gfx::WM_SURFACE_MOUSE => {
+            let action =
+                ENGINE.with_borrow_mut(|e| e.as_mut().and_then(|e| e.surface_mouse(w as HWND, l)));
+            if let Some(action) = action {
+                capsule_action(shell, action);
+            }
+            poll_overlays(shell);
+        }
         WM_COPYDATA => {
             // A wheel notch over an app icon. Reply at once; Explorer waits at most 300 ms.
             let wheel =
@@ -923,6 +1064,11 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
                     refresh(shell, false);
                 }
                 TIMER_CLARITY => refresh(shell, true),
+                TIMER_HOVER | TIMER_MEDIA => poll_overlays(shell),
+                TIMER_CLOCK => {
+                    ENGINE.with_borrow_mut(|e| e.as_mut().map(|e| e.clock.tick()));
+                    unsafe { SetTimer(shell, TIMER_CLOCK, clock::ms_to_next_minute(), None) };
+                }
                 TIMER_FOCUS => end_focus(shell),
                 TIMER_NEW_WINDOW => {
                     let _ = unsafe { KillTimer(shell, TIMER_NEW_WINDOW) };

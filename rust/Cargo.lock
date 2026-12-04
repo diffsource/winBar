@@ -9,7 +9,12 @@ dependencies = [
  "embed-resource",
  "proto",
  "serde_json",
+ "windows-collections",
  "windows-core",
+ "windows-future",
+ "windows-numerics",
+ "windows-reference",
+ "windows-time",
 ]
 
 [[package]]
@@ -336,6 +341,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "086d04809212e8084a3736b19de1c1a9bcd30fbf834eb71375e1f1417201a8ea"
 
 [[package]]
+name = "windows-future"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c1de418ec955682054a08c9a2925719c76af9408397fd89fc7c2418bd3b2551"
+dependencies = [
+ "windows-core",
+ "windows-link 0.101.0",
+ "windows-threading",
+]
+
+[[package]]
 name = "windows-implement"
 version = "0.101.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -419,6 +435,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-threading"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e1e41d72a0564ebe2cbb9487ed918acfc71d541683b84816a424dc3c7939592"
+dependencies = [
+ "windows-link 0.101.0",
 ]
 
 [[package]]

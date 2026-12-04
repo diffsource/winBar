@@ -7,9 +7,12 @@
 
 use crate::autohide::AutoHide;
 use crate::bindings::*;
+use crate::capsule::Capsule;
+use crate::clock::{self, Clock};
 use crate::colors::Colors;
 use crate::cycle::WindowCycle;
 use crate::hider::ProgramHider;
+use crate::media::Media;
 use crate::settings::{self, MonitorLayout, Settings, Store};
 use crate::win::{self, Rect, Screen, Taskbar};
 use std::collections::HashMap;
@@ -45,6 +48,12 @@ pub struct Needs {
     pub fullscreen: bool,
     /// Shell hook for new top-level windows: hidden programs or the focus lens are on.
     pub new_windows: bool,
+    /// 150 ms pointer poll for the overlays: clock card, media card, Alt capsule.
+    pub hover_poll: bool,
+    /// One-shot repaint at each new minute while a styled clock is shown.
+    pub clock_tick: bool,
+    /// 1 s media rail progress while a track plays.
+    pub media_tick: bool,
 }
 
 #[derive(Default)]
@@ -65,6 +74,9 @@ pub struct Engine {
     pub autohide: AutoHide,
     pub cycle: WindowCycle,
     pub hider: ProgramHider,
+    pub clock: Clock,
+    pub capsule: Capsule,
+    pub media: Media,
     /// Presentation mode (Ctrl+Alt+P): not saved, like the C# build.
     pub presentation: bool,
     /// End of the running focus session.
@@ -174,6 +186,9 @@ impl Engine {
             autohide: AutoHide::default(),
             cycle: WindowCycle::default(),
             hider: ProgramHider::default(),
+            clock: Clock::default(),
+            capsule: Capsule::default(),
+            media: Media::default(),
             presentation: false,
             focus_until: None,
             tap: core::ptr::null_mut(),
@@ -504,10 +519,100 @@ impl Engine {
             fullscreen: watch_fullscreen,
             taskbar_moves: !s.hide_taskbar && (s.entrance_animation != 0 || s.edge_handle),
             new_windows: self.hider.active(),
+            ..Needs::default()
         };
         if s.entrance_animation == 0 {
             self.autohide.forget_entrance();
         }
+        self.update_overlays(shell, &s, &bars, alt, pointer);
+    }
+
+    /// Styled clock, media rail and Alt capsule (phase 4 surfaces).
+    fn update_overlays(
+        &mut self,
+        shell: HWND,
+        s: &Settings,
+        bars: &[Taskbar],
+        alt: bool,
+        pointer: (i32, i32),
+    ) {
+        let german = crate::language(&s.language) != crate::Language::English;
+        if s.hide_taskbar || self.presentation || !s.any_clock() {
+            self.clock.hide_all();
+        } else {
+            let revealed = self.right_revealed || alt;
+            let native = self.native_ready;
+            self.clock
+                .update(bars, &s.world_time_zones, german, |bar: &Taskbar| {
+                    let layout = s.layout_for(&bar.screen.device);
+                    let own = layout.filter(|l| l.clock_enabled);
+                    let (wanted, second) = match own {
+                        Some(l) => (l.clock_layout, l.secondary_time_zone.clone()),
+                        None => (s.clock_layout, s.secondary_time_zone.clone()),
+                    };
+                    let allowed = own.is_some() || !s.clock_on_primary_only || bar.screen.primary;
+                    let modes = layout
+                        .filter(|l| native && l.native_visibility)
+                        .and_then(|l| l.right_modes)
+                        .unwrap_or(s.right_modes);
+                    let pointer_revealed =
+                        settings::has_mouse_peek(&modes) && near_right_area(bar.bounds, pointer);
+                    let shown =
+                        allowed && settings::clock_visible(&modes, revealed, pointer_revealed);
+                    clock::Want {
+                        layout: if shown { wanted } else { 0 },
+                        second_zone: second,
+                    }
+                });
+        }
+        let media = s.show_media_rail && !self.quiet() && !s.hide_taskbar;
+        self.media.enable(media, shell);
+        self.needs.alt |= !s.hide_taskbar; // the Alt capsule
+        self.poll_overlays_with(s, bars, alt, pointer);
+    }
+
+    /// The 150 ms overlay poll: card hover, capsule and media progress, without a full refresh.
+    pub fn poll_overlays(&mut self) {
+        let s = self.store.settings.clone();
+        let bars = win::taskbars();
+        self.poll_overlays_with(&s, &bars, win::alt_down(), win::cursor());
+    }
+
+    fn poll_overlays_with(
+        &mut self,
+        s: &Settings,
+        bars: &[Taskbar],
+        alt: bool,
+        pointer: (i32, i32),
+    ) {
+        let lang = crate::language(&s.language);
+        let label = crate::t(lang, "Settings", "Optionen", "Optione");
+        let visible: Vec<Rect> = bars
+            .iter()
+            .filter_map(|b| clock::visible_bar(b.bounds, b.screen.bounds))
+            .collect();
+        self.capsule.update(!s.hide_taskbar, alt, &visible, label);
+        self.clock.hover(pointer, bars);
+        self.media
+            .update(bars, pointer, lang != crate::Language::English);
+        self.needs.hover_poll = self.clock.card_possible()
+            || self.media.shown()
+            || self.capsule.visible()
+            || (alt && !s.hide_taskbar);
+        self.needs.clock_tick = self.clock.any_shown();
+        self.needs.media_tick = self.media.playing();
+    }
+
+    /// Mouse input on a surface; returns a capsule action for the shell.
+    pub fn surface_mouse(&mut self, window: HWND, l: LPARAM) -> Option<crate::capsule::Action> {
+        let (message, x, y) = crate::gfx::unpack(l);
+        if self.capsule.window() == Some(window) {
+            return self.capsule.mouse(message, x, y);
+        }
+        if self.media.card_window() == Some(window) && message == 0x0202 {
+            self.media.click(x, y);
+        }
+        None
     }
 
     /// Explorer moved a taskbar window: start the entrance motion when its auto-hide reveal
@@ -735,6 +840,9 @@ impl Engine {
             post(tap, proto::MSG_HOVER_RECEIVER, 0, 0);
         }
         self.autohide.release();
+        self.clock.hide_all();
+        self.capsule.hide();
+        self.media.enable(false, core::ptr::null_mut());
         for &handle in self.applied.keys() {
             win::set_accent(handle as HWND, 0, 0);
         }

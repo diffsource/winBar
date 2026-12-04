@@ -9,7 +9,9 @@ Clarity, context style for maximized windows, Follow Windows light/dark, hide ta
 Quick Settings, language), pinned hiding with Alt, and per-monitor `MonitorLayouts`. Phase 2 is in: taskbar hover and entrance
 motion, wheel window cycle, fullscreen reveal, edge handle and the Start with Windows tray toggle. Phase 3 is in:
 hotkeys (observed, not registered), hidden programs, presentation mode, focus lens and focus sessions, and the two
-profiles (tray menu and Ctrl+Alt+1/2). The open-settings hotkey shows the tray menu. It has a tray menu, `--exit` and `--tray`.
+profiles (tray menu and Ctrl+Alt+1/2). The open-settings hotkey shows the tray menu. Phase 4 is in: styled clock with the
+world-time and battery card, the Alt capsule (tray menu, focus session, power mode, volume, microphone; no workspaces
+segment until phase 6) and the media rail with its card (no cover art, seek by click). It has a tray menu, `--exit` and `--tray`.
 
 The C# build is still the shipped app. The Rust build is **not** a replacement until the parity table below is done.
 
@@ -25,6 +27,10 @@ The C# build is still the shipped app. The Rust build is **not** a replacement u
 | `crates/app/src/autohide.rs` | Auto-hide extras: entrance animation trigger, fullscreen reveal (raise and mark not-fullscreen), edge handle pills. |
 | `crates/app/src/hider.rs` | Hidden programs, presentation programs and the focus lens through `ITaskbarList::DeleteTab`. Scans only on input changes and new windows (shell hook). |
 | `crates/app/src/cycle.rs` | Wheel window cycle: AppId to EXE via UI Automation, window list, activate next or previous. |
+| `crates/app/src/gfx.rs` | Layered popup `Surface`: Direct2D DC render target into a premultiplied DIB, `UpdateLayeredWindow`. Mouse input is posted to the shell as `WM_SURFACE_MOUSE`. |
+| `crates/app/src/clock.rs` | Styled clock pills and the world-time/battery card. Repaints at each new minute (one-shot timer), not per tick. |
+| `crates/app/src/capsule.rs` | Alt capsule, Core Audio volume and microphone, Windows power mode. |
+| `crates/app/src/media.rs` | Media rail and card. The media session API runs on its own MTA thread, started only while `ShowMediaRail` is on; events post `WM_MEDIA`. |
 | `crates/app/src/win.rs` | Small Win32 helpers: screens, taskbars, registry, process paths, `SetWindowCompositionAttribute`. |
 | `crates/tap` | `TaskbarTap.dll`, loaded into Explorer via `InitializeXamlDiagnosticsEx`. `lib.rs`: COM entry points and panic guard. `xaml.rs`: XAML tree tracking and the effects. `motion.rs`: hover springs, entrance animation, wheel notches. |
 | `crates/gen` | Generates `bindings.rs` for app and tap from `app.txt` / `tap.txt` with `windows-bindgen`. |
@@ -127,13 +133,13 @@ Port in this order; each line names the C# source.
 
 | Phase | Feature | C# source |
 | --- | --- | --- |
-| 4 | Direct2D surfaces: styled clock and hover card, Alt capsule, media rail, audio, power mode | `TaskbarExtras.cs`, `MediaRail.cs`, `AudioEndpointControl.cs`, `PowerMode.cs` |
 | 5 | App stacks and folder shelf, with their hotkeys (Ctrl+Alt+O, Ctrl+Alt+F1-F12) | `AppStackConfig.cs`, `StackFolderPopup.cs`, `StackWindowPreviewPopup.cs`, `IdentityStackProtocol.cs`, `TaskbarAppDiscovery.cs`, `FolderStackPopup.cs`, `FolderStackTaskbarLauncher.cs`, `AppStackLauncher.cs` |
-| 6 | Scenes, scene rules, workspaces, window pairs | `SceneSnapshot.cs`, `SceneRule.cs`, `SceneManagerDialog.cs`, `WorkspaceScenes.cs`, `WindowPairDialog.cs` |
+| 6 | Scenes, scene rules, workspaces, window pairs, the capsule's workspaces segment | `SceneSnapshot.cs`, `SceneRule.cs`, `SceneManagerDialog.cs`, `WorkspaceScenes.cs`, `WindowPairDialog.cs` |
 | 7 | Settings window, welcome tour, theme picker and shared themes, monitor layout dialog, full translations | `SettingsShell.cs`, `Ui.cs`, `WelcomeForm.cs`, `ThemePicker.cs`, `ThemePackage.cs`, `MonitorLayoutDialog.cs`, `Localization.cs`, `SwissGermanTranslations.cs`, `MainSettingsTranslations.cs` |
 | 8 | Updater and Holm installer, then the release switch | `ReleaseUpdater.cs`, `HolmInstaller.cs` |
 
 Also still open for the core: the Rust DLL has not run inside Explorer yet; Alt reveal, context style, multi-monitor,
 a 10-minute idle CPU run of the Rust build, and all of phase 2 (hover, entrance, edge handle, fullscreen reveal,
-wheel cycle, autostart; in the Rust DLL also whether XAML accepts the boxed `AddHandler` delegate) and all of phase 3 are not
-verified live (see `../bench/results.md`).
+wheel cycle, autostart; in the Rust DLL also whether XAML accepts the boxed `AddHandler` delegate), all of phase 3 and all
+of phase 4 (surfaces, DPI placement, media events) are not verified live. Phase 4 shortcuts: no capsule tooltips, no cover art,
+no seek drag, no Samsung power entry (see `../bench/results.md`).

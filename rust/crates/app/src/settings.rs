@@ -181,6 +181,10 @@ pub struct MonitorLayout {
     pub hide_pinned_until_alt: bool,
     pub keep_pinned: u32,
     pub native_stacks: bool,
+    /// Own styled clock for this display instead of the global one.
+    pub clock_enabled: bool,
+    pub clock_layout: u32,
+    pub secondary_time_zone: Option<String>,
 }
 
 /// What the Rust core reads from settings.json.
@@ -218,6 +222,13 @@ pub struct Settings {
     pub focus_lens: bool,
     pub hidden_programs: Vec<String>,
     pub presentation_hidden_programs: Vec<String>,
+    /// Styled clock: 0 off, 1 time, 2 time and date.
+    pub clock_layout: u32,
+    pub clock_on_primary_only: bool,
+    pub secondary_time_zone: Option<String>,
+    /// At most two more Windows time zone IDs for the clock card.
+    pub world_time_zones: Vec<String>,
+    pub show_media_rail: bool,
 }
 
 /// The settings document plus its typed view.
@@ -573,6 +584,9 @@ impl Settings {
                         hide_pinned_until_alt: flag(l, "HidePinnedUntilAlt"),
                         keep_pinned: clamp(l, "KeepPinnedCount", 0, 0, 5),
                         native_stacks: flag(l, "NativeStacksEnabled"),
+                        clock_enabled: flag(l, "ClockEnabled"),
+                        clock_layout: clamp(l, "ClockLayout", 0, 0, 2),
+                        secondary_time_zone: zone_id(l.get("SecondaryTimeZoneId")),
                     })
                     .collect()
             })
@@ -606,7 +620,34 @@ impl Settings {
             focus_lens: flag(doc, "FocusLens"),
             hidden_programs: full_paths(doc.get("HiddenPrograms")),
             presentation_hidden_programs: full_paths(doc.get("PresentationHiddenPrograms")),
+            // Settings saved before ClockLayout existed only have ShowDesignClock.
+            clock_layout: match int(doc, "ClockLayout").unwrap_or(0) {
+                0 if flag(doc, "ShowDesignClock") => 2,
+                layout => layout.clamp(0, 2) as u32,
+            },
+            clock_on_primary_only: flag(doc, "ClockOnPrimaryOnly"),
+            secondary_time_zone: zone_id(doc.get("SecondaryTimeZoneId")),
+            world_time_zones: {
+                let mut zones: Vec<String> = Vec::new();
+                let list = doc.get("WorldTimeZoneIds").and_then(Value::as_array);
+                for id in list.into_iter().flatten().filter_map(|v| zone_id(Some(v))) {
+                    if zones.len() < 2 && !zones.iter().any(|z| z.eq_ignore_ascii_case(&id)) {
+                        zones.push(id);
+                    }
+                }
+                zones
+            },
+            show_media_rail: flag(doc, "ShowMediaRail"),
         }
+    }
+
+    /// Styled clock on any display.
+    pub fn any_clock(&self) -> bool {
+        self.clock_layout != 0
+            || self
+                .monitor_layouts
+                .iter()
+                .any(|l| l.clock_enabled && l.clock_layout > 0)
     }
 
     /// The layout for a display, `None` if missing or ambiguous (two layouts with one name).
@@ -673,6 +714,15 @@ fn shortcuts(value: Option<&Value>) -> [Chord; 5] {
     }
 }
 
+/// A non-empty time zone ID string.
+fn zone_id(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
+
 /// String entries that are fully qualified paths (`ProgramHider.Update`).
 fn full_paths(value: Option<&Value>) -> Vec<String> {
     value
@@ -720,12 +770,44 @@ pub fn hidden_mask(modes: &[u32; 4], alt_revealed: bool, pointer_revealed: bool)
     mask
 }
 
+/// RightAreaModes.ClockVisible: the styled clock follows the clock's mode.
+pub fn clock_visible(modes: &[u32; 4], alt_revealed: bool, pointer_revealed: bool) -> bool {
+    match modes[0] {
+        ALWAYS => true,
+        PEEK => alt_revealed || pointer_revealed,
+        ALT_ONLY => alt_revealed,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn parse(json: &str) -> Settings {
         Settings::from_document(&parse_document(json).unwrap())
+    }
+
+    #[test]
+    fn clock_and_media_fields_follow_csharp() {
+        let s = parse(
+            r#"{ "ShowDesignClock": true, "SecondaryTimeZoneId": " ", "ShowMediaRail": true,
+                 "WorldTimeZoneIds": ["Tokyo Standard Time", "", "tokyo standard time", "UTC", "GMT Standard Time"],
+                 "MonitorLayouts": [{ "DeviceName": "X", "ClockEnabled": true, "ClockLayout": 9 }] }"#,
+        );
+        assert_eq!(s.clock_layout, 2);
+        assert_eq!(s.secondary_time_zone, None);
+        assert_eq!(s.world_time_zones, ["Tokyo Standard Time", "UTC"]);
+        assert!(s.show_media_rail && s.any_clock());
+        assert_eq!(s.monitor_layouts[0].clock_layout, 2);
+        assert_eq!(
+            parse(r#"{ "ClockLayout": 1, "ShowDesignClock": true }"#).clock_layout,
+            1
+        );
+        assert!(!parse("{}").any_clock());
+        assert!(clock_visible(&[PEEK, 0, 0, 0], false, true));
+        assert!(!clock_visible(&[ALT_ONLY, 0, 0, 0], false, true));
+        assert!(!clock_visible(&[OFF, 0, 0, 0], true, true));
     }
 
     #[test]
