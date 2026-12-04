@@ -72,7 +72,9 @@ scene rules, tray modes and translations. New German UI text fails the test unti
 
 `rust/` holds a Rust rebuild of the core: taskbar styles, tray visibility, pinned hiding, themes and
 `MonitorLayouts`, driven by the same `settings.json`. It has no settings window, updater, hotkeys, stacks or
-scenes yet, so the C# build stays the shipped app until parity. Do not publish the Rust build as a release.
+scenes yet, so the C# build stays the shipped app until parity. Read `rust/AGENTS.md` before changing anything in
+`rust/`: architecture, DLL safety rules, live-test steps, release rules and the parity table. Publish the Rust build
+only as a GitHub pre-release with an asset not named `TaskbarTweaker.zip`, so the updater never installs it.
 
 ```powershell
 cd rust

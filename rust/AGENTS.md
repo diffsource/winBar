@@ -1,0 +1,129 @@
+# winBar Rust core: guide for agents
+
+Read the root `AGENTS.md` first (history rewrite warning, settings.json fields). This file covers `rust/` only.
+
+## Status
+
+The Rust build covers the **core** of winBar: taskbar styles 0-5, themes, Windows accent, app and wallpaper tints,
+Clarity, context style for maximized windows, Follow Windows light/dark, hide taskbar, right-area modes (tray, clock,
+Quick Settings, language), pinned hiding with Alt, and per-monitor `MonitorLayouts`. It has a tray menu, `--exit` and
+`--tray`.
+
+The C# build is still the shipped app. The Rust build is **not** a replacement until the parity table below is done.
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `crates/proto` | `no_std` crate shared by app and DLL: window class names, message ids, `WBM6` per-monitor snapshot encode/decode. Must stay byte-compatible with `MonitorTapProtocol.cs` and `tap/TaskbarTap.cpp`. |
+| `crates/app/src/main.rs` | Shell: command line, single instance, hidden window, message loop, tray icon and menu, timers, WinEvent hooks, raw Alt input. |
+| `crates/app/src/engine.rs` | Decides the look and sends it: window accents, helper messages, `WBM6` snapshot, injection of the helper into Explorer. `Needs` says which timers and hooks the current settings require. |
+| `crates/app/src/settings.rs` | `settings.json` as a `serde_json` map: reads with the C# clamps, writes only changed keys, keeps unknown fields, backs up an invalid file before the first save, saves atomically. Theme table. |
+| `crates/app/src/colors.rs` | Tint sources: Windows accent, app icon, wallpaper (WIC), Clarity pixel sampling. All cached. |
+| `crates/app/src/win.rs` | Small Win32 helpers: screens, taskbars, registry, process paths, `SetWindowCompositionAttribute`. |
+| `crates/tap` | `TaskbarTap.dll`, loaded into Explorer via `InitializeXamlDiagnosticsEx`. `lib.rs`: COM entry points and panic guard. `xaml.rs`: XAML tree tracking and the effects. |
+| `crates/gen` | Generates `bindings.rs` for app and tap from `app.txt` / `tap.txt` with `windows-bindgen`. |
+| `../bench` | `measure.ps1` and recorded results. |
+| `../tests/RustCompatTests.cs`, `../tests/fixtures` | C# side of the settings round-trip test. |
+
+## How the app works
+
+- One thread, one `GetMessageW` loop, `Engine` in a `thread_local`. Never block that thread; injection runs on a worker
+  thread and posts `WM_INJECTED` back.
+- **No permanent timer.** Work happens on window messages (`TaskbarCreated`, display, theme and setting changes),
+  WinEvents (foreground, minimize, location of the foreground window only, Explorer showing a taskbar) and raw Alt
+  input. Timers exist only while `Needs` asks for them: pointer 100 ms (Peek modes; it refreshes only when the pointer
+  crosses a bar or right-area edge), injection retry 1 s, Clarity 2 s, legacy pinned resend 5 s.
+- When you add a feature, add what it needs to `Needs` and switch it in `apply_needs` in `main.rs`. Do not add a
+  timer that always runs: idle CPU is the point of this rebuild.
+- Every refresh is deduplicated: `Sent` and `applied` remember what Explorer already has. Keep that for new messages.
+- A panic in the window procedure restores the taskbar and quits.
+
+## How the DLL works
+
+- It runs **inside Explorer**. A crash there kills the user's desktop. Rules, enforced by `#![deny]` in `lib.rs`:
+  no `unwrap`, `expect`, `panic!` or slice indexing; every entry point goes through `guard()` (catch_unwind; after a
+  panic it restores what it changed and goes dormant).
+- XAML objects stay on their UI thread (`UiWeak` checks the thread). Never hold the `STATE` lock across a XAML call.
+- The DLL never unloads (`DllCanUnloadNow` returns `S_FALSE`, module is pinned).
+- Window class `TaskbarTweakerTapR1`. If the C++ helper (`TaskbarTweakerTap16`/`Tap15`) is already in Explorer, the
+  Rust DLL stays inactive, and the app drives the C++ helper through the same protocol. To run the Rust DLL, Explorer
+  must restart without the C++ helper.
+- The app stops injecting after Explorer restarts twice within 60 s of an injection.
+
+## Common changes
+
+**New setting.** Add the field to `Settings` and `Settings::from_document` in `settings.rs`, with the same default and
+clamp as `Program.cs` (`Settings.Parse`). Add a test next to the existing ones. Do not change how unknown fields are
+kept.
+
+**New Windows API.** Add the name to `crates/gen/app.txt` (or `tap.txt`), run `cargo run -p gen`, commit the
+regenerated `bindings.rs`. For XAML types in `tap.txt`, list only the members you use (`Type::{Member}`); the full type
+set makes the file 35k lines. CI fails if the committed bindings differ from the generator output.
+
+**New message to the DLL.** Add the id to `proto`, handle it in `xaml.rs::on_message`, send it from `engine.rs` with
+dedupe. The C++ helper ignores unknown messages, so check the reply where it matters.
+
+**Porting a C# feature.** Read the C# code first and port behaviour, not structure. Keep the C# comments' reasons.
+Event-drive anything that polls in C#.
+
+## Build and test
+
+```powershell
+cd rust
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build --workspace; cargo test --workspace     # the smoke test loads the built DLL
+cargo build --release                               # target\x86_64-pc-windows-msvc\release\
+dotnet test ..\tests\winBar.Tests.csproj -c Release  # includes the Rust/C# settings round trip
+```
+
+Changed what `Store::save` writes? Regenerate the fixtures: set `WINBAR_BLESS_FIXTURES=1`, run `dotnet test` first, then
+`cargo test`, then unset it and run both again.
+
+## Live test on the user's PC
+
+Ask the user before each live test. It changes their taskbar.
+
+1. Stop the running build cleanly: `& <running exe> --exit`. Never `Stop-Process` it without asking (that skips the
+   taskbar restore).
+2. Back up: `Copy-Item $env:APPDATA\TaskbarTweaker\settings.json settings.json.bak`.
+3. Copy `TaskbarTweaker.exe` and `TaskbarTap.dll` from `target\...\release` to a separate folder and run that copy
+   with `--tray` (a running exe locks the build output).
+4. Change settings only while winBar is stopped. In Windows PowerShell 5.1, do not pass JSON as a command-line argument
+   to another program: it strips the quotes. Write it to a file.
+5. Afterwards: `--exit` the Rust build, restore `settings.json.bak`, start the user's normal build again with `--tray`.
+
+Explorer restarts (needed to test the Rust DLL) close all File Explorer windows. Ask every time.
+
+Measure with `..\bench\measure.ps1 -Label <name> -Seconds 600` and keep the PC idle. Results go to
+`..\bench\results.jsonl`; summarise them in `..\bench\results.md`. Never write user paths or names into results.
+
+## Releases
+
+The C# updater installs the newest **non-prerelease** GitHub release that has an asset named `TaskbarTweaker.zip`.
+Until parity:
+
+- Publish the Rust build only as a **pre-release**, tag `rust-preview-<n>`, asset name `winBar-rust-preview.zip`.
+- Never name a Rust asset `TaskbarTweaker.zip` and never mark a Rust release as latest. That would replace the full
+  app on every user's PC with the core build.
+
+At parity, the release must contain `TaskbarTweaker.exe` and `TaskbarTap.dll` with FileVersion `x.y.z.0` (taken from
+`workspace.package.version` in `Cargo.toml`), because `ReleaseUpdater.cs` compares it with the tag.
+
+## Parity: what is still C# only
+
+Port in this order; each line names the C# source.
+
+| Phase | Feature | C# source |
+| --- | --- | --- |
+| 2 | Taskbar motion (hover, entrance), wheel window cycle, fullscreen reveal, edge handle, autostart | `TaskbarExtras.cs`, `WindowCycle.cs`, `FullscreenTaskbarReveal.cs`, `TaskbarEdgeHandle.cs`, `Program.cs` |
+| 3 | Hotkeys (observe only, `RegisterHotKey` swallows AltGr combos), hidden and presentation apps, focus lens, profiles | `ShortcutConfig.cs`, `ShortcutSettingsDialog.cs`, `FocusSessionDialog.cs`, `Program.cs` (`SavedProfile`) |
+| 4 | Direct2D surfaces: styled clock and hover card, Alt capsule, media rail, audio, power mode | `TaskbarExtras.cs`, `MediaRail.cs`, `AudioEndpointControl.cs`, `PowerMode.cs` |
+| 5 | App stacks and folder shelf | `AppStackConfig.cs`, `StackFolderPopup.cs`, `StackWindowPreviewPopup.cs`, `IdentityStackProtocol.cs`, `TaskbarAppDiscovery.cs`, `FolderStackPopup.cs`, `FolderStackTaskbarLauncher.cs`, `AppStackLauncher.cs` |
+| 6 | Scenes, scene rules, workspaces, window pairs | `SceneSnapshot.cs`, `SceneRule.cs`, `SceneManagerDialog.cs`, `WorkspaceScenes.cs`, `WindowPairDialog.cs` |
+| 7 | Settings window, welcome tour, theme picker and shared themes, monitor layout dialog, full translations | `SettingsShell.cs`, `Ui.cs`, `WelcomeForm.cs`, `ThemePicker.cs`, `ThemePackage.cs`, `MonitorLayoutDialog.cs`, `Localization.cs`, `SwissGermanTranslations.cs`, `MainSettingsTranslations.cs` |
+| 8 | Updater and Holm installer, then the release switch | `ReleaseUpdater.cs`, `HolmInstaller.cs` |
+
+Also still open for the core: the Rust DLL has not run inside Explorer yet; Alt reveal, context style, multi-monitor
+and a 10-minute idle CPU run of the Rust build are not verified (see `../bench/results.md`).
