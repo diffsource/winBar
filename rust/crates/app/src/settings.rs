@@ -179,6 +179,125 @@ pub fn find_theme(id: &str) -> Option<&'static Theme> {
     THEMES.iter().find(|t| t.id.eq_ignore_ascii_case(id))
 }
 
+/// A shareable design (ThemePackage.cs): visual values only, never paths or profiles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThemePackage {
+    pub name: String,
+    pub description: String,
+    pub style: u32,
+    pub color: u32,
+    pub auto_contrast: bool,
+    pub context_style: bool,
+    pub maximized_style: u32,
+}
+
+impl ThemePackage {
+    /// `ThemePackage.Import`: exactly the eight known fields, Version 1, sane name and description.
+    pub fn import(json: &str) -> Option<Self> {
+        if json.len() > 16 * 1024 {
+            return None;
+        }
+        let Ok(Value::Object(p)) = serde_json::from_str(json.trim_start_matches('\u{FEFF}')) else {
+            return None;
+        };
+        const FIELDS: [&str; 8] = [
+            "Version",
+            "Name",
+            "Description",
+            "Style",
+            "Color",
+            "AutoContrast",
+            "ContextStyle",
+            "MaximizedStyle",
+        ];
+        if p.len() != FIELDS.len() || !FIELDS.iter().all(|f| p.contains_key(*f)) {
+            return None;
+        }
+        let number = |key: &str| p.get(key).and_then(Value::as_i64);
+        let boolean = |key: &str| p.get(key).and_then(Value::as_bool);
+        let line = |key: &str, max: usize| {
+            let text = p.get(key)?.as_str()?.trim();
+            let length = text.chars().count();
+            ((1..=max).contains(&length) && !text.chars().any(char::is_control))
+                .then(|| text.to_string())
+        };
+        let style = number("Style").filter(|s| (0..=5).contains(s))?;
+        let maximized = number("MaximizedStyle").filter(|s| (0..=5).contains(s))?;
+        let color = number("Color").and_then(|c| i32::try_from(c).ok())?;
+        if number("Version") != Some(1) {
+            return None;
+        }
+        Some(Self {
+            name: line("Name", 32)?,
+            description: line("Description", 80)?,
+            style: style as u32,
+            color: color as u32,
+            auto_contrast: boolean("AutoContrast")?,
+            context_style: boolean("ContextStyle")?,
+            maximized_style: maximized as u32,
+        })
+    }
+
+    pub fn export(&self) -> String {
+        let value = serde_json::json!({
+            "Version": 1,
+            "Name": self.name,
+            "Description": self.description,
+            "Style": self.style,
+            "Color": self.color as i32,
+            "AutoContrast": self.auto_contrast,
+            "ContextStyle": self.context_style,
+            "MaximizedStyle": self.maximized_style,
+        });
+        serde_json::to_string_pretty(&value).unwrap_or_default()
+    }
+
+    /// "shared-" and 12 hex digits of SHA-256 over the canonical text, as the C# build computes it.
+    pub fn id(&self) -> String {
+        let bool_text = |b: bool| if b { "True" } else { "False" };
+        let canonical = format!(
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            self.name,
+            self.description,
+            self.style,
+            self.color as i32,
+            bool_text(self.auto_contrast),
+            bool_text(self.context_style),
+            self.maximized_style
+        );
+        let mut input = canonical.into_bytes();
+        let mut hash = [0u8; 32];
+        // BCRYPT_SHA256_ALG_HANDLE is the pseudo handle 0x41.
+        let status = unsafe {
+            crate::bindings::BCryptHash(
+                0x41 as crate::bindings::BCRYPT_ALG_HANDLE,
+                core::ptr::null_mut(),
+                0,
+                input.as_mut_ptr(),
+                input.len() as u32,
+                hash.as_mut_ptr(),
+                32,
+            )
+        };
+        if status.0 != 0 {
+            return String::new();
+        }
+        let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        format!("shared-{}", &hex[..12])
+    }
+
+    /// Same look as the current settings (`ThemeCatalog.Match` compares these fields).
+    pub fn matches(&self, s: &Settings) -> bool {
+        self.style == s.style
+            && self.color == s.color
+            && self.auto_contrast == s.auto_contrast
+            && self.context_style == s.context_style
+            && self.maximized_style == s.maximized_style
+            && !s.app_accent
+            && !s.wallpaper_accent
+    }
+}
+
 /// Per-display override, MonitorLayout.cs. Only `Version == 1` layouts apply.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MonitorLayout {
@@ -587,7 +706,7 @@ pub fn guid_key(id: &str) -> String {
 }
 
 /// A random version-4 GUID in the "D" format.
-fn new_guid() -> String {
+pub fn new_guid() -> String {
     use std::hash::{BuildHasher, Hasher};
     let half = || {
         let mut h = std::collections::hash_map::RandomState::new().build_hasher();
@@ -790,7 +909,7 @@ pub fn next_boundary(rules: &[SceneRule], now: Moment) -> Option<i64> {
 }
 
 /// A `TimeOnly` as System.Text.Json writes it: "HH:mm:ss" with optional fraction, or "HH:mm".
-fn time_of_day(text: &str) -> Option<u32> {
+pub fn time_of_day(text: &str) -> Option<u32> {
     let mut parts = text.trim().split(':');
     let hours: u32 = parts.next()?.parse().ok()?;
     let minutes: u32 = parts.next()?.parse().ok()?;
@@ -941,6 +1060,11 @@ impl Store {
     }
 
     /// Changes one top-level field in the document (and nothing else).
+    /// A top-level field as stored, for editors that keep fields the typed view drops.
+    pub fn value(&self, key: &str) -> Option<&Value> {
+        self.doc.get(key)
+    }
+
     pub fn set(&mut self, key: &str, value: Value) {
         self.doc.insert(key.to_string(), value);
         self.settings = Settings::from_document(&self.doc);
@@ -2094,5 +2218,18 @@ mod tests {
             .count();
         assert_eq!(backups, 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn theme_packages_round_trip_with_the_csharp_id() {
+        let json = r#"{"Version":1,"Name":"Glass","Description":"Shared","Style":4,"Color":-1607843750,"AutoContrast":false,"ContextStyle":true,"MaximizedStyle":2}"#;
+        let theme = ThemePackage::import(json).unwrap();
+        assert_eq!(theme.color, 0xA02A405A);
+        assert_eq!(theme.id(), "shared-c64f55b1cec2");
+        assert_eq!(ThemePackage::import(&theme.export()), Some(theme));
+        // Unknown fields, a wrong version or an empty name are refused.
+        assert!(ThemePackage::import(&json.replace("}", r#","Path":"x"}"#)).is_none());
+        assert!(ThemePackage::import(&json.replace(r#""Version":1"#, r#""Version":2"#)).is_none());
+        assert!(ThemePackage::import(&json.replace("Glass", " ")).is_none());
     }
 }

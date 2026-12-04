@@ -1,5 +1,6 @@
 //! winBar (TaskbarTweaker.exe), Rust core: taskbar styles, tray visibility and pinned hiding,
-//! driven by settings.json. No settings window yet: the C# build stays the full app until parity.
+//! driven by settings.json, with a native settings window (`ui`, `pages`). No updater yet: the C#
+//! build stays the shipped app until parity.
 //!
 //! Everything runs on one thread with a plain message loop. There is no permanent timer: work
 //! happens on window messages, WinEvents and raw keyboard input; timers run only while a setting
@@ -23,8 +24,10 @@ mod engine;
 mod gfx;
 mod hider;
 mod media;
+mod pages;
 mod settings;
 mod stacks;
+mod ui;
 mod win;
 mod workspace;
 
@@ -154,7 +157,7 @@ fn main() {
         return;
     }
     let _ = unsafe { CoInitializeEx(core::ptr::null_mut(), 2) }; // COINIT_APARTMENTTHREADED, for WIC and IDesktopWallpaper
-    run();
+    run(!quiet);
 }
 
 fn message_box(text: &str) {
@@ -231,7 +234,7 @@ fn single_instance() -> bool {
         .all(|pid| wait_for_exit(pid, 1000))
 }
 
-fn run() {
+fn run(open_settings: bool) {
     let instance = unsafe { GetModuleHandleW(PCWSTR::null()) };
     let class = win::wide("winBar.Rust");
     let wc = WNDCLASSEXW {
@@ -285,8 +288,32 @@ fn run() {
     tray(shell, 0x0000_0000); // NIM_ADD
     refresh(shell, false);
     check_scenes(shell);
+    // Like the C# build: a normal start shows the settings, the first one the welcome tour.
+    let welcome_seen = ENGINE.with_borrow(|e| {
+        e.as_ref()
+            .and_then(|e| e.store.value("WelcomeSeen"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    });
+    if !welcome_seen {
+        // Shown once: a later autostart stays quiet even if the tour was closed early.
+        ENGINE.with_borrow_mut(|e| {
+            e.as_mut().map(|e| {
+                e.store.set("WelcomeSeen", true.into());
+                e.store.save()
+            })
+        });
+        ui::open(Some(0));
+    } else if open_settings {
+        ui::open(None);
+    }
     let mut message = MSG::default();
     while unsafe { GetMessageW(&mut message, core::ptr::null_mut(), 0, 0) }.as_bool() {
+        // Tab, arrow keys and Esc in the settings window, as in a dialog.
+        let settings = ui::window();
+        if !settings.is_null() && unsafe { IsDialogMessageW(settings, &mut message) }.as_bool() {
+            continue;
+        }
         unsafe {
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
@@ -615,6 +642,13 @@ fn show_menu(shell: HWND) {
     let checked = |on: bool| if on { 0x8 } else { 0 }; // MF_CHECKED
     let command = unsafe {
         let menu = CreatePopupMenu();
+        add(
+            menu,
+            0,
+            MENU_SETTINGS,
+            t(lang, "Settings…", "Einstellungen…", "Iistellige…"),
+        );
+        add(menu, 0x800, 0, ""); // MF_SEPARATOR
         let themes = CreatePopupMenu();
         for (i, theme) in settings::THEMES.iter().enumerate() {
             add(
@@ -860,6 +894,7 @@ const MENU_WORKSPACE: usize = 280;
 const MENU_PAIR: usize = 206;
 const MENU_PAIR_UNDO: usize = 207;
 const MENU_PAIR_PICK: usize = 400;
+const MENU_SETTINGS: usize = 208;
 
 /// Workspaces to open, as a menu at the pointer (Alt capsule).
 fn workspace_menu(shell: HWND) {
@@ -1052,8 +1087,7 @@ fn launch_stack(slot: usize) {
 fn capsule_action(shell: HWND, action: capsule::Action) {
     let lang = current_language();
     match action {
-        // No settings window in the Rust build yet: the tray menu stands in for it.
-        capsule::Action::Settings => show_menu(shell),
+        capsule::Action::Settings => ui::open(None),
         capsule::Action::Focus => {
             let focusing =
                 ENGINE.with_borrow(|e| e.as_ref().is_some_and(|e| e.focus_until.is_some()));
@@ -1123,6 +1157,7 @@ fn capsule_action(shell: HWND, action: capsule::Action) {
 fn run_command(shell: HWND, command: usize) {
     match command {
         MENU_EXIT => exit_app(shell),
+        MENU_SETTINGS => ui::open(None),
         MENU_AUTOSTART => {
             // Same value as the C# build, so either build can turn it off again.
             let command = std::env::current_exe()
@@ -1249,10 +1284,7 @@ fn on_hotkey(shell: HWND, key: u16) {
     let Some(action) = action else { return };
     HOTKEY_HELD.set(key);
     match action {
-        // No settings window in the Rust build yet: the tray menu stands in for it.
-        0 => {
-            let _ = unsafe { PostMessageW(shell, WM_TRAY, 0, 0x007B) };
-        }
+        0 => ui::open(None),
         2 => toggle_presentation(shell),
         1 => {
             ENGINE.with_borrow_mut(|e| e.as_mut().map(Engine::toggle_shelf));
@@ -1266,6 +1298,7 @@ fn on_hotkey(shell: HWND, key: u16) {
 fn change_settings(shell: HWND, change: impl FnOnce(&mut Engine)) {
     ENGINE.with_borrow_mut(|engine| engine.as_mut().map(change));
     refresh(shell, true);
+    ui::sync();
 }
 
 fn exit_app(shell: HWND) {
@@ -1359,8 +1392,10 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
             }
         }
         WM_TRAY => {
-            if matches!(l as u32 & 0xFFFF, 0x0202 | 0x0205 | 0x007B) {
-                show_menu(shell); // WM_LBUTTONUP, WM_RBUTTONUP, WM_CONTEXTMENU
+            match l as u32 & 0xFFFF {
+                0x0202 => ui::open(None),            // WM_LBUTTONUP, as the C# tray icon
+                0x0205 | 0x007B => show_menu(shell), // WM_RBUTTONUP, WM_CONTEXTMENU
+                _ => {}
             }
             return Some(0);
         }

@@ -96,6 +96,20 @@ pub fn date_text(t: &SYSTEMTIME, german: bool) -> String {
     }
 }
 
+/// Windows time zone ids (`TimeZoneKeyName`), sorted, for the settings dropdowns.
+pub fn zone_ids() -> Vec<String> {
+    let mut ids = Vec::new();
+    for index in 0..1000 {
+        let mut zone: DYNAMIC_TIME_ZONE_INFORMATION = unsafe { core::mem::zeroed() };
+        if unsafe { EnumDynamicTimeZoneInformation(index, &mut zone) } != 0 {
+            break; // ERROR_NO_MORE_ITEMS
+        }
+        ids.push(win::from_wide(&zone.TimeZoneKeyName));
+    }
+    ids.sort();
+    ids
+}
+
 fn find_zone(id: &str) -> Option<DYNAMIC_TIME_ZONE_INFORMATION> {
     for index in 0.. {
         let mut zone: DYNAMIC_TIME_ZONE_INFORMATION = unsafe { core::mem::zeroed() };

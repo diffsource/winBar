@@ -9,15 +9,18 @@ Clarity, context style for maximized windows, Follow Windows light/dark, hide ta
 Quick Settings, language), pinned hiding with Alt, and per-monitor `MonitorLayouts`. Phase 2 is in: taskbar hover and entrance
 motion, wheel window cycle, fullscreen reveal, edge handle and the Start with Windows tray toggle. Phase 3 is in:
 hotkeys (observed, not registered), hidden programs, presentation mode, focus lens and focus sessions, and the two
-profiles (tray menu and Ctrl+Alt+1/2). The open-settings hotkey shows the tray menu. Phase 4 is in: styled clock with the
+profiles (tray menu and Ctrl+Alt+1/2). Phase 4 is in: styled clock with the
 world-time and battery card, the Alt capsule (tray menu, focus session, power mode, volume, microphone,
 workspaces) and the media rail with its card (no cover art, seek by click). Phase 5 is in: app folders
 (identity and legacy positional `AppStacks`, folder tiles in the DLL, the open folder as a Direct2D popup, drag one icon
 onto another to make a folder, Ctrl+Alt+F1-F12, AutoCompact, tray "Launch app stack") and the folder shelf
 (Ctrl+Alt+O, `--folders` forwards to the running Rust winBar). Phase 6 is in: scenes (tray menu) and automatic scene
 rules with undo of the automatic scene, workspaces (tray, the capsule's workspaces segment, `--workspace <id>`, restore
-when an external monitor connects) and window pairs with undo (tray). Capturing scenes and workspaces needs the
-settings window (phase 7); until then the C# build creates them. It has a tray menu, `--exit` and `--tray`.
+when an external monitor connects) and window pairs with undo (tray). Phase 7 is in: a native settings window
+(`ui.rs`, `pages.rs`) with every page of the C# window, the welcome tour as its first page, shared designs (import and
+export, `SharedThemes`), app folder options, the folder shelf list, scene capture and rules, per-monitor layouts,
+workspace capture, shortcut editing and English, German and Swiss German text. It opens from the tray icon (click or
+menu), the open-settings shortcut, the capsule and a normal start (not `--tray`). It also has `--exit` and `--tray`.
 
 The C# build is still the shipped app. The Rust build is **not** a replacement until the parity table below is done.
 
@@ -39,6 +42,8 @@ The C# build is still the shipped app. The Rust build is **not** a replacement u
 | `crates/app/src/media.rs` | Media rail and card. The media session API runs on its own MTA thread, started only while `ShowMediaRail` is on; events post `WM_MEDIA`. |
 | `crates/app/src/stacks.rs` | App folders and folder shelf: folder palette, `WBS1` payload, the open folder and shelf popups, launching. Hover, clicks and drops come from the DLL (`MSG_STACK_HOVER`, `WBD1`). |
 | `crates/app/src/workspace.rs` | Workspace restore (worker thread, 500 ms retries for 10 s), window pairs with undo, local time for scene rules. Scenes and rules themselves are in `settings.rs` and `engine.rs` (`evaluate_scenes`, one-shot timer only while rules exist). |
+| `crates/app/src/ui.rs` | Settings window: page list, native controls (checkbox, dropdown, button, edit), scrolling, DPI, dialog keys. A page is rebuilt from `pages::build` after every change; changes run from a posted message, never inside a control's notification. |
+| `crates/app/src/pages.rs` | The settings pages as rows with their changes, the welcome tour, common dialogs (color, files, folder) and all UI text in three languages. |
 | `crates/app/src/win.rs` | Small Win32 helpers: screens, taskbars, registry, process paths, `SetWindowCompositionAttribute`. |
 | `crates/tap` | `TaskbarTap.dll`, loaded into Explorer via `InitializeXamlDiagnosticsEx`. `lib.rs`: COM entry points and panic guard. `xaml.rs`: XAML tree tracking and the effects. `motion.rs`: hover springs, entrance animation, wheel notches. `stacks.rs`: folder tile badge and stack rules. |
 | `crates/gen` | Generates `bindings.rs` for app and tap from `app.txt` / `tap.txt` with `windows-bindgen`. |
@@ -141,7 +146,6 @@ Port in this order; each line names the C# source.
 
 | Phase | Feature | C# source |
 | --- | --- | --- |
-| 7 | Settings window (including the scene manager, workspace capture and the window pair dialog), welcome tour, theme picker and shared themes, monitor layout dialog, full translations | `SettingsShell.cs`, `Ui.cs`, `WelcomeForm.cs`, `ThemePicker.cs`, `ThemePackage.cs`, `MonitorLayoutDialog.cs`, `Localization.cs`, `SwissGermanTranslations.cs`, `MainSettingsTranslations.cs` |
 | 8 | Updater and Holm installer, then the release switch | `ReleaseUpdater.cs`, `HolmInstaller.cs` |
 
 Also still open for the core: the Rust DLL has not run inside Explorer yet; Alt reveal, context style, multi-monitor,
@@ -154,4 +158,8 @@ no search box (folders grow instead of scrolling), no drag in or out of an open 
 right-click menu), the window overview is a menu of window titles, packaged apps count as running only through their
 launch path, and `--folders` needs a running Rust winBar. Phase 6 is not verified live (rule timing, monitor connect,
 workspace placement on mixed DPI). Phase 6 shortcuts: window pairs are chosen from two menus, and the display is the
-one under the pointer.
+one under the pointer. Phase 7 is not verified on screen (layout at 100-200 % scaling, screen reader names, keyboard
+order). Phase 7 shortcuts: native light controls instead of the C# dark styling and theme preview cards; no "remember
+app colors" editor, one-click cleanup profile, Holm section, unpin-all or entrance preview; app folder members are
+edited on the taskbar (drag, right-click), not in a picker; scene rules offer scene, days and times (no monitor or app
+conditions); time zones show their Windows ids; reset keeps language and shortcuts instead of asking per group.

@@ -171,6 +171,67 @@ fn open(path: &str) -> bool {
     result as isize > 32
 }
 
+/// `WorkspaceCaptureDialog`: the open app windows as a new workspace, positions as fractions of
+/// their monitor's working area. Minimized windows and winBar itself are left out.
+pub fn capture(name: &str) -> serde_json::Value {
+    let own = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let mut apps: Vec<String> = Vec::new();
+    let mut windows = Vec::new();
+    for w in cycle::app_windows() {
+        if windows.len() >= 40 || w.path.is_empty() || w.path.eq_ignore_ascii_case(&own) {
+            continue;
+        }
+        if unsafe { IsIconic(w.handle) }.as_bool() {
+            continue;
+        }
+        let (Some(screen), Some(r)) = (win::screen_of(w.handle), win::window_rect(w.handle)) else {
+            continue;
+        };
+        if !apps.iter().any(|a| a.eq_ignore_ascii_case(&w.path)) {
+            if apps.len() >= 20 {
+                continue;
+            }
+            apps.push(w.path.clone());
+        }
+        let maximized = unsafe { IsZoomed(w.handle) }.as_bool();
+        let work = screen.work;
+        let (ww, wh) = (
+            f64::from(work.width().max(1)),
+            f64::from(work.height().max(1)),
+        );
+        let round = |v: f64| (v * 10_000.0).round() / 10_000.0;
+        let (x, y, width, height) = if maximized {
+            (0.0, 0.0, 1.0, 1.0)
+        } else {
+            (
+                f64::from(r.left - work.left) / ww,
+                f64::from(r.top - work.top) / wh,
+                f64::from(r.width()) / ww,
+                f64::from(r.height()) / wh,
+            )
+        };
+        windows.push(serde_json::json!({
+            "AppPath": w.path,
+            "Title": w.title,
+            "Monitor": screen.device,
+            "X": round(x),
+            "Y": round(y),
+            "Width": round(width),
+            "Height": round(height),
+            "Maximized": maximized,
+        }));
+    }
+    serde_json::json!({
+        "Id": crate::settings::new_guid(),
+        "Name": name,
+        "RestoreOnMonitorConnect": false,
+        "Apps": apps,
+        "Windows": windows,
+    })
+}
+
 /// Two windows side by side, with undo (`WindowPairDialog`).
 #[derive(Default)]
 pub struct Pairing {
