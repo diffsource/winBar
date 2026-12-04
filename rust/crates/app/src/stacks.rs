@@ -199,19 +199,20 @@ fn path_icon(path: &str) -> HICON {
 fn shell_open(target: &str, directory: Option<&str>) -> bool {
     let (open, target) = (win::wide("open"), win::wide(target));
     let directory = directory.map(win::wide);
-    let result = unsafe {
-        ShellExecuteW(
-            core::ptr::null_mut(),
-            PCWSTR(open.as_ptr()),
-            PCWSTR(target.as_ptr()),
-            PCWSTR::null(),
-            directory
-                .as_ref()
-                .map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
-            1, // SW_SHOWNORMAL
-        )
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        // SEE_MASK_FLAG_NO_UI: no error box. It would run a modal loop while the engine is busy
+        // with this click, and a failed AppId launch falls back to the launch path anyway.
+        fMask: 0x400,
+        lpVerb: PCWSTR(open.as_ptr()),
+        lpFile: PCWSTR(target.as_ptr()),
+        lpDirectory: directory
+            .as_ref()
+            .map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
+        nShow: 1, // SW_SHOWNORMAL
+        ..Default::default()
     };
-    result as isize > 32
+    unsafe { ShellExecuteExW(&mut info) }.as_bool()
 }
 
 /// Launches an app file the user picked; false when it is missing or unsafe (`AppStackLauncher`).
@@ -310,12 +311,11 @@ pub struct Popup {
     opened: Instant,
 }
 
-impl Drop for Popup {
+// On the tile, so icons are also freed when a popup could not be created for its view.
+impl Drop for Tile {
     fn drop(&mut self) {
-        for tile in &self.view.tiles {
-            if !tile.icon.is_null() {
-                let _ = unsafe { DestroyIcon(tile.icon) };
-            }
+        if !self.icon.is_null() {
+            let _ = unsafe { DestroyIcon(self.icon) };
         }
     }
 }

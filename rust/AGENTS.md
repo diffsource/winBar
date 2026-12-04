@@ -162,6 +162,10 @@ a 10-minute idle run. Watch the first update round.
 
 All phases are ported; what remains is the release switch above and the live checks below.
 
+Core shortcut: the Rust DLL shows and hides tray parts (clock, Quick Settings, tray icons, language) at once; the C++
+helper fades and slides them (`ApplyTrayVisibility`, 115 ms out, 180 ms in, with a generation counter). Port it with a
+`CompositionScopedBatch` that sets the final visibility when it completes.
+
 Also still open for the core: the Rust DLL has not run inside Explorer yet; Alt reveal, context style, multi-monitor,
 a 10-minute idle CPU run of the Rust build, and all of phase 2 (hover, entrance, edge handle, fullscreen reveal,
 wheel cycle, autostart; in the Rust DLL also whether XAML accepts the boxed `AddHandler` delegate), all of phase 3 and all

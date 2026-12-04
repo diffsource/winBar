@@ -151,6 +151,8 @@ pub fn restore_in_background(workspace: Workspace, busy: Arc<AtomicBool>, stop: 
         return;
     }
     std::thread::spawn(move || {
+        // ShellExecute may run shell extensions, which need COM on the calling thread.
+        let _ = unsafe { CoInitializeEx(core::ptr::null_mut(), 0x2 | 0x4) }; // APARTMENTTHREADED | DISABLE_OLE1DDE
         restore(&workspace, &stop);
         busy.store(false, Ordering::Release);
     });

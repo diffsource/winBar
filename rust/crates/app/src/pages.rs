@@ -674,14 +674,14 @@ impl Page<'_> {
             choice(
                 self.l("Theme in light mode", "Design im hellen Modus", "Design im hälle Modus"),
                 names.clone(),
-                theme_ids(&s.light_theme_id).unwrap_or(5),
+                theme_ids(&s.light_theme_id).unwrap_or(0),
                 follow,
                 pick("LightThemeId"),
             ),
             choice(
                 self.l("Theme in dark mode", "Design im dunklen Modus", "Design im dunkle Modus"),
                 names,
-                theme_ids(&s.dark_theme_id).unwrap_or(0),
+                theme_ids(&s.dark_theme_id).unwrap_or(1),
                 follow,
                 pick("DarkThemeId"),
             ),
@@ -1881,7 +1881,8 @@ impl Page<'_> {
             self.l("Add rule", "Regel hinzufügen", "Regle hinzuefüege"),
             act(move |shell, _| {
                 let (scene, days) = DRAFT.get();
-                let Some(id) = ids.get(scene).or(ids.first()) else { return };
+                // The dropdown shows the last scene when the draft points past the end.
+                let Some(id) = ids.get(scene.min(ids.len().saturating_sub(1))) else { return };
                 let (start, end) = (ui::field("rule-start"), ui::field("rule-end"));
                 let (start, end) = (start.trim(), end.trim());
                 let times = match (start.is_empty(), end.is_empty()) {
@@ -2009,7 +2010,8 @@ impl Page<'_> {
                             .unwrap_or(0),
                         true,
                         edit_layout(device.clone(), move |l, i| {
-                            let mut modes = [0u32; 4];
+                            // Without saved modes the dropdowns show the global ones: start there.
+                            let mut modes = modes;
                             if let Some(saved) = l.get("RightModes").and_then(Value::as_array) {
                                 for (m, v) in modes.iter_mut().zip(saved) {
                                     *m = v.as_u64().unwrap_or(0).min(3) as u32;
@@ -2747,7 +2749,12 @@ fn import_profile(shell: HWND, slot: usize, lang: Language) {
     };
     let parsed = read_small(&path, 256 * 1024)
         .and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{FEFF}')).ok());
-    let Some(Value::Object(profile)) = parsed else {
+    // Version 1 only, as the C# build: applying any other JSON would reset fields to defaults.
+    let profile = parsed.and_then(|v| match v {
+        Value::Object(p) if p.get("Version").and_then(Value::as_u64) == Some(1) => Some(p),
+        _ => None,
+    });
+    let Some(profile) = profile else {
         inform(&tr(
             lang,
             "This file is not a valid winBar profile.",
@@ -2779,7 +2786,15 @@ fn reset_all(shell: HWND, lang: Language) {
         return;
     }
     let path = settings::Store::default_path();
-    let _ = std::fs::copy(&path, path.with_extension("json.bak"));
+    if path.exists() && std::fs::copy(&path, path.with_extension("json.bak")).is_err() {
+        inform(&tr(
+            lang,
+            "Could not make the backup copy, so nothing was reset.",
+            "Die Sicherungskopie ging nicht, darum wurde nichts zurückgesetzt.",
+            "D Sicherigskopie het nöd klappt, drum isch nüt zruggsetzt worde.",
+        ));
+        return;
+    }
     let kept = ENGINE.with_borrow(|e| {
         let store = &e.as_ref()?.store;
         let mut map = Map::new();

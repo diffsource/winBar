@@ -115,6 +115,8 @@ pub struct Engine {
     sent: Sent,
     applied: HashMap<isize, (i32, u32)>,
     native_ready: bool,
+    /// The last refresh hid the taskbars (HideTaskbar), so turning it off must show them again.
+    taskbar_hidden: bool,
     pinned_revealed: bool,
     right_revealed: bool,
     right_reveal_until: Instant,
@@ -235,6 +237,7 @@ impl Engine {
             sent: Sent::default(),
             applied: HashMap::new(),
             native_ready: false,
+            taskbar_hidden: false,
             pinned_revealed: false,
             right_revealed: false,
             right_reveal_until: now,
@@ -451,7 +454,25 @@ impl Engine {
         } else {
             &s.dark_theme_id
         };
-        // Shared (imported) themes are not available in the Rust build yet: use the built-in default.
+        if wanted.starts_with("shared-") {
+            // An imported design; when it is gone, keep the current look rather than replace it.
+            let Some(p) = self.store.shared_theme(wanted) else {
+                return false;
+            };
+            if p.matches(&self.store.settings) {
+                return false;
+            }
+            let store = &mut self.store;
+            store.set("Style", p.style.into());
+            store.set("Color", (p.color as i32).into());
+            store.set("AutoContrast", p.auto_contrast.into());
+            store.set("AppAccent", false.into());
+            store.set("WallpaperAccent", false.into());
+            store.set("ContextStyle", p.context_style.into());
+            store.set("MaximizedStyle", p.maximized_style.into());
+            let _ = store.save();
+            return true;
+        }
         let Some(theme) = settings::find_theme(wanted)
             .or_else(|| settings::find_theme(if light { "pearl" } else { "glass" }))
         else {
@@ -652,6 +673,11 @@ impl Engine {
             for bar in &bars {
                 let _ = unsafe { ShowWindow(bar.handle, 0) }; // SW_HIDE
             }
+            self.taskbar_hidden = true;
+        } else if std::mem::take(&mut self.taskbar_hidden) {
+            for bar in &bars {
+                let _ = unsafe { ShowWindow(bar.handle, 5) }; // SW_SHOW
+            }
         }
 
         let accent = self.store.theme_match().map_or(0x8BB8E8, |t| t.accent);
@@ -688,6 +714,7 @@ impl Engine {
             || s.monitor_layouts
                 .iter()
                 .any(|l| l.appearance && l.context_style);
+        let auto_hides = self.autohide.enabled();
         self.needs = Needs {
             alt: any_peek || s.hide_pinned_until_alt || layout_pins || lens || has_stacks,
             pointer: has_stacks
@@ -695,7 +722,9 @@ impl Engine {
                 || self.pinned_revealed
                 || self.right_revealed
                 || (alt && (any_peek || s.hide_pinned_until_alt || layout_pins)),
+            // With Windows auto-hide, a fullscreen app coming to the front starts the reveal watch.
             foreground: context
+                || auto_hides
                 || lens
                 || sample_icon
                 || !s.app_accent_colors.is_empty()
@@ -965,7 +994,8 @@ impl Engine {
             .groups
             .iter()
             .enumerate()
-            .find(|(_, g)| g.enabled && g.members.len() >= 2 && g.shortcut_key == key);
+            .find(|(_, g)| g.enabled && g.members.len() >= 2 && g.shortcut_key == key)
+            .filter(|_| s.app_stacks.enabled);
         let Some((slot, group)) = found.filter(|_| !s.hide_taskbar && !self.presentation) else {
             return;
         };

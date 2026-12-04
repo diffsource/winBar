@@ -94,6 +94,10 @@ fn apply_hover(
         let _ = object.StopAnimation("Scale");
         if motion.applied_mode != 0 {
             let _ = object.StopAnimation("Translation");
+            // A stopped animation keeps its value: a lifted icon would stay raised.
+            if let Ok(properties) = object.Properties() {
+                let _ = properties.InsertVector3("Translation", Vector3::new(0.0, 0.0, 0.0));
+            }
         }
         visual.SetScale(motion.original_scale)?;
         visual.SetCenterPoint(motion.original_center)?;

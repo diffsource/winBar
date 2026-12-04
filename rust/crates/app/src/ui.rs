@@ -201,6 +201,8 @@ struct Ui {
     kept: Vec<(&'static str, String)>,
     /// Bumped on every rebuild, so a queued change never reaches a newer control with the same id.
     generation: usize,
+    /// The page the controls belong to, so focus is kept by position only on the same page.
+    shown: usize,
 }
 
 thread_local! {
@@ -224,7 +226,9 @@ pub fn window() -> HWND {
 pub fn sync() {
     let window = WINDOW.get();
     if !window.is_null() {
-        let _ = unsafe { PostMessageW(window, WM_REBUILD, 0, 0) };
+        // The page as it is now: skipped when it is rebuilt anyway before this arrives (WM_ACT).
+        let generation = with_ui(|ui| ui.generation).unwrap_or(usize::MAX);
+        let _ = unsafe { PostMessageW(window, WM_REBUILD, generation, 0) };
     }
 }
 
@@ -417,6 +421,7 @@ pub fn open(page: Option<usize>) {
             fields: Vec::new(),
             kept: Vec::new(),
             generation: 0,
+            shown: usize::MAX,
         };
         UI.with(|ui| *ui.borrow_mut() = Some(state));
         WINDOW.set(window);
@@ -594,6 +599,7 @@ impl Ui {
     fn replace(&mut self, rows: Vec<Row>) {
         let focus = unsafe { GetFocus() };
         let focused = self.controls.iter().position(|c| c.window == focus);
+        let same_page = std::mem::replace(&mut self.shown, self.page) == self.page;
         for &(key, window) in &self.fields {
             let text = text_of(window);
             self.kept.retain(|(k, _)| *k != key);
@@ -769,11 +775,15 @@ impl Ui {
             self.rows.push(placed);
         }
         self.layout();
-        if let Some(control) = focused.and_then(|i| self.controls.get(i)) {
-            if unsafe { IsWindowEnabled(control.window) }.as_bool() {
-                unsafe { SetFocus(control.window) };
-            } else if let Some(first) = self.controls.first() {
-                unsafe { SetFocus(first.window) };
+        if let Some(i) = focused {
+            // Same page: the same control again. Another page (a button that opens one): its first.
+            let target = match self.controls.get(i) {
+                Some(c) if same_page && unsafe { IsWindowEnabled(c.window) }.as_bool() => Some(i),
+                _ => (!self.controls.is_empty()).then_some(0),
+            };
+            if let Some(t) = target {
+                unsafe { SetFocus(self.controls[t].window) };
+                self.ensure_visible(t);
             }
         }
         unsafe {
@@ -1117,6 +1127,11 @@ fn main_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRES
             } else if id == 2 {
                 // IDCANCEL: Esc
                 let _ = unsafe { DestroyWindow(window) };
+            } else if id >= FIRST_ID {
+                // Enter on a focused button: the dialog keys report it here, the page acts on it.
+                if let Some(host) = with_ui(|ui| ui.host) {
+                    unsafe { SendMessageW(host, message, w, l) };
+                }
             }
             return Some(0);
         }
@@ -1140,7 +1155,9 @@ fn main_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRES
             return Some(0);
         }
         WM_REBUILD => {
-            rebuild();
+            if w == usize::MAX || with_ui(|ui| ui.generation == w).unwrap_or(false) {
+                rebuild();
+            }
             return Some(0);
         }
         0x0010 => {

@@ -521,10 +521,11 @@ fn apply_item_ui(
         // Tray parts: only touched while hidden, so Explorer's own visibility stays as is otherwise.
         // Explorer re-shows parts on its own (new icons, theme or DPI changes): collapse them again.
         if config.tray_mask & item.bit != 0 {
+            // Only parts we collapsed come back: Explorer hides an empty language or overflow stack.
             if element.Visibility()? != COLLAPSED {
                 element.SetVisibility(COLLAPSED)?;
+                ui.changed = true;
             }
-            ui.changed = true;
         } else if ui.changed {
             ui.changed = false;
             element.SetVisibility(VISIBLE)?;
@@ -634,6 +635,10 @@ fn apply_pinned(item: &Arc<Pinned>) {
     let (Some(button), Some(states)) = (item.button.get(), item.states.get()) else {
         return;
     };
+    // A button still being created has no running state yet (C++ returns here too).
+    if states.CurrentState().is_err() {
+        return;
+    }
     let Ok(mut ui) = item.ui.try_lock() else {
         return;
     };
@@ -690,10 +695,17 @@ fn apply_pinned(item: &Arc<Pinned>) {
     let should_hide = stacks::should_hide(on_demand, pinned_only, stack, expanded);
     // The badge is part of the native icon panel, so it needs no separate window or timer.
     let _ = update_badge(item, &mut ui, stack, expanded, &groups);
-    if should_hide && !ui.hidden_by_us {
+    // By the button's real visibility, as C++: Explorer may collapse a button itself (then it is not
+    // ours to show) or show one we hid (then it is collapsed again).
+    let visible = button
+        .cast::<UIElement>()
+        .and_then(|e| e.Visibility())
+        .is_ok_and(|v| v == VISIBLE);
+    if should_hide && visible {
         hover(item, Some(false));
-        ui.hidden_by_us = true;
-        let _ = set_visibility(&button, COLLAPSED);
+        if set_visibility(&button, COLLAPSED).is_ok() {
+            ui.hidden_by_us = true;
+        }
     } else if !should_hide && ui.hidden_by_us {
         ui.hidden_by_us = false;
         let _ = set_visibility(&button, VISIBLE);

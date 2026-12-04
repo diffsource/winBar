@@ -35,7 +35,8 @@ Windows.UI.Xaml.Input.PointerRoutedEventArgs::{GetCurrentPoint, Handled}
 Windows.UI.Input.PointerPoint::{Properties}
 Windows.UI.Input.PointerPointProperties::{IsHorizontalMouseWheel, MouseWheelDelta}
 Windows.UI.Xaml.Hosting.ElementCompositionPreview::{GetElementVisual, SetIsTranslationEnabled}
-Windows.UI.Composition.CompositionObject::{Compositor, StartAnimation, StopAnimation}
+Windows.UI.Composition.CompositionObject::{Compositor, StartAnimation, StopAnimation, Properties}
+Windows.UI.Composition.CompositionPropertySet::{InsertVector3}
 Windows.UI.Composition.Visual::{Scale, CenterPoint, Opacity}
 Windows.UI.Composition.Compositor::{CreateSpringVector3Animation, CreateVector3KeyFrameAnimation, CreateScalarKeyFrameAnimation, CreateCubicBezierEasingFunction}
 Windows.UI.Composition.CompositionAnimation::{}

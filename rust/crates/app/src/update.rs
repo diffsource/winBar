@@ -72,10 +72,18 @@ fn read_ready() -> Option<((u32, u32, u32), String)> {
     valid.then(|| (parsed, folder.to_string()))
 }
 
+/// Both files of a staged copy are there and the exe carries the staged version. Antivirus or
+/// a cleanup tool may remove one of them after staging.
+fn staged_ok(version: (u32, u32, u32), folder: &str) -> bool {
+    let directory = root().join(folder);
+    let exe = directory.join(FILES[0]);
+    directory.join(FILES[1]).is_file() && exe.is_file() && matches_version(&exe, version)
+}
+
 /// The staged update when one is ready and newer than this build.
 pub fn ready() -> Option<String> {
     read_ready()
-        .filter(|(v, folder)| *v > current() && root().join(folder).join(FILES[0]).is_file())
+        .filter(|(v, folder)| *v > current() && staged_ok(*v, folder))
         .map(|(v, _)| label(v))
 }
 
@@ -97,15 +105,11 @@ pub fn launch_staged(args: &[String]) -> bool {
     let Some((version, folder)) = read_ready() else {
         return false;
     };
-    let directory = root().join(folder);
-    let exe = directory.join(FILES[0]);
-    if version <= current()
-        || !directory.join(FILES[1]).is_file()
-        || !exe.is_file()
-        || !matches_version(&exe, version)
-    {
+    if version <= current() || !staged_ok(version, &folder) {
         return false;
     }
+    let directory = root().join(folder);
+    let exe = directory.join(FILES[0]);
     let argument = if has("--folders") {
         "--folders"
     } else if has("--tray") {
@@ -174,15 +178,18 @@ fn check_now(lang: Language) -> Result<bool, String> {
     }
     if let Some((staged, folder)) = read_ready()
         && staged >= version
-        && root().join(folder).join(FILES[0]).is_file()
     {
-        let name = label(staged);
-        report(t(
-            &format!("Update {name} is ready."),
-            &format!("Update {name} ist bereit."),
-            &format!("Update {name} isch parat."),
-        ));
-        return Ok(true);
+        if staged_ok(staged, &folder) {
+            let name = label(staged);
+            report(t(
+                &format!("Update {name} is ready."),
+                &format!("Update {name} ist bereit."),
+                &format!("Update {name} isch parat."),
+            ));
+            return Ok(true);
+        }
+        // Damaged since staging: forget it and download again below.
+        discard_ready();
     }
     let asset = release["assets"]
         .as_array()

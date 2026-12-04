@@ -277,6 +277,36 @@ pub mod Windows {
             unsafe impl Sync for CompositionObject {}
             #[repr(transparent)]
             #[derive(Clone, Debug, Eq, PartialEq)]
+            pub struct CompositionPropertySet(windows_core::IUnknown);
+            windows_core::imp::interface_hierarchy!(
+                CompositionPropertySet,
+                windows_core::IUnknown,
+                windows_core::IInspectable
+            );
+            windows_core::imp::required_hierarchy!(CompositionPropertySet, CompositionObject);
+            impl windows_core::RuntimeType for CompositionPropertySet {
+                const SIGNATURE: windows_core::imp::ConstBuffer =
+                    windows_core::imp::ConstBuffer::for_class::<Self, ICompositionPropertySet>();
+            }
+            unsafe impl windows_core::Interface for CompositionPropertySet {
+                type Vtable = <ICompositionPropertySet as windows_core::Interface>::Vtable;
+                const IID: windows_core::GUID =
+                    <ICompositionPropertySet as windows_core::Interface>::IID;
+                const INSPECTABLE: bool = true;
+            }
+            impl core::ops::Deref for CompositionPropertySet {
+                type Target = ICompositionPropertySet;
+                fn deref(&self) -> &Self::Target {
+                    unsafe { core::mem::transmute(self) }
+                }
+            }
+            impl windows_core::RuntimeName for CompositionPropertySet {
+                const NAME: &'static str = "Windows.UI.Composition.CompositionPropertySet";
+            }
+            unsafe impl Send for CompositionPropertySet {}
+            unsafe impl Sync for CompositionPropertySet {}
+            #[repr(transparent)]
+            #[derive(Clone, Debug, Eq, PartialEq)]
             pub struct Compositor(windows_core::IUnknown);
             windows_core::imp::interface_hierarchy!(
                 Compositor,
@@ -371,6 +401,16 @@ pub mod Windows {
                         .and_then(|| windows_core::imp::from_abi(result__))
                     }
                 }
+                pub fn Properties(&self) -> windows_core::Result<CompositionPropertySet> {
+                    unsafe {
+                        let mut result__ = core::mem::zeroed();
+                        (windows_core::Interface::vtable(self).Properties)(
+                            windows_core::Interface::as_raw(self),
+                            &mut result__,
+                        )
+                        .and_then(|| windows_core::imp::from_abi(result__))
+                    }
+                }
                 pub fn StartAnimation<P1>(
                     &self,
                     propertyname: &str,
@@ -406,7 +446,10 @@ pub mod Windows {
                     *mut *mut core::ffi::c_void,
                 ) -> windows_core::HRESULT,
                 Dispatcher: usize,
-                Properties: usize,
+                pub Properties: unsafe extern "system" fn(
+                    *mut core::ffi::c_void,
+                    *mut *mut core::ffi::c_void,
+                ) -> windows_core::HRESULT,
                 pub StartAnimation: unsafe extern "system" fn(
                     *mut core::ffi::c_void,
                     *mut core::ffi::c_void,
@@ -416,6 +459,43 @@ pub mod Windows {
                 pub StopAnimation: unsafe extern "system" fn(
                     *mut core::ffi::c_void,
                     *mut core::ffi::c_void,
+                )
+                    -> windows_core::HRESULT,
+            }
+            windows_core::imp::define_winrt_interface!(
+                ICompositionPropertySet,
+                ICompositionPropertySet_Vtbl,
+                0xc9d6d202_5f67_4453_9117_9eadd430d3c2
+            );
+            impl ICompositionPropertySet {
+                pub fn InsertVector3(
+                    &self,
+                    propertyname: &str,
+                    value: windows_numerics::Vector3,
+                ) -> windows_core::Result<()> {
+                    unsafe {
+                        (windows_core::Interface::vtable(self).InsertVector3)(
+                            windows_core::Interface::as_raw(self),
+                            core::mem::transmute_copy(&windows_core::HSTRING::from(propertyname)),
+                            value,
+                        )
+                        .ok()
+                    }
+                }
+            }
+            #[repr(C)]
+            pub struct ICompositionPropertySet_Vtbl {
+                pub base__: windows_core::IInspectable_Vtbl,
+                InsertColor: usize,
+                InsertMatrix3x2: usize,
+                InsertMatrix4x4: usize,
+                InsertQuaternion: usize,
+                InsertScalar: usize,
+                InsertVector2: usize,
+                pub InsertVector3: unsafe extern "system" fn(
+                    *mut core::ffi::c_void,
+                    *mut core::ffi::c_void,
+                    windows_numerics::Vector3,
                 )
                     -> windows_core::HRESULT,
             }

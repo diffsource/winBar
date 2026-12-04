@@ -156,8 +156,9 @@ fn main() {
         }
         return;
     }
-    // `--tray` is accepted for compatibility (the autostart entry uses it); the core always starts in the tray.
-    // `--updated` comes from the C# updater and needs nothing here.
+    // `--tray` (autostart, an update taking over in the background) starts hidden in the tray.
+    // `--updated` comes from an update started while the settings window was open: wait for the
+    // old instance like `--tray`, then show the window again, as the C# build does.
     let quiet = has("--tray") || has("--updated");
     if !single_instance(quiet) {
         if !quiet {
@@ -166,7 +167,7 @@ fn main() {
         return;
     }
     let _ = unsafe { CoInitializeEx(core::ptr::null_mut(), 2) }; // COINIT_APARTMENTTHREADED, for WIC and IDesktopWallpaper
-    run(!quiet);
+    run(!has("--tray"));
 }
 
 fn message_box(text: &str) {
@@ -251,10 +252,15 @@ fn single_instance(quiet: bool) -> bool {
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
-    // Another Rust instance that lost the mutex is exiting right now; a C# instance stays.
-    other_instances()
-        .into_iter()
-        .all(|pid| wait_for_exit(pid, 1000))
+    // Another Rust instance that lost the mutex is exiting right now; a C# instance stays. A quiet
+    // start waits longer: the C# build hands over to a staged update with `--tray` and then still
+    // needs a moment to restore the taskbar and shut down .NET.
+    let budget = if quiet { 10_000u128 } else { 1000 };
+    let start = std::time::Instant::now();
+    other_instances().into_iter().all(|pid| {
+        let left = budget.saturating_sub(start.elapsed().as_millis());
+        wait_for_exit(pid, left as u32)
+    })
 }
 
 fn run(open_settings: bool) {
@@ -560,7 +566,7 @@ fn tray(shell: HWND, action: u32) {
             1,
             size,
             size,
-            0,
+            0x8000, // LR_SHARED: re-adding the icon after an Explorer restart loads no new copy
         ) as HICON;
     }
     for (slot, unit) in data.szTip.iter_mut().zip("winBar".encode_utf16()) {

@@ -809,8 +809,13 @@ impl SceneRule {
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter_map(Value::as_u64)
-                .map(|d| d as u32)
+                // Keep invalid entries (as never-matching days): dropping them all would turn
+                // a rule into "every day", while C# matches no day.
+                .map(|d| {
+                    d.as_i64()
+                        .and_then(|d| u32::try_from(d).ok())
+                        .unwrap_or(u32::MAX)
+                })
                 .collect(),
             foreground: some_text("ForegroundAppPath"),
             fullscreen_only: flag(r, "FullscreenOnly"),
@@ -1031,6 +1036,8 @@ pub struct Store {
     doc: Map<String, Value>,
     /// The file existed but did not parse. It is moved aside before the first save.
     invalid: bool,
+    /// The file exists but could not be read (locked, access denied): never overwrite it.
+    unreadable: bool,
     pub settings: Settings,
 }
 
@@ -1043,18 +1050,20 @@ impl Store {
     }
 
     pub fn load(path: &Path) -> Self {
-        let (doc, invalid) = match std::fs::read_to_string(path) {
-            Ok(text) => match parse_document(&text) {
-                Some(doc) => (doc, false),
-                None => (Map::new(), true),
+        let (doc, invalid, unreadable) = match std::fs::read(path) {
+            Ok(bytes) => match parse_document(&decode_text(&bytes)) {
+                Some(doc) => (doc, false, false),
+                None => (Map::new(), true, false),
             },
-            Err(_) => (Map::new(), false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Map::new(), false, false),
+            Err(_) => (Map::new(), false, true),
         };
         let settings = Settings::from_document(&doc);
         Self {
             path: path.to_path_buf(),
             doc,
             invalid,
+            unreadable,
             settings,
         }
     }
@@ -1070,6 +1079,19 @@ impl Store {
         self.settings = Settings::from_document(&self.doc);
     }
 
+    /// An imported design (`SharedThemes`) by its `shared-` id.
+    pub fn shared_theme(&self, id: &str) -> Option<ThemePackage> {
+        self.doc
+            .get("SharedThemes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter_map(ThemePackage::import)
+            .take(16)
+            .find(|p| p.id().eq_ignore_ascii_case(id))
+    }
+
     pub fn apply_theme(&mut self, theme: &Theme) {
         self.set("Style", theme.style.into());
         self.set("Color", (theme.color as i32).into());
@@ -1082,6 +1104,11 @@ impl Store {
 
     /// Writes through a temporary file, so a crash never leaves half a file behind.
     pub fn save(&mut self) -> std::io::Result<()> {
+        if self.unreadable {
+            return Err(std::io::Error::other(
+                "settings.json could not be read at start",
+            ));
+        }
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -1098,7 +1125,13 @@ impl Store {
         }
         let text = serde_json::to_string(&self.doc).map_err(std::io::Error::other)?;
         let temp = self.path.with_extension("json.tmp");
-        std::fs::write(&temp, text)?;
+        {
+            use std::io::Write;
+            let mut file = std::fs::File::create(&temp)?;
+            file.write_all(text.as_bytes())?;
+            // On disk before the rename, so a power loss cannot leave an empty settings file.
+            file.sync_all()?;
+        }
         std::fs::rename(&temp, &self.path)
     }
 
@@ -1168,7 +1201,7 @@ impl Store {
         put("AppAccent", s.app_accent.into());
         put("ContextStyle", s.context_style.into());
         put("MaximizedStyle", s.maximized_style.into());
-        put("ClockLayout", int(d, "ClockLayout").unwrap_or(0).into());
+        put("ClockLayout", s.clock_layout.into());
         put("ShowMediaRail", s.show_media_rail.into());
         put("ClockOnPrimaryOnly", s.clock_on_primary_only.into());
         put("SecondaryTimeZoneId", s.secondary_time_zone.clone().into());
@@ -1477,6 +1510,20 @@ impl Settings {
 }
 
 /// `None` for invalid JSON or a non-object root. PowerShell 5.1 writes a BOM; System.Text.Json accepts it.
+/// Text of a settings file as C# `File.ReadAllText` reads it: UTF-16 by its byte order mark,
+/// otherwise UTF-8 with invalid bytes replaced (an ANSI file from `Set-Content`).
+fn decode_text(bytes: &[u8]) -> String {
+    let utf16 = |rest: &[u8], word: fn([u8; 2]) -> u16| {
+        let words: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|&c| word(c)).collect();
+        String::from_utf16_lossy(&words)
+    };
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
 fn parse_document(text: &str) -> Option<Map<String, Value>> {
     match serde_json::from_str(text.trim_start_matches('\u{FEFF}')) {
         Ok(Value::Object(map)) => Some(map),
@@ -2231,5 +2278,23 @@ mod tests {
         assert!(ThemePackage::import(&json.replace("}", r#","Path":"x"}"#)).is_none());
         assert!(ThemePackage::import(&json.replace(r#""Version":1"#, r#""Version":2"#)).is_none());
         assert!(ThemePackage::import(&json.replace("Glass", " ")).is_none());
+    }
+
+    #[test]
+    fn reads_utf16_and_ansi_settings() {
+        let text = r#"{"Style":4}"#;
+        let le: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        let be: Vec<u8> = [0xFE, 0xFF]
+            .into_iter()
+            .chain(text.encode_utf16().flat_map(u16::to_be_bytes))
+            .collect();
+        assert_eq!(decode_text(&le), text);
+        assert_eq!(decode_text(&be), text);
+        // An ANSI byte from Set-Content does not make the whole file unreadable.
+        let ansi = b"{\"Style\":4,\"X\":\"\xE4\"}";
+        assert!(parse_document(&decode_text(ansi)).is_some());
     }
 }

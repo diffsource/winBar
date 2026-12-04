@@ -98,10 +98,12 @@ impl ProgramHider {
             let _ = unsafe { list.AddTab(*window as HWND) };
             false
         });
+        // Removed again even when already hidden: Windows re-adds the button when a program
+        // shows its window again (from the tray, say), and DeleteTab twice does no harm.
         for &(window, path) in &current {
             if hide.contains(&window)
-                && !self.hidden.iter().any(|(w, _)| *w == window)
                 && unsafe { list.DeleteTab(window as HWND) }.is_ok()
+                && !self.hidden.iter().any(|(w, _)| *w == window)
             {
                 self.hidden.push((window, path.to_string()));
             }
