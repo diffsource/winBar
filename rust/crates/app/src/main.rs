@@ -2,7 +2,7 @@
 //! driven by settings.json. No settings window yet: the C# build stays the full app until parity.
 //!
 //! Everything runs on one thread with a plain message loop. There is no permanent timer: work
-//! happens on window messages, WinEvents and raw Alt input; timers run only while a setting
+//! happens on window messages, WinEvents and raw keyboard input; timers run only while a setting
 //! needs them (see `engine::Needs`).
 #![windows_subsystem = "windows"]
 
@@ -18,6 +18,7 @@ mod bindings;
 mod colors;
 mod cycle;
 mod engine;
+mod hider;
 mod settings;
 mod win;
 
@@ -46,6 +47,10 @@ const TIMER_CLARITY: usize = 3;
 const TIMER_LEGACY_PINNED: usize = 4;
 const TIMER_DEBOUNCE: usize = 5;
 const TIMER_DISPLAY: usize = 6;
+/// One-shot: the focus session ends.
+const TIMER_FOCUS: usize = 7;
+/// One-shot after a new top-level window: its title and visibility settle first.
+const TIMER_NEW_WINDOW: usize = 8;
 
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
 const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
@@ -70,7 +75,10 @@ thread_local! {
     static APPLIED_NEEDS: Cell<Needs> = Cell::new(Needs::default());
     static LAST_MAXIMIZED: Cell<bool> = const { Cell::new(false) };
     static DISPLAY_RETRIES: Cell<u32> = const { Cell::new(0) };
-    static MESSAGES: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+    static MESSAGES: Cell<(u32, u32, u32)> = const { Cell::new((0, 0, 0)) };
+    static SHELL_HOOK: Cell<bool> = const { Cell::new(false) };
+    /// Key of the hotkey that fired last, until it is released: ignores key repeat.
+    static HOTKEY_HELD: Cell<u16> = const { Cell::new(0) };
     static PENDING_WHEEL: RefCell<Option<proto::Wheel>> = const { RefCell::new(None) };
 }
 
@@ -193,6 +201,7 @@ fn run() {
     MESSAGES.set((
         register_message("winBar.Exit"),
         register_message("TaskbarCreated"),
+        register_message("SHELLHOOK"),
     ));
     // A hidden top-level window: message-only windows miss broadcasts (exit, TaskbarCreated, setting changes).
     let shell = unsafe {
@@ -218,6 +227,15 @@ fn run() {
     let mut engine = Engine::new(settings::Store::load(&settings::Store::default_path()));
     engine.sync_windows_theme(true);
     ENGINE.with_borrow_mut(|e| *e = Some(engine));
+    // Hotkeys are observed, not registered: RegisterHotKey would swallow AltGr combinations.
+    // Keyboard raw input stays on for them; it costs one message per key.
+    let device = RAWINPUTDEVICE {
+        usUsagePage: 1,
+        usUsage: 6,     // keyboard
+        dwFlags: 0x100, // RIDEV_INPUTSINK
+        hwndTarget: shell,
+    };
+    let _ = unsafe { RegisterRawInputDevices(&device, 1, size_of::<RAWINPUTDEVICE>() as u32) };
     tray(shell, 0x0000_0000); // NIM_ADD
     refresh(shell, false);
     let mut message = MSG::default();
@@ -264,18 +282,15 @@ fn apply_needs(shell: HWND, needs: Needs) {
         TIMER_LEGACY_PINNED,
         5000,
     );
-    if needs.alt != old.alt {
-        let device = RAWINPUTDEVICE {
-            usUsagePage: 1,
-            usUsage: 6,                                   // keyboard
-            dwFlags: if needs.alt { 0x100 } else { 0x1 }, // RIDEV_INPUTSINK : RIDEV_REMOVE
-            hwndTarget: if needs.alt {
-                shell
+    if needs.new_windows != SHELL_HOOK.get() {
+        let _ = unsafe {
+            if needs.new_windows {
+                RegisterShellHookWindow(shell)
             } else {
-                core::ptr::null_mut()
-            },
+                DeregisterShellHookWindow(shell)
+            }
         };
-        let _ = unsafe { RegisterRawInputDevices(&device, 1, size_of::<RAWINPUTDEVICE>() as u32) };
+        SHELL_HOOK.set(needs.new_windows);
     }
     HOOKS.with_borrow_mut(|hooks| {
         if needs.foreground && hooks.foreground.is_none() {
@@ -459,19 +474,33 @@ const MENU_FOLLOW: usize = 200;
 const MENU_RELOAD: usize = 201;
 const MENU_EXIT: usize = 202;
 const MENU_AUTOSTART: usize = 203;
+const MENU_PRESENTATION: usize = 204;
+const MENU_FOCUS_LENS: usize = 205;
+/// 25, 50 and 90 minutes, then end.
+const MENU_FOCUS: usize = 210;
+const FOCUS_MINUTES: [u32; 3] = [25, 50, 90];
+const MENU_FOCUS_END: usize = 213;
+const MENU_PROFILE_APPLY: usize = 220;
+const MENU_PROFILE_SAVE: usize = 222;
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "TaskbarTweaker";
 
 fn show_menu(shell: HWND) {
-    let Some((current, follow, lang)) = ENGINE.with_borrow(|e| {
-        e.as_ref().map(|e| {
-            (
-                e.store.theme_match().map(|t| t.id),
-                e.store.settings.follow_windows_theme,
-                language(&e.store.settings.language),
-            )
+    let Some((current, follow, lang, presentation, lens, focusing, profiles)) =
+        ENGINE.with_borrow(|e| {
+            e.as_ref().map(|e| {
+                (
+                    e.store.theme_match().map(|t| t.id),
+                    e.store.settings.follow_windows_theme,
+                    language(&e.store.settings.language),
+                    e.presentation,
+                    e.store.settings.focus_lens,
+                    e.focus_until.is_some(),
+                    [e.store.profile(0).is_some(), e.store.profile(1).is_some()],
+                )
+            })
         })
-    }) else {
+    else {
         return;
     };
     let add = |menu: HMENU, flags: u32, id: usize, text: &str| {
@@ -507,6 +536,75 @@ fn show_menu(shell: HWND) {
                 "Em Windows-Modus hell/dunkel folge",
             ),
         );
+        add(menu, 0x800, 0, ""); // MF_SEPARATOR
+        add(
+            menu,
+            checked(presentation),
+            MENU_PRESENTATION,
+            t(
+                lang,
+                "Presentation mode",
+                "Bildschirmfreigabe-Modus",
+                "Bildschirmfreigab-Modus",
+            ),
+        );
+        add(
+            menu,
+            checked(lens),
+            MENU_FOCUS_LENS,
+            t(lang, "Focus lens", "Fokus-Linse", "Fokus-Linse"),
+        );
+        let focus = CreatePopupMenu();
+        for (i, minutes) in FOCUS_MINUTES.iter().enumerate() {
+            add(focus, 0, MENU_FOCUS + i, &format!("{minutes} min"));
+        }
+        add(
+            focus,
+            if focusing { 0 } else { 0x1 }, // MF_GRAYED
+            MENU_FOCUS_END,
+            t(
+                lang,
+                "End focus session",
+                "Fokuszeit beenden",
+                "Fokusziit beände",
+            ),
+        );
+        add(
+            menu,
+            0x10 | checked(focusing),
+            focus as usize,
+            t(lang, "Focus session", "Fokuszeit", "Fokusziit"),
+        );
+        let profile_menu = CreatePopupMenu();
+        let names = [
+            t(lang, "Work", "Arbeit", "Arbet"),
+            t(lang, "Personal", "Privat", "Privat"),
+        ];
+        for (slot, name) in names.iter().enumerate() {
+            let apply = match lang {
+                Language::English => format!("Apply {name}"),
+                Language::German => format!("{name} anwenden"),
+                Language::Swiss => format!("{name} aawände"),
+            };
+            let grayed = if profiles[slot] { 0 } else { 0x1 };
+            add(profile_menu, grayed, MENU_PROFILE_APPLY + slot, &apply);
+        }
+        add(profile_menu, 0x800, 0, "");
+        for (slot, name) in names.iter().enumerate() {
+            let save = match lang {
+                Language::English => format!("Save current as {name}"),
+                Language::German => format!("Aktuelle Einstellungen als {name} speichern"),
+                Language::Swiss => format!("Aktuelli Iistellige als {name} speichere"),
+            };
+            add(profile_menu, 0, MENU_PROFILE_SAVE + slot, &save);
+        }
+        add(
+            menu,
+            0x10,
+            profile_menu as usize,
+            t(lang, "Profiles", "Profile", "Profil"),
+        );
+        add(menu, 0x800, 0, "");
         add(
             menu,
             0,
@@ -554,6 +652,31 @@ fn show_menu(shell: HWND) {
                 win::set_user_string(RUN_KEY, RUN_VALUE, None);
             }
         }
+        MENU_PRESENTATION => toggle_presentation(shell),
+        MENU_FOCUS_LENS => change_settings(shell, |engine| {
+            let lens = !engine.store.settings.focus_lens;
+            engine.store.set("FocusLens", lens.into());
+            let _ = engine.store.save();
+        }),
+        id if (MENU_FOCUS..MENU_FOCUS + FOCUS_MINUTES.len()).contains(&id) => {
+            if let Some(&minutes) = FOCUS_MINUTES.get(id - MENU_FOCUS) {
+                change_settings(shell, |engine| {
+                    engine.focus_until = Some(
+                        std::time::Instant::now()
+                            + std::time::Duration::from_secs(u64::from(minutes) * 60),
+                    );
+                });
+                unsafe { SetTimer(shell, TIMER_FOCUS, minutes * 60_000, None) };
+            }
+        }
+        MENU_FOCUS_END => end_focus(shell),
+        MENU_PROFILE_APPLY | 221 => apply_profile(shell, command - MENU_PROFILE_APPLY),
+        MENU_PROFILE_SAVE | 223 => {
+            ENGINE.with_borrow_mut(|e| {
+                e.as_mut()
+                    .map(|e| e.save_profile(command - MENU_PROFILE_SAVE))
+            });
+        }
         MENU_FOLLOW => change_settings(shell, |engine| {
             let follow = !engine.store.settings.follow_windows_theme;
             engine.store.set("FollowWindowsTheme", follow.into());
@@ -574,6 +697,47 @@ fn show_menu(shell: HWND) {
                 }
             })
         }
+        _ => {}
+    }
+}
+
+fn toggle_presentation(shell: HWND) {
+    change_settings(shell, |engine| engine.presentation = !engine.presentation);
+}
+
+fn end_focus(shell: HWND) {
+    let _ = unsafe { KillTimer(shell, TIMER_FOCUS) };
+    change_settings(shell, |engine| engine.focus_until = None);
+}
+
+fn apply_profile(shell: HWND, slot: usize) {
+    change_settings(shell, |engine| {
+        engine.apply_profile(slot);
+    });
+}
+
+/// A hotkey from `Shortcuts` went down. Matching follows `HotkeyDown`: exact modifiers.
+fn on_hotkey(shell: HWND, key: u16) {
+    let down = |vk| unsafe { GetAsyncKeyState(vk) } < 0;
+    let modifiers = u32::from(down(0x11)) | u32::from(down(0x12)) << 1 | u32::from(down(0x10)) << 2;
+    let chord = settings::Chord {
+        modifiers,
+        key: u32::from(key),
+    };
+    let action = ENGINE.with_borrow(|e| {
+        e.as_ref()
+            .and_then(|e| e.store.settings.shortcuts.iter().position(|c| *c == chord))
+    });
+    let Some(action) = action else { return };
+    HOTKEY_HELD.set(key);
+    match action {
+        // No settings window in the Rust build yet: the tray menu stands in for it.
+        0 => {
+            let _ = unsafe { PostMessageW(shell, WM_TRAY, 0, 0x007B) };
+        }
+        2 => toggle_presentation(shell),
+        3 | 4 => apply_profile(shell, action - 3),
+        // Folder shelf: not in the Rust build yet (phase 5).
         _ => {}
     }
 }
@@ -612,8 +776,8 @@ fn read_copy_data(l: LPARAM, kind: usize) -> Option<Vec<u8>> {
     Some(unsafe { std::slice::from_raw_parts(copy.pointer, copy.size as usize) }.to_vec())
 }
 
-/// Alt pressed or released: raw input reports every key, so filter for VK_MENU.
-fn is_alt_input(handle: LPARAM) -> bool {
+/// Virtual key and whether it went down, from a keyboard raw input.
+fn read_key(handle: LPARAM) -> Option<(u16, bool)> {
     let mut input = RAWINPUT::default();
     let mut size = size_of::<RAWINPUT>() as u32;
     let read = unsafe {
@@ -625,7 +789,11 @@ fn is_alt_input(handle: LPARAM) -> bool {
             size_of::<RAWINPUTHEADER>() as u32,
         ) // RID_INPUT
     };
-    read != u32::MAX && input.header.dwType == 1 && unsafe { input.data.keyboard.VKey } == 0x12 // RIM_TYPEKEYBOARD, VK_MENU
+    if read == u32::MAX || input.header.dwType != 1 {
+        return None; // not RIM_TYPEKEYBOARD
+    }
+    let keyboard = unsafe { input.data.keyboard };
+    Some((keyboard.VKey, keyboard.Flags & 1 == 0)) // RI_KEY_BREAK
 }
 
 unsafe extern "system" fn window_proc(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -642,13 +810,19 @@ unsafe extern "system" fn window_proc(shell: HWND, message: u32, w: WPARAM, l: L
 }
 
 fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
-    let (exit, taskbar_created) = MESSAGES.get();
+    let (exit, taskbar_created, shell_hook) = MESSAGES.get();
     match message {
         _ if message == exit && exit != 0 => exit_app(shell),
         _ if message == taskbar_created && taskbar_created != 0 => {
             ENGINE.with_borrow_mut(|e| e.as_mut().map(Engine::explorer_restarted));
             tray(shell, 0x0); // NIM_ADD: the old icon died with Explorer
             refresh(shell, true);
+        }
+        _ if message == shell_hook && shell_hook != 0 => {
+            if w == 1 {
+                // HSHELL_WINDOWCREATED
+                unsafe { SetTimer(shell, TIMER_NEW_WINDOW, 300, None) };
+            }
         }
         WM_TRAY => {
             if matches!(l as u32 & 0xFFFF, 0x0202 | 0x0205 | 0x007B) {
@@ -657,8 +831,18 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
             return Some(0);
         }
         WM_INPUT => {
-            if is_alt_input(l) {
-                refresh(shell, false);
+            if let Some((key, down)) = read_key(l) {
+                if key == 0x12 {
+                    if APPLIED_NEEDS.get().alt {
+                        refresh(shell, false);
+                    }
+                } else if !down {
+                    if HOTKEY_HELD.get() == key {
+                        HOTKEY_HELD.set(0);
+                    }
+                } else if HOTKEY_HELD.get() != key && !matches!(key, 0x10 | 0x11) {
+                    on_hotkey(shell, key);
+                }
             }
             return None; // DefWindowProc releases the input
         }
@@ -739,6 +923,11 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
                     refresh(shell, false);
                 }
                 TIMER_CLARITY => refresh(shell, true),
+                TIMER_FOCUS => end_focus(shell),
+                TIMER_NEW_WINDOW => {
+                    let _ = unsafe { KillTimer(shell, TIMER_NEW_WINDOW) };
+                    ENGINE.with_borrow_mut(|e| e.as_mut().map(|e| e.hider.refresh()));
+                }
                 TIMER_POINTER => {
                     if APPLIED_NEEDS.get().fullscreen {
                         ENGINE.with_borrow_mut(|e| e.as_mut().map(Engine::poll_fullscreen));

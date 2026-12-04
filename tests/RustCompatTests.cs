@@ -26,4 +26,19 @@ public sealed class RustCompatTests
         var saved = Settings.Parse(File.ReadAllText(Fixture("rust-saved.json")));
         Assert.Equal(JsonSerializer.Serialize(expected), JsonSerializer.Serialize(saved));
     }
+
+    // fixtures/rust-profile.json: the Rust core saved the defaults as the work profile and applied it.
+    [Fact]
+    public void A_profile_saved_and_applied_by_the_Rust_core_loads_in_CSharp()
+    {
+        var expected = Settings.Parse(File.ReadAllText(Fixture("csharp-settings.json")));
+        var saved = Settings.Parse(File.ReadAllText(Fixture("rust-profile.json")));
+        var profile = Assert.IsType<SavedProfile>(saved.Profiles[0]);
+        Assert.Null(saved.Profiles[1]);
+        Assert.Equal(0, profile.Tweaks["TaskbarAl"]);
+        Assert.Equal(expected.EntranceDurationMs, profile.EntranceDurationMs);
+        Assert.Equal(JsonSerializer.Serialize(expected.AppStacks), JsonSerializer.Serialize(profile.AppStacks));
+        expected.Profiles = saved.Profiles;
+        Assert.Equal(JsonSerializer.Serialize(expected), JsonSerializer.Serialize(saved));
+    }
 }

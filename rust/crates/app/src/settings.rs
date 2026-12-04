@@ -15,6 +15,74 @@ pub const OFF: u32 = 2;
 pub const ALT_ONLY: u32 = 3;
 const RIGHT_BITS: [u32; 4] = [1, 2, 4, 8];
 
+/// `ShortcutConfig` order: open settings, open folders, presentation, work profile, personal profile.
+pub const SHORTCUT_NAMES: [&str; 5] = [
+    "OpenSettings",
+    "OpenFolders",
+    "Presentation",
+    "WorkProfile",
+    "PersonalProfile",
+];
+const SHORTCUT_KEYS: [u32; 5] = [0x53, 0x4F, 0x50, 0x31, 0x32]; // S, O, P, 1, 2
+
+/// `HotkeyChord`. Modifier bits: Ctrl 1, Alt 2, Shift 4.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Chord {
+    pub modifiers: u32,
+    pub key: u32,
+}
+
+const DEFAULT_SHORTCUTS: [Chord; 5] = {
+    let mut chords = [Chord {
+        modifiers: 3,
+        key: 0,
+    }; 5];
+    let mut i = 0;
+    while i < 5 {
+        chords[i].key = SHORTCUT_KEYS[i];
+        i += 1;
+    }
+    chords
+};
+
+/// Windows taskbar options a profile carries (`MainForm.Tweaks`): value name, key, default,
+/// number of options (0 for on/off).
+pub const TWEAKS: [(&str, &str, u32, u32); 13] = {
+    const ADV: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+    [
+        ("TaskbarAl", ADV, 1, 2),
+        (
+            "SearchboxTaskbarMode",
+            r"Software\Microsoft\Windows\CurrentVersion\Search",
+            1,
+            4,
+        ),
+        ("TaskbarGlomLevel", ADV, 0, 3),
+        ("ShowTaskViewButton", ADV, 1, 0),
+        ("TaskbarDa", ADV, 1, 0),
+        ("ShowCopilotButton", ADV, 1, 0),
+        ("TaskbarMn", ADV, 1, 0),
+        ("TaskbarBadges", ADV, 1, 0),
+        ("TaskbarFlashing", ADV, 1, 0),
+        ("ShowSecondsInSystemClock", ADV, 0, 0),
+        ("TaskbarSd", ADV, 1, 0),
+        ("MMTaskbarEnabled", ADV, 1, 0),
+        (
+            "TaskbarEndTask",
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings",
+            0,
+            0,
+        ),
+    ]
+};
+
+/// What a profile changes outside settings.json: registry tweaks and Windows auto-hide.
+#[derive(Debug, PartialEq)]
+pub struct ProfileExtras {
+    /// Value name and the clamped value to write, only for names in `TWEAKS`.
+    pub tweaks: Vec<(&'static str, u32)>,
+    pub auto_hide: bool,
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
     pub id: &'static str,
@@ -146,6 +214,10 @@ pub struct Settings {
     /// Auto-hide reveal: 0 Windows default, 1 rise, 2 fade, 3 glide and fade.
     pub entrance_animation: u32,
     pub entrance_ms: u32,
+    pub shortcuts: [Chord; 5],
+    pub focus_lens: bool,
+    pub hidden_programs: Vec<String>,
+    pub presentation_hidden_programs: Vec<String>,
 }
 
 /// The settings document plus its typed view.
@@ -218,6 +290,165 @@ impl Store {
         let temp = self.path.with_extension("json.tmp");
         std::fs::write(&temp, text)?;
         std::fs::rename(&temp, &self.path)
+    }
+
+    /// The saved profile in `slot` (0 work, 1 personal), if any.
+    pub fn profile(&self, slot: usize) -> Option<&Map<String, Value>> {
+        self.doc.get("Profiles")?.as_array()?.get(slot)?.as_object()
+    }
+
+    /// `AssignProfile`: writes the profile's settings, with the C# clamps, and returns what the
+    /// caller must apply outside settings.json. `None` when the slot is empty.
+    pub fn apply_profile(&mut self, slot: usize) -> Option<ProfileExtras> {
+        let p = self.profile(slot)?.clone();
+        let num = |key: &str, default: i64| int(&p, key).unwrap_or(default);
+        let range = |key: &str, default: i64, min: i64, max: i64| {
+            Value::from(num(key, default).clamp(min, max))
+        };
+        let clock = num("ClockLayout", 0).clamp(0, 2);
+        let right_modes = modes(p.get("RightModes"))
+            .unwrap_or_else(|| modes_from_legacy(num("TrayHide", 0), flag(&p, "TrayOnDemand")));
+        let fields = [
+            ("Style", range("Style", 0, 0, 5)),
+            ("Color", Value::from(num("Color", 0) as i32)),
+            ("MaximizedStyle", range("MaximizedStyle", 2, 0, 5)),
+            ("ClockLayout", clock.into()),
+            ("ShowDesignClock", (clock != 0).into()),
+            (
+                "SecondaryTimeZoneId",
+                p.get("SecondaryTimeZoneId")
+                    .filter(|v| v.is_string())
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            ),
+            ("KeepPinnedCount", range("KeepPinnedCount", 0, 0, 5)),
+            ("HoverAnimation", range("HoverAnimation", 0, 0, 3)),
+            ("EntranceAnimation", range("EntranceAnimation", 0, 0, 3)),
+            (
+                "EntranceDurationMs",
+                range("EntranceDurationMs", 200, 80, 450),
+            ),
+            // C# falls back to a new AppStackConfig for null.
+            (
+                "AppStacks",
+                p.get("AppStacks")
+                    .filter(|v| v.is_object())
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            ),
+            ("RightModes", right_modes.to_vec().into()),
+            ("TrayHide", (num("TrayHide", 0) & 31).into()),
+            ("HiddenPrograms", full_paths(p.get("HiddenPrograms")).into()),
+            ("CleanBackup", Value::Null),
+        ];
+        for (key, value) in fields {
+            self.doc.insert(key.to_string(), value);
+        }
+        for key in [
+            "AutoContrast",
+            "WallpaperAccent",
+            "AppAccent",
+            "ContextStyle",
+            "ClockOnPrimaryOnly",
+            "ShowMediaRail",
+            "HidePinnedUntilAlt",
+            "FocusLens",
+            "WheelCycleWindows",
+            "TrayOnDemand",
+            "EdgeHandle",
+        ] {
+            self.doc.insert(key.to_string(), flag(&p, key).into());
+        }
+        self.settings = Settings::from_document(&self.doc);
+        let saved = p.get("Tweaks").and_then(Value::as_object);
+        let tweaks = TWEAKS
+            .iter()
+            .filter_map(|&(name, _, _, options)| {
+                let value = saved?.get(name)?.as_i64()?;
+                let value = if options > 0 {
+                    value.clamp(0, i64::from(options) - 1) as u32
+                } else {
+                    u32::from(value != 0)
+                };
+                Some((name, value))
+            })
+            .collect();
+        Some(ProfileExtras {
+            tweaks,
+            auto_hide: flag(&p, "AutoHide"),
+        })
+    }
+
+    /// `CaptureProfile` into `slot`. `tweaks` are the current registry values.
+    pub fn save_profile(&mut self, slot: usize, tweaks: &[(&str, u32)], auto_hide: bool) {
+        let d = &self.doc;
+        let s = &self.settings;
+        let clock = match int(d, "ClockLayout").unwrap_or(0) {
+            0 if flag(d, "ShowDesignClock") => 2,
+            layout => layout.clamp(0, 2),
+        };
+        let mut p = Map::new();
+        let mut put = |key: &str, value: Value| {
+            p.insert(key.to_string(), value);
+        };
+        put("Version", 1.into());
+        put("Style", s.style.into());
+        put("Color", (s.color as i32).into());
+        put("AutoContrast", s.auto_contrast.into());
+        put("WallpaperAccent", s.wallpaper_accent.into());
+        put("AppAccent", s.app_accent.into());
+        put("ContextStyle", s.context_style.into());
+        put("MaximizedStyle", s.maximized_style.into());
+        put("ClockLayout", clock.into());
+        put("ClockOnPrimaryOnly", flag(d, "ClockOnPrimaryOnly").into());
+        put(
+            "SecondaryTimeZoneId",
+            d.get("SecondaryTimeZoneId")
+                .filter(|v| v.is_string())
+                .cloned()
+                .unwrap_or(Value::Null),
+        );
+        put("ShowMediaRail", flag(d, "ShowMediaRail").into());
+        put("HidePinnedUntilAlt", s.hide_pinned_until_alt.into());
+        put("FocusLens", s.focus_lens.into());
+        put("WheelCycleWindows", s.wheel_cycle.into());
+        put("HoverAnimation", s.hover_animation.into());
+        put("EntranceAnimation", s.entrance_animation.into());
+        put("EntranceDurationMs", s.entrance_ms.into());
+        put(
+            "AppStacks",
+            d.get("AppStacks")
+                .filter(|v| v.is_object())
+                .cloned()
+                .unwrap_or(Value::Null),
+        );
+        put("KeepPinnedCount", s.keep_pinned.into());
+        put("TrayHide", int(d, "TrayHide").unwrap_or(0).into());
+        put("TrayOnDemand", flag(d, "TrayOnDemand").into());
+        put("RightModes", s.right_modes.to_vec().into());
+        put("AutoHide", auto_hide.into());
+        put("EdgeHandle", s.edge_handle.into());
+        put(
+            "Tweaks",
+            tweaks
+                .iter()
+                .map(|&(name, value)| (name.to_string(), Value::from(value)))
+                .collect::<Map<_, _>>()
+                .into(),
+        );
+        put("HiddenPrograms", s.hidden_programs.clone().into());
+        // Settings.Parse keeps exactly two slots.
+        let mut profiles: Vec<Value> = d
+            .get("Profiles")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        profiles.resize(2, Value::Null);
+        if let Some(target) = profiles.get_mut(slot) {
+            *target = Value::Object(p);
+        }
+        profiles.truncate(2);
+        self.set("Profiles", profiles.into());
     }
 
     pub fn theme_match(&self) -> Option<&'static Theme> {
@@ -371,6 +602,10 @@ impl Settings {
             hover_animation: clamp(doc, "HoverAnimation", 0, 0, 3),
             entrance_animation: clamp(doc, "EntranceAnimation", 0, 0, 3),
             entrance_ms: clamp(doc, "EntranceDurationMs", 200, 80, 450),
+            shortcuts: shortcuts(doc.get("Shortcuts")),
+            focus_lens: flag(doc, "FocusLens"),
+            hidden_programs: full_paths(doc.get("HiddenPrograms")),
+            presentation_hidden_programs: full_paths(doc.get("PresentationHiddenPrograms")),
         }
     }
 
@@ -396,6 +631,60 @@ impl Settings {
             .find(|(p, _)| p.eq_ignore_ascii_case(path))
             .map(|(_, rgb)| *rgb)
     }
+}
+
+/// `ShortcutConfig` with `IsValid`: an invalid set falls back to the defaults as a whole.
+fn shortcuts(value: Option<&Value>) -> [Chord; 5] {
+    let Some(map) = value.and_then(Value::as_object) else {
+        return DEFAULT_SHORTCUTS;
+    };
+    let mut chords = DEFAULT_SHORTCUTS;
+    for (chord, name) in chords.iter_mut().zip(SHORTCUT_NAMES) {
+        match map.get(name) {
+            // A missing property keeps the class default; null or another type is invalid.
+            None => {}
+            Some(Value::Object(c)) => {
+                let field = |key, default| int(c, key).unwrap_or(default);
+                let (Ok(modifiers), Ok(key)) = (
+                    u32::try_from(field("Modifiers", 3)),
+                    u32::try_from(field("Key", 0)),
+                ) else {
+                    return DEFAULT_SHORTCUTS;
+                };
+                *chord = Chord { modifiers, key };
+            }
+            Some(_) => return DEFAULT_SHORTCUTS,
+        }
+    }
+    let usable = |c: &Chord| {
+        matches!(c.modifiers, 3 | 5 | 6)
+            && matches!(c.key, 0x41..=0x5A | 0x30..=0x39 | 0x70..=0x7B)
+            // Ctrl+Alt+F1-F12 belong to the app folders.
+            && !(c.modifiers == 3 && (0x70..=0x7B).contains(&c.key))
+    };
+    let distinct = chords
+        .iter()
+        .enumerate()
+        .all(|(i, a)| chords.iter().skip(i + 1).all(|b| a != b));
+    if chords.iter().all(usable) && distinct {
+        chords
+    } else {
+        DEFAULT_SHORTCUTS
+    }
+}
+
+/// String entries that are fully qualified paths (`ProgramHider.Update`).
+fn full_paths(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .filter(|p| !p.trim().is_empty() && is_fully_qualified(p))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// `Path.IsPathFullyQualified` for the paths this file stores: `C:\...` or `\\server\...`.
@@ -451,6 +740,68 @@ mod tests {
             ("pearl", "glass")
         );
         assert_eq!(s.language, "English");
+    }
+
+    #[test]
+    fn shortcuts_fall_back_to_defaults_as_a_set() {
+        assert_eq!(parse("{}").shortcuts, DEFAULT_SHORTCUTS);
+        let custom = parse(r#"{ "Shortcuts": { "Presentation": { "Modifiers": 5, "Key": 77 } } }"#);
+        assert_eq!(
+            custom.shortcuts[2],
+            Chord {
+                modifiers: 5,
+                key: 77
+            }
+        );
+        assert_eq!(custom.shortcuts[0], DEFAULT_SHORTCUTS[0]);
+        for invalid in [
+            r#"{ "Shortcuts": { "OpenSettings": { "Modifiers": 3, "Key": 79 } } }"#, // duplicate of OpenFolders
+            r#"{ "Shortcuts": { "OpenSettings": { "Modifiers": 3, "Key": 112 } } }"#, // Ctrl+Alt+F1
+            r#"{ "Shortcuts": { "OpenSettings": { "Modifiers": 1, "Key": 65 } } }"#, // Ctrl only
+            r#"{ "Shortcuts": { "OpenSettings": null } }"#,
+        ] {
+            assert_eq!(parse(invalid).shortcuts, DEFAULT_SHORTCUTS, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn hidden_program_lists_keep_only_full_paths() {
+        let s = parse(r#"{ "HiddenPrograms": ["C:\\a.exe", "b.exe", " ", 3], "FocusLens": true }"#);
+        assert_eq!(s.hidden_programs, ["C:\\a.exe"]);
+        assert!(s.presentation_hidden_programs.is_empty() && s.focus_lens);
+    }
+
+    #[test]
+    fn profiles_round_trip_with_csharp_clamps() {
+        let dir = std::env::temp_dir().join(format!("winbar-profile-{}", std::process::id()));
+        let mut store = Store::load(&dir.join("settings.json"));
+        assert!(store.apply_profile(0).is_none());
+        store.set("Style", 4.into());
+        store.set("HiddenPrograms", vec!["C:\\x.exe"].into());
+        store.save_profile(1, &[("TaskbarAl", 0)], true);
+        assert!(store.profile(0).is_none());
+        store.set("Style", 0.into());
+        store.set("HiddenPrograms", Value::Array(vec![]));
+        let extras = store.apply_profile(1).unwrap();
+        assert_eq!(store.settings.style, 4);
+        assert_eq!(store.settings.hidden_programs, ["C:\\x.exe"]);
+        assert_eq!(
+            extras,
+            ProfileExtras {
+                tweaks: vec![("TaskbarAl", 0)],
+                auto_hide: true
+            }
+        );
+        store.set(
+            "Profiles",
+            serde_json::json!([{ "Style": 9, "EntranceDurationMs": 5, "ClockLayout": 1,
+                "Tweaks": { "TaskbarGlomLevel": 7, "TaskbarDa": 5, "Unknown": 1 } }]),
+        );
+        let extras = store.apply_profile(0).unwrap();
+        assert_eq!((store.settings.style, store.settings.entrance_ms), (5, 80));
+        assert_eq!(store.doc["ShowDesignClock"], true);
+        assert_eq!(store.doc["AppStacks"], Value::Null);
+        assert_eq!(extras.tweaks, [("TaskbarGlomLevel", 2), ("TaskbarDa", 1)]);
     }
 
     #[test]
@@ -538,6 +889,32 @@ mod tests {
             std::fs::write(fixtures.join("rust-saved.json"), &saved).unwrap();
         }
         let expected = std::fs::read_to_string(fixtures.join("rust-saved.json")).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&saved).unwrap(),
+            serde_json::from_str::<Value>(&expected).unwrap()
+        );
+    }
+
+    /// fixtures/rust-profile.json: the C# defaults saved as the work profile and applied again.
+    /// RustCompatTests checks that the C# build reads it back unchanged.
+    #[test]
+    fn csharp_loads_a_rust_profile() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures");
+        let dir =
+            std::env::temp_dir().join(format!("winbar-profile-compat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::copy(fixtures.join("csharp-settings.json"), &path).unwrap();
+        let mut store = Store::load(&path);
+        store.save_profile(0, &[("TaskbarAl", 0), ("TaskbarDa", 1)], false);
+        store.apply_profile(0).unwrap();
+        store.save().unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        if std::env::var("WINBAR_BLESS_FIXTURES").is_ok_and(|v| v == "1") {
+            std::fs::write(fixtures.join("rust-profile.json"), &saved).unwrap();
+        }
+        let expected = std::fs::read_to_string(fixtures.join("rust-profile.json")).unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(&saved).unwrap(),
             serde_json::from_str::<Value>(&expected).unwrap()

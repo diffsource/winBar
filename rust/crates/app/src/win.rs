@@ -314,6 +314,50 @@ pub fn set_user_string(key: &str, value: &str, data: Option<&str>) -> bool {
     status == 0 || (data.is_none() && status == 2) // ERROR_FILE_NOT_FOUND: already gone
 }
 
+/// Writes a REG_DWORD under HKEY_CURRENT_USER, creating the key if needed.
+pub fn set_user_dword(key: &str, value: &str, data: u32) -> bool {
+    let (key, value) = (wide(key), wide(value));
+    let status = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(value.as_ptr()),
+            4, // REG_DWORD
+            (&data as *const u32).cast(),
+            4,
+        )
+    };
+    status == 0
+}
+
+/// Taskbar.Notify: Explorer re-reads its taskbar options.
+pub fn notify_tray_settings() {
+    let area = wide("TraySettings");
+    let mut result = 0;
+    let _ = unsafe {
+        SendMessageTimeoutW(
+            0xFFFF as HWND, // HWND_BROADCAST
+            0x001A,         // WM_SETTINGCHANGE
+            0,
+            area.as_ptr() as LPARAM,
+            2, // SMTO_ABORTIFHUNG
+            1000,
+            &mut result,
+        )
+    };
+}
+
+/// Turns Windows auto-hide on or off (ABM_SETSTATE).
+pub fn set_taskbar_auto_hide(on: bool) {
+    let mut data = APPBARDATA {
+        cbSize: size_of::<APPBARDATA>() as u32,
+        hWnd: find_window("Shell_TrayWnd"),
+        lParam: if on { 1 } else { 2 }, // ABS_AUTOHIDE : ABS_ALWAYSONTOP
+        ..Default::default()
+    };
+    let _ = unsafe { SHAppBarMessage(10, &mut data) };
+}
+
 /// Windows auto-hides the taskbar (ABM_GETSTATE).
 pub fn taskbar_auto_hides() -> bool {
     let mut data = APPBARDATA {

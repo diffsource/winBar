@@ -9,6 +9,7 @@ use crate::autohide::AutoHide;
 use crate::bindings::*;
 use crate::colors::Colors;
 use crate::cycle::WindowCycle;
+use crate::hider::ProgramHider;
 use crate::settings::{self, MonitorLayout, Settings, Store};
 use crate::win::{self, Rect, Screen, Taskbar};
 use std::collections::HashMap;
@@ -42,6 +43,8 @@ pub struct Needs {
     pub taskbar_moves: bool,
     /// Pointer timer for the fullscreen reveal fix: a fullscreen-looking window is in front.
     pub fullscreen: bool,
+    /// Shell hook for new top-level windows: hidden programs or the focus lens are on.
+    pub new_windows: bool,
 }
 
 #[derive(Default)]
@@ -61,6 +64,11 @@ pub struct Engine {
     pub colors: Colors,
     pub autohide: AutoHide,
     pub cycle: WindowCycle,
+    pub hider: ProgramHider,
+    /// Presentation mode (Ctrl+Alt+P): not saved, like the C# build.
+    pub presentation: bool,
+    /// End of the running focus session.
+    pub focus_until: Option<Instant>,
     tap: HWND,
     sent: Sent,
     applied: HashMap<isize, (i32, u32)>,
@@ -165,6 +173,9 @@ impl Engine {
             colors: Colors::default(),
             autohide: AutoHide::default(),
             cycle: WindowCycle::default(),
+            hider: ProgramHider::default(),
+            presentation: false,
+            focus_until: None,
             tap: core::ptr::null_mut(),
             sent: Sent::default(),
             applied: HashMap::new(),
@@ -202,6 +213,41 @@ impl Engine {
         self.fast_inject_until = now + Duration::from_secs(30);
         self.applied.clear();
         self.sent = Sent::default();
+        self.hider.explorer_restarted();
+    }
+
+    /// Presentation or a focus session: the whole right area is hidden.
+    fn quiet(&self) -> bool {
+        self.presentation || self.focus_until.is_some_and(|end| Instant::now() < end)
+    }
+
+    /// `ApplyProfile`: settings, registry tweaks and auto-hide. False when the slot is empty.
+    pub fn apply_profile(&mut self, slot: usize) -> bool {
+        let Some(extras) = self.store.apply_profile(slot) else {
+            return false;
+        };
+        for (name, value) in extras.tweaks {
+            if let Some(&(_, key, _, _)) = settings::TWEAKS.iter().find(|t| t.0 == name) {
+                win::set_user_dword(key, name, value);
+            }
+        }
+        win::set_taskbar_auto_hide(extras.auto_hide);
+        let _ = self.store.save();
+        win::notify_tray_settings();
+        self.colors.invalidate_system();
+        self.applied.clear();
+        true
+    }
+
+    /// `CaptureProfile` into `slot`, with the current registry tweaks and auto-hide.
+    pub fn save_profile(&mut self, slot: usize) {
+        let tweaks: Vec<(&str, u32)> = settings::TWEAKS
+            .iter()
+            .map(|&(name, key, default, _)| (name, win::user_dword(key, name).unwrap_or(default)))
+            .collect();
+        self.store
+            .save_profile(slot, &tweaks, win::taskbar_auto_hides());
+        let _ = self.store.save();
     }
 
     /// Theme or accent changed; Windows may also reset the window accent then.
@@ -293,13 +339,24 @@ impl Engine {
         }
         let pinned_hidden = s.hide_pinned_until_alt && !self.pinned_revealed;
         let mouse_peek = settings::has_mouse_peek(&s.right_modes);
-        let tray_mask = settings::hidden_mask(
-            &s.right_modes,
-            self.right_revealed,
-            mouse_peek && near_right,
-        );
+        let quiet = self.quiet();
+        let tray_mask = if quiet {
+            31
+        } else {
+            settings::hidden_mask(
+                &s.right_modes,
+                self.right_revealed,
+                mouse_peek && near_right,
+            )
+        };
 
         let foreground = unsafe { GetForegroundWindow() };
+        let lens = s.focus_lens || self.focus_until.is_some_and(|end| now < end);
+        let mut hidden = s.hidden_programs.clone();
+        if self.presentation {
+            hidden.extend(s.presentation_hidden_programs.iter().cloned());
+        }
+        self.hider.update(hidden, lens, alt, foreground as isize);
         let maximized = !foreground.is_null() && unsafe { IsZoomed(foreground) }.as_bool();
         let foreground_screen = win::screen_of(foreground);
         let sample_icon = s.app_accent || s.monitor_layouts.iter().any(|l| l.app_accent);
@@ -397,8 +454,11 @@ impl Engine {
         }
 
         let accent = self.store.theme_match().map_or(0x8BB8E8, |t| t.accent);
-        self.autohide
-            .update_pills(s.edge_handle && !s.hide_taskbar, &bars, accent);
+        self.autohide.update_pills(
+            s.edge_handle && !s.hide_taskbar && !self.presentation,
+            &bars,
+            accent,
+        );
         let watch_fullscreen = self.autohide.fullscreen_watch(s.hide_taskbar, &bars);
 
         let require_helper = s.has_native_overrides()
@@ -427,12 +487,13 @@ impl Engine {
                 .iter()
                 .any(|l| l.appearance && l.context_style);
         self.needs = Needs {
-            alt: any_peek || s.hide_pinned_until_alt || layout_pins,
+            alt: any_peek || s.hide_pinned_until_alt || layout_pins || lens,
             pointer: any_mouse_peek
                 || self.pinned_revealed
                 || self.right_revealed
                 || (alt && (any_peek || s.hide_pinned_until_alt || layout_pins)),
             foreground: context
+                || lens
                 || sample_icon
                 || !s.app_accent_colors.is_empty()
                 || s.has_native_overrides(),
@@ -442,6 +503,7 @@ impl Engine {
             legacy_pinned: legacy && pinned_hidden,
             fullscreen: watch_fullscreen,
             taskbar_moves: !s.hide_taskbar && (s.entrance_animation != 0 || s.edge_handle),
+            new_windows: self.hider.active(),
         };
         if s.entrance_animation == 0 {
             self.autohide.forget_entrance();
@@ -455,7 +517,8 @@ impl Engine {
         if s.hide_taskbar || !self.autohide.enabled() {
             return;
         }
-        let (mode, duration, edge) = (s.entrance_animation, s.entrance_ms, s.edge_handle);
+        let (mode, duration) = (s.entrance_animation, s.entrance_ms);
+        let edge = s.edge_handle && !self.presentation;
         if mode != 0 && self.autohide.reveal_started(bar) && !self.tap.is_null() {
             post(
                 self.tap,
@@ -587,8 +650,11 @@ impl Engine {
                 .unwrap_or(s.right_modes);
             let pointer_revealed =
                 settings::has_mouse_peek(&modes) && near_right_area(bar.bounds, pointer);
-            let tray_mask =
-                settings::hidden_mask(&modes, alt || self.right_revealed, pointer_revealed);
+            let tray_mask = if self.quiet() {
+                31
+            } else {
+                settings::hidden_mask(&modes, alt || self.right_revealed, pointer_revealed)
+            };
             let (hide_pinned, keep_pinned) = match layout.filter(|l| l.native_pinned) {
                 Some(l) => (l.hide_pinned_until_alt && !alt, l.keep_pinned),
                 None => (
@@ -656,6 +722,7 @@ impl Engine {
 
     /// Puts Explorer's own look back: clears snapshot, accents, helper state and shows the taskbar.
     pub fn restore(&mut self) {
+        self.hider.release();
         let (tap, _) = tap_window();
         if !tap.is_null() {
             let _ = proto::encode(&[]).map(|empty| send_copy_data(tap, &empty));
