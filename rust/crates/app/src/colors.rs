@@ -254,7 +254,7 @@ fn wallpaper_for(bounds: Rect) -> Option<u32> {
     }
 }
 
-fn create<T: Interface>(class: &windows_core::GUID) -> Option<T> {
+pub(crate) fn create<T: Interface>(class: &windows_core::GUID) -> Option<T> {
     let mut object = core::ptr::null_mut();
     unsafe {
         CoCreateInstance(class, core::ptr::null_mut(), 1, &T::IID, &mut object)

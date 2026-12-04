@@ -34,6 +34,17 @@ impl Rect {
     pub fn contains(&self, x: i32, y: i32) -> bool {
         x >= self.left && x < self.right && y >= self.top && y < self.bottom
     }
+    /// The overlap; width or height is 0 when there is none.
+    pub fn intersect(&self, other: &Rect) -> Rect {
+        let left = self.left.max(other.left);
+        let top = self.top.max(other.top);
+        Rect {
+            left,
+            top,
+            right: self.right.min(other.right).max(left),
+            bottom: self.bottom.min(other.bottom).max(top),
+        }
+    }
 }
 
 impl From<RECT> for Rect {
@@ -256,6 +267,97 @@ pub fn user_dword(key: &str, value: &str) -> Option<u32> {
         )
     };
     (status == 0).then_some(data)
+}
+
+const HKEY_CURRENT_USER: HKEY = 0x8000_0001usize as HKEY;
+
+/// Whether a value of any type exists under HKEY_CURRENT_USER.
+pub fn user_value_exists(key: &str, value: &str) -> bool {
+    let (key, value) = (wide(key), wide(value));
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(value.as_ptr()),
+            0xFFFF, // RRF_RT_ANY
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        )
+    };
+    status == 0
+}
+
+/// Writes a REG_SZ under HKEY_CURRENT_USER, or deletes the value when `data` is `None`.
+pub fn set_user_string(key: &str, value: &str, data: Option<&str>) -> bool {
+    let (key, value) = (wide(key), wide(value));
+    let status = unsafe {
+        match data {
+            Some(data) => {
+                let data = wide(data);
+                RegSetKeyValueW(
+                    HKEY_CURRENT_USER,
+                    PCWSTR(key.as_ptr()),
+                    PCWSTR(value.as_ptr()),
+                    1, // REG_SZ
+                    data.as_ptr().cast(),
+                    (data.len() * 2) as u32,
+                )
+            }
+            None => RegDeleteKeyValueW(
+                HKEY_CURRENT_USER,
+                PCWSTR(key.as_ptr()),
+                PCWSTR(value.as_ptr()),
+            ),
+        }
+    };
+    status == 0 || (data.is_none() && status == 2) // ERROR_FILE_NOT_FOUND: already gone
+}
+
+/// Windows auto-hides the taskbar (ABM_GETSTATE).
+pub fn taskbar_auto_hides() -> bool {
+    let mut data = APPBARDATA {
+        cbSize: size_of::<APPBARDATA>() as u32,
+        hWnd: find_window("Shell_TrayWnd"),
+        ..Default::default()
+    };
+    let state = unsafe { SHAppBarMessage(4, &mut data) }; // ABM_GETSTATE
+    state & 1 != 0 // ABS_AUTOHIDE
+}
+
+/// Taskbar.LooksFullscreen: covers the screen without the frame of an ordinary maximized window.
+pub fn looks_fullscreen(window: Rect, screen: Rect, maximized: bool, style: u32) -> bool {
+    if window.left > screen.left + 2
+        || window.top > screen.top + 2
+        || window.right < screen.right - 2
+        || window.bottom < screen.bottom - 2
+    {
+        return false;
+    }
+    const WS_CAPTION: u32 = 0x00C0_0000;
+    // A normal maximized window extends its resize frame just past the monitor edge or keeps a
+    // caption. F11 and borderless games usually remove that frame, even when reported maximized.
+    let ordinary_maximized = maximized
+        && (style & WS_CAPTION == WS_CAPTION
+            || window.left < screen.left - 2
+            || window.top < screen.top - 2
+            || window.right > screen.right + 2
+            || window.bottom > screen.bottom + 2);
+    !ordinary_maximized
+}
+
+/// Taskbar.CoveredByFullscreenWindow: the foreground window looks fullscreen on this bar's screen.
+pub fn covered_by_fullscreen(screen: Rect) -> bool {
+    let foreground = unsafe { GetForegroundWindow() };
+    if foreground.is_null() || foreground == find_window("Shell_TrayWnd") {
+        return false;
+    }
+    let Some(rect) = window_rect(foreground) else {
+        return false;
+    };
+    let maximized = unsafe { IsZoomed(foreground) }.as_bool();
+    let style = unsafe { GetWindowLongPtrW(foreground, -16) } as u32; // GWL_STYLE
+    looks_fullscreen(rect, screen, maximized, style)
 }
 
 pub fn system_uses_light_theme() -> bool {

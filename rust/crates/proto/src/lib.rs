@@ -25,8 +25,70 @@ pub const MSG_STACKS: u32 = WM_APP + 3;
 pub const MSG_HOVER_RECEIVER: u32 = WM_APP + 4;
 /// wParam accent state (0..=4), lParam ABGR tint.
 pub const MSG_ACCENT: u32 = WM_APP + 6;
+/// wParam icon hover motion: 0 off, 1 magnify, 2 lift, 3 quick pop.
+pub const MSG_HOVER_MOTION: u32 = WM_APP + 7;
+/// wParam taskbar HWND, lParam `duration_ms << 8 | mode` (1 rise, 2 fade, 3 glide and fade; 80..=450 ms).
+pub const MSG_ENTRANCE: u32 = WM_APP + 8;
+/// wParam 1 sends `WBC1` wheel events to the hover receiver, 0 stops them.
+pub const MSG_WHEEL: u32 = WM_APP + 9;
 /// `COPYDATASTRUCT::dwData` of a per-monitor snapshot.
 pub const WBM6: usize = 0x5742_4D36;
+/// `COPYDATASTRUCT::dwData` of a wheel notch over an app icon, DLL to app.
+pub const WBC1: usize = 0x5742_4331;
+const MAX_APP_ID: usize = 256;
+
+/// A wheel notch over a taskbar app icon: cycle that app's windows by `step` (1 or -1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wheel {
+    pub taskbar: u64,
+    pub step: i32,
+    /// UTF-16 taskbar AppId, 1..=256 units, no NUL.
+    pub app_id: Vec<u16>,
+}
+
+/// WindowCycle payload: u32 version 1, u64 taskbar, i32 step, u16 length, UTF-16 AppId.
+pub fn encode_wheel(wheel: &Wheel) -> Option<Vec<u8>> {
+    let length = wheel.app_id.len();
+    if wheel.taskbar == 0
+        || !matches!(wheel.step, 1 | -1)
+        || !(1..=MAX_APP_ID).contains(&length)
+        || wheel.app_id.contains(&0)
+    {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(18 + length * 2);
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    bytes.extend_from_slice(&wheel.taskbar.to_le_bytes());
+    bytes.extend_from_slice(&wheel.step.to_le_bytes());
+    bytes.extend_from_slice(&(length as u16).to_le_bytes());
+    for unit in &wheel.app_id {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    Some(bytes)
+}
+
+/// Decodes a wheel event from an untrusted sender (WindowCycle.TryReadPayload).
+pub fn decode_wheel(bytes: &[u8]) -> Option<Wheel> {
+    let length = usize::from(u16::from_le_bytes(bytes.get(16..18)?.try_into().ok()?));
+    if u32_at(bytes, 0)? != 1
+        || !(1..=MAX_APP_ID).contains(&length)
+        || bytes.len() != 18 + length * 2
+    {
+        return None;
+    }
+    let wheel = Wheel {
+        taskbar: u64_at(bytes, 4)?,
+        step: u32_at(bytes, 12)? as i32,
+        app_id: bytes
+            .get(18..)?
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .collect(),
+    };
+    encode_wheel(&wheel).is_some().then_some(wheel)
+}
 
 pub const TRAY_CLOCK: u32 = 1;
 pub const TRAY_QUICK_SETTINGS: u32 = 2;
@@ -196,6 +258,29 @@ mod tests {
             .is_none()
         );
         assert!(encode(&[entry(1); 9]).is_none());
+    }
+
+    #[test]
+    fn wheel_payload_matches_the_cpp_layout() {
+        let wheel = Wheel {
+            taskbar: 0x10_0042,
+            step: -1,
+            app_id: "Chrome".encode_utf16().collect(),
+        };
+        let bytes = encode_wheel(&wheel).unwrap();
+        assert_eq!(bytes.len(), 18 + 12);
+        assert_eq!(&bytes[12..16], &(-1i32).to_le_bytes());
+        assert_eq!(&bytes[16..18], &[6, 0]);
+        assert_eq!(decode_wheel(&bytes).unwrap(), wheel);
+
+        let mut zero_step = bytes.clone();
+        zero_step[12..16].copy_from_slice(&0i32.to_le_bytes());
+        assert!(decode_wheel(&zero_step).is_none());
+        assert!(decode_wheel(&bytes[..bytes.len() - 2]).is_none());
+        let mut nul = bytes.clone();
+        nul[18] = 0;
+        assert!(decode_wheel(&nul).is_none());
+        assert!(decode_wheel(&[1, 0, 0]).is_none());
     }
 
     #[test]

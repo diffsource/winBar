@@ -24,6 +24,8 @@ pub struct Theme {
     pub auto_contrast: bool,
     pub context_style: bool,
     pub maximized_style: u32,
+    /// RGB used for small accents such as the edge handle (PreviewAccent).
+    pub accent: u32,
 }
 
 /// Built-in themes, ThemeCatalog.cs.
@@ -36,6 +38,7 @@ pub const THEMES: [Theme; 6] = [
         auto_contrast: false,
         context_style: false,
         maximized_style: 2,
+        accent: 0x3C6294,
     },
     Theme {
         id: "glass",
@@ -45,6 +48,7 @@ pub const THEMES: [Theme; 6] = [
         auto_contrast: false,
         context_style: true,
         maximized_style: 2,
+        accent: 0x9AC6F6,
     },
     Theme {
         id: "glacier",
@@ -54,6 +58,7 @@ pub const THEMES: [Theme; 6] = [
         auto_contrast: false,
         context_style: true,
         maximized_style: 2,
+        accent: 0xD9EBFA,
     },
     Theme {
         id: "ink",
@@ -63,6 +68,7 @@ pub const THEMES: [Theme; 6] = [
         auto_contrast: false,
         context_style: false,
         maximized_style: 2,
+        accent: 0xB0CCEF,
     },
     Theme {
         id: "adaptive",
@@ -72,6 +78,7 @@ pub const THEMES: [Theme; 6] = [
         auto_contrast: true,
         context_style: true,
         maximized_style: 2,
+        accent: 0xB7D6FF,
     },
     Theme {
         id: "clarity",
@@ -81,6 +88,7 @@ pub const THEMES: [Theme; 6] = [
         auto_contrast: false,
         context_style: false,
         maximized_style: 2,
+        accent: 0xCFE5FC,
     },
 ];
 
@@ -129,6 +137,15 @@ pub struct Settings {
     pub keep_pinned: u32,
     pub monitor_layouts: Vec<MonitorLayout>,
     pub language: String,
+    /// Click-through cue at the screen edge while auto-hide hides the bar.
+    pub edge_handle: bool,
+    /// Scroll over an app icon to cycle its windows.
+    pub wheel_cycle: bool,
+    /// 0 off, 1 magnify, 2 lift, 3 quick pop.
+    pub hover_animation: u32,
+    /// Auto-hide reveal: 0 Windows default, 1 rise, 2 fade, 3 glide and fade.
+    pub entrance_animation: u32,
+    pub entrance_ms: u32,
 }
 
 /// The settings document plus its typed view.
@@ -349,6 +366,11 @@ impl Settings {
             keep_pinned: clamp(doc, "KeepPinnedCount", 0, 0, 5),
             monitor_layouts,
             language: text(doc, "Language", "English"),
+            edge_handle: flag(doc, "EdgeHandle"),
+            wheel_cycle: flag(doc, "WheelCycleWindows"),
+            hover_animation: clamp(doc, "HoverAnimation", 0, 0, 3),
+            entrance_animation: clamp(doc, "EntranceAnimation", 0, 0, 3),
+            entrance_ms: clamp(doc, "EntranceDurationMs", 200, 80, 450),
         }
     }
 
@@ -434,8 +456,14 @@ mod tests {
     #[test]
     fn out_of_range_values_are_clamped() {
         let s = parse(
-            r#"{ "Style": 9, "MaximizedStyle": 42, "KeepPinnedCount": 99, "RightModes": [9, -1, 2, 3] }"#,
+            r#"{ "Style": 9, "MaximizedStyle": 42, "KeepPinnedCount": 99, "RightModes": [9, -1, 2, 3],
+                 "HoverAnimation": -3, "EntranceAnimation": 7, "EntranceDurationMs": 5000 }"#,
         );
+        assert_eq!(
+            (s.hover_animation, s.entrance_animation, s.entrance_ms),
+            (0, 3, 450)
+        );
+        assert_eq!(parse("{}").entrance_ms, 200);
         assert_eq!(s.style, 5);
         assert_eq!(s.maximized_style, 5);
         assert_eq!(s.keep_pinned, 5);

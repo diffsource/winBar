@@ -6,6 +6,7 @@
 //! needs them (see `engine::Needs`).
 #![windows_subsystem = "windows"]
 
+mod autohide;
 #[allow(
     non_snake_case,
     non_camel_case_types,
@@ -15,6 +16,7 @@
 )]
 mod bindings;
 mod colors;
+mod cycle;
 mod engine;
 mod settings;
 mod win;
@@ -29,6 +31,8 @@ const WM_TRAY: u32 = 0x8000 + 41;
 const WM_FOREGROUND: u32 = 0x8000 + 42;
 const WM_LOCATION: u32 = 0x8000 + 43;
 const WM_EXPLORER_SHOW: u32 = 0x8000 + 44;
+const WM_WHEEL_CYCLE: u32 = 0x8000 + 45;
+const WM_COPYDATA: u32 = 0x004A;
 const WM_INPUT: u32 = 0x00FF;
 const WM_DISPLAYCHANGE: u32 = 0x007E;
 const WM_SETTINGCHANGE: u32 = 0x001A;
@@ -56,6 +60,8 @@ struct Hooks {
     foreground: Option<HWINEVENTHOOK>,
     location: Option<(HWINEVENTHOOK, u32)>,
     explorer: Option<(HWINEVENTHOOK, u32)>,
+    /// Location events of Explorer's windows, for the auto-hide extras.
+    explorer_moves: Option<(HWINEVENTHOOK, u32)>,
 }
 
 thread_local! {
@@ -65,6 +71,7 @@ thread_local! {
     static LAST_MAXIMIZED: Cell<bool> = const { Cell::new(false) };
     static DISPLAY_RETRIES: Cell<u32> = const { Cell::new(0) };
     static MESSAGES: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+    static PENDING_WHEEL: RefCell<Option<proto::Wheel>> = const { RefCell::new(None) };
 }
 
 fn register_message(name: &str) -> u32 {
@@ -243,7 +250,12 @@ fn apply_needs(shell: HWND, needs: Needs) {
             let _ = KillTimer(shell, id);
         }
     };
-    timer(needs.pointer, old.pointer, TIMER_POINTER, 100);
+    timer(
+        needs.pointer || needs.fullscreen,
+        old.pointer || old.fullscreen,
+        TIMER_POINTER,
+        100,
+    );
     timer(needs.inject, old.inject, TIMER_INJECT, 1000);
     timer(needs.clarity, old.clarity, TIMER_CLARITY, 2000);
     timer(
@@ -305,6 +317,26 @@ fn apply_needs(shell: HWND, needs: Needs) {
                 )
             };
             hooks.explorer = (!hook.is_null()).then_some((hook, explorer));
+        }
+        let wanted = if needs.taskbar_moves { explorer } else { 0 };
+        if hooks.explorer_moves.is_some_and(|(_, pid)| pid != wanted)
+            && let Some((hook, _)) = hooks.explorer_moves.take()
+        {
+            let _ = unsafe { UnhookWinEvent(hook) };
+        }
+        if hooks.explorer_moves.is_none() && wanted != 0 {
+            let hook = unsafe {
+                SetWinEventHook(
+                    EVENT_OBJECT_LOCATIONCHANGE,
+                    EVENT_OBJECT_LOCATIONCHANGE,
+                    core::ptr::null_mut(),
+                    Some(on_win_event),
+                    wanted,
+                    0,
+                    0,
+                )
+            };
+            hooks.explorer_moves = (!hook.is_null()).then_some((hook, wanted));
         }
     });
 }
@@ -426,6 +458,9 @@ const MENU_THEME: usize = 100;
 const MENU_FOLLOW: usize = 200;
 const MENU_RELOAD: usize = 201;
 const MENU_EXIT: usize = 202;
+const MENU_AUTOSTART: usize = 203;
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "TaskbarTweaker";
 
 fn show_menu(shell: HWND) {
     let Some((current, follow, lang)) = ENGINE.with_borrow(|e| {
@@ -483,6 +518,17 @@ fn show_menu(shell: HWND) {
                 "settings.json neu lade",
             ),
         );
+        add(
+            menu,
+            checked(win::user_value_exists(RUN_KEY, RUN_VALUE)),
+            MENU_AUTOSTART,
+            t(
+                lang,
+                "Start with Windows in the tray",
+                "Mit Windows starten (im Tray)",
+                "Mit Windows starte (im Tray)",
+            ),
+        );
         add(menu, 0x800, 0, ""); // MF_SEPARATOR
         add(menu, 0, MENU_EXIT, t(lang, "Exit", "Beenden", "Beände"));
         let (x, y) = win::cursor();
@@ -496,6 +542,18 @@ fn show_menu(shell: HWND) {
     };
     match command {
         MENU_EXIT => exit_app(shell),
+        MENU_AUTOSTART => {
+            // Same value as the C# build, so either build can turn it off again.
+            let command = std::env::current_exe()
+                .ok()
+                .map(|exe| format!("\"{}\" --tray", exe.display()));
+            let on = win::user_value_exists(RUN_KEY, RUN_VALUE);
+            if let Some(command) = command.filter(|_| !on) {
+                win::set_user_string(RUN_KEY, RUN_VALUE, Some(&command));
+            } else if on {
+                win::set_user_string(RUN_KEY, RUN_VALUE, None);
+            }
+        }
         MENU_FOLLOW => change_settings(shell, |engine| {
             let follow = !engine.store.settings.follow_windows_theme;
             engine.store.set("FollowWindowsTheme", follow.into());
@@ -536,6 +594,22 @@ fn exit_app(shell: HWND) {
         let _ = DestroyWindow(shell);
         PostQuitMessage(0);
     }
+}
+
+/// The payload of a WM_COPYDATA from another process, if it carries kind and a sane size.
+fn read_copy_data(l: LPARAM, kind: usize) -> Option<Vec<u8>> {
+    #[repr(C)]
+    struct CopyData {
+        data: usize,
+        size: u32,
+        pointer: *const u8,
+    }
+    let copy = unsafe { (l as *const CopyData).as_ref() }?;
+    if copy.data != kind || copy.pointer.is_null() || !(1..=4096).contains(&copy.size) {
+        return None;
+    }
+    // Valid for the duration of the message, as WM_COPYDATA guarantees.
+    Some(unsafe { std::slice::from_raw_parts(copy.pointer, copy.size as usize) }.to_vec())
 }
 
 /// Alt pressed or released: raw input reports every key, so filter for VK_MENU.
@@ -595,9 +669,12 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
             refresh(shell, false);
         }
         WM_LOCATION => {
-            // Only maximize and restore matter; ignore ordinary moves and resizes.
             let window = w as HWND;
-            if window == unsafe { GetForegroundWindow() } {
+            let class = win::class_name(window);
+            if class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd" {
+                ENGINE.with_borrow_mut(|e| e.as_mut().map(|e| e.taskbar_moved(window)));
+            } else if window == unsafe { GetForegroundWindow() } {
+                // Only maximize and restore matter; ignore ordinary moves and resizes.
                 let maximized = unsafe { IsZoomed(window) }.as_bool();
                 if LAST_MAXIMIZED.replace(maximized) != maximized {
                     refresh(shell, false);
@@ -611,6 +688,24 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
             }
         }
         engine::WM_INJECTED => refresh(shell, false),
+        WM_COPYDATA => {
+            // A wheel notch over an app icon. Reply at once; Explorer waits at most 300 ms.
+            let wheel =
+                read_copy_data(l, proto::WBC1).and_then(|bytes| proto::decode_wheel(&bytes));
+            PENDING_WHEEL.set(Some(wheel?));
+            let _ = unsafe { PostMessageW(shell, WM_WHEEL_CYCLE, 0, 0) };
+            return Some(1);
+        }
+        WM_WHEEL_CYCLE => {
+            if let Some(wheel) = PENDING_WHEEL.take() {
+                let app_id = String::from_utf16_lossy(&wheel.app_id);
+                ENGINE.with_borrow_mut(|e| {
+                    e.as_mut()
+                        .filter(|e| e.store.settings.wheel_cycle)
+                        .map(|e| e.cycle.activate(wheel.taskbar as HWND, &app_id, wheel.step))
+                });
+            }
+        }
         WM_DISPLAYCHANGE => {
             ENGINE.with_borrow_mut(|e| e.as_mut().map(Engine::display_changed));
             refresh(shell, true);
@@ -645,6 +740,9 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
                 }
                 TIMER_CLARITY => refresh(shell, true),
                 TIMER_POINTER => {
+                    if APPLIED_NEEDS.get().fullscreen {
+                        ENGINE.with_borrow_mut(|e| e.as_mut().map(Engine::poll_fullscreen));
+                    }
                     if ENGINE.with_borrow_mut(|e| e.as_mut().is_some_and(Engine::pointer_moved)) {
                         refresh(shell, false);
                     }

@@ -6,8 +6,8 @@ Read the root `AGENTS.md` first (history rewrite warning, settings.json fields).
 
 The Rust build covers the **core** of winBar: taskbar styles 0-5, themes, Windows accent, app and wallpaper tints,
 Clarity, context style for maximized windows, Follow Windows light/dark, hide taskbar, right-area modes (tray, clock,
-Quick Settings, language), pinned hiding with Alt, and per-monitor `MonitorLayouts`. It has a tray menu, `--exit` and
-`--tray`.
+Quick Settings, language), pinned hiding with Alt, and per-monitor `MonitorLayouts`. The phase 2 app side is in: taskbar hover and
+entrance motion, wheel window cycle, fullscreen reveal, edge handle and the Start with Windows tray toggle. It has a tray menu, `--exit` and `--tray`.
 
 The C# build is still the shipped app. The Rust build is **not** a replacement until the parity table below is done.
 
@@ -20,6 +20,8 @@ The C# build is still the shipped app. The Rust build is **not** a replacement u
 | `crates/app/src/engine.rs` | Decides the look and sends it: window accents, helper messages, `WBM6` snapshot, injection of the helper into Explorer. `Needs` says which timers and hooks the current settings require. |
 | `crates/app/src/settings.rs` | `settings.json` as a `serde_json` map: reads with the C# clamps, writes only changed keys, keeps unknown fields, backs up an invalid file before the first save, saves atomically. Theme table. |
 | `crates/app/src/colors.rs` | Tint sources: Windows accent, app icon, wallpaper (WIC), Clarity pixel sampling. All cached. |
+| `crates/app/src/autohide.rs` | Auto-hide extras: entrance animation trigger, fullscreen reveal (raise and mark not-fullscreen), edge handle pills. |
+| `crates/app/src/cycle.rs` | Wheel window cycle: AppId to EXE via UI Automation, window list, activate next or previous. |
 | `crates/app/src/win.rs` | Small Win32 helpers: screens, taskbars, registry, process paths, `SetWindowCompositionAttribute`. |
 | `crates/tap` | `TaskbarTap.dll`, loaded into Explorer via `InitializeXamlDiagnosticsEx`. `lib.rs`: COM entry points and panic guard. `xaml.rs`: XAML tree tracking and the effects. |
 | `crates/gen` | Generates `bindings.rs` for app and tap from `app.txt` / `tap.txt` with `windows-bindgen`. |
@@ -117,7 +119,7 @@ Port in this order; each line names the C# source.
 
 | Phase | Feature | C# source |
 | --- | --- | --- |
-| 2 | Taskbar motion (hover, entrance), wheel window cycle, fullscreen reveal, edge handle, autostart | `TaskbarExtras.cs`, `WindowCycle.cs`, `FullscreenTaskbarReveal.cs`, `TaskbarEdgeHandle.cs`, `Program.cs` |
+| 2 | Rust DLL side of hover motion, entrance animation and wheel notches (the app side works with the C++ helper) | `tap/TaskbarTap.cpp` (`ApplyHoverEffect`, `AnimateEntrance`, `PointerWheelChanged`) |
 | 3 | Hotkeys (observe only, `RegisterHotKey` swallows AltGr combos), hidden and presentation apps, focus lens, profiles | `ShortcutConfig.cs`, `ShortcutSettingsDialog.cs`, `FocusSessionDialog.cs`, `Program.cs` (`SavedProfile`) |
 | 4 | Direct2D surfaces: styled clock and hover card, Alt capsule, media rail, audio, power mode | `TaskbarExtras.cs`, `MediaRail.cs`, `AudioEndpointControl.cs`, `PowerMode.cs` |
 | 5 | App stacks and folder shelf | `AppStackConfig.cs`, `StackFolderPopup.cs`, `StackWindowPreviewPopup.cs`, `IdentityStackProtocol.cs`, `TaskbarAppDiscovery.cs`, `FolderStackPopup.cs`, `FolderStackTaskbarLauncher.cs`, `AppStackLauncher.cs` |
@@ -125,5 +127,6 @@ Port in this order; each line names the C# source.
 | 7 | Settings window, welcome tour, theme picker and shared themes, monitor layout dialog, full translations | `SettingsShell.cs`, `Ui.cs`, `WelcomeForm.cs`, `ThemePicker.cs`, `ThemePackage.cs`, `MonitorLayoutDialog.cs`, `Localization.cs`, `SwissGermanTranslations.cs`, `MainSettingsTranslations.cs` |
 | 8 | Updater and Holm installer, then the release switch | `ReleaseUpdater.cs`, `HolmInstaller.cs` |
 
-Also still open for the core: the Rust DLL has not run inside Explorer yet; Alt reveal, context style, multi-monitor
-and a 10-minute idle CPU run of the Rust build are not verified (see `../bench/results.md`).
+Also still open for the core: the Rust DLL has not run inside Explorer yet; Alt reveal, context style, multi-monitor,
+a 10-minute idle CPU run of the Rust build, and all of phase 2 (entrance, edge handle, fullscreen reveal, wheel
+cycle, autostart) are not verified live (see `../bench/results.md`).

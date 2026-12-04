@@ -5,8 +5,10 @@
 //! `refresh` runs on events (window messages, WinEvents, raw Alt input) instead of a 100 ms
 //! timer; `Needs` tells the shell which events and timers the current settings require.
 
+use crate::autohide::AutoHide;
 use crate::bindings::*;
 use crate::colors::Colors;
+use crate::cycle::WindowCycle;
 use crate::settings::{self, MonitorLayout, Settings, Store};
 use crate::win::{self, Rect, Screen, Taskbar};
 use std::collections::HashMap;
@@ -36,6 +38,10 @@ pub struct Needs {
     pub inject: bool,
     /// Re-send pinned hiding every 5 s to the older C++ helper.
     pub legacy_pinned: bool,
+    /// Location events of Explorer's taskbar windows: entrance motion and edge handle.
+    pub taskbar_moves: bool,
+    /// Pointer timer for the fullscreen reveal fix: a fullscreen-looking window is in front.
+    pub fullscreen: bool,
 }
 
 #[derive(Default)]
@@ -45,11 +51,16 @@ struct Sent {
     pinned: Option<usize>,
     accent: Option<(u32, u32)>,
     snapshot: Option<Vec<u8>>,
+    hover: Option<u32>,
+    wheel: Option<bool>,
+    receiver: Option<usize>,
 }
 
 pub struct Engine {
     pub store: Store,
     pub colors: Colors,
+    pub autohide: AutoHide,
+    pub cycle: WindowCycle,
     tap: HWND,
     sent: Sent,
     applied: HashMap<isize, (i32, u32)>,
@@ -152,6 +163,8 @@ impl Engine {
         Self {
             store,
             colors: Colors::default(),
+            autohide: AutoHide::default(),
+            cycle: WindowCycle::default(),
             tap: core::ptr::null_mut(),
             sent: Sent::default(),
             applied: HashMap::new(),
@@ -305,7 +318,6 @@ impl Engine {
             if !tap.is_null() {
                 // An earlier winBar may have left stacks or hover on the helper: clear them.
                 post(tap, proto::MSG_STACKS, 0, 0);
-                post(tap, proto::MSG_HOVER_RECEIVER, 0, 0);
             }
         }
         let mut clarity = false;
@@ -341,6 +353,20 @@ impl Engine {
                 post(tap, proto::MSG_PINNED, pinned, 0);
                 self.sent.pinned = Some(pinned);
             }
+            if self.sent.hover != Some(s.hover_animation) {
+                post(tap, proto::MSG_HOVER_MOTION, s.hover_animation as usize, 0);
+                self.sent.hover = Some(s.hover_animation);
+            }
+            if self.sent.wheel != Some(s.wheel_cycle) {
+                post(tap, proto::MSG_WHEEL, s.wheel_cycle as usize, 0);
+                self.sent.wheel = Some(s.wheel_cycle);
+            }
+            // Wheel events go to the hover receiver; only register while they are wanted.
+            let receiver = if s.wheel_cycle { shell as usize } else { 0 };
+            if self.sent.receiver != Some(receiver) {
+                post(tap, proto::MSG_HOVER_RECEIVER, receiver, 0);
+                self.sent.receiver = Some(receiver);
+            }
         }
 
         // The global brush follows the primary display.
@@ -370,7 +396,15 @@ impl Engine {
             }
         }
 
-        let require_helper = s.has_native_overrides();
+        let accent = self.store.theme_match().map_or(0x8BB8E8, |t| t.accent);
+        self.autohide
+            .update_pills(s.edge_handle && !s.hide_taskbar, &bars, accent);
+        let watch_fullscreen = self.autohide.fullscreen_watch(s.hide_taskbar, &bars);
+
+        let require_helper = s.has_native_overrides()
+            || s.hover_animation != 0
+            || s.entrance_animation != 0
+            || s.wheel_cycle;
         let wants_helper = hide_background || tray_mask != 0 || pinned_hidden || require_helper;
         if tap.is_null() && wants_helper {
             self.inject(shell);
@@ -406,7 +440,40 @@ impl Engine {
             clarity,
             inject: tap.is_null() && wants_helper && !self.inject_disabled,
             legacy_pinned: legacy && pinned_hidden,
+            fullscreen: watch_fullscreen,
+            taskbar_moves: !s.hide_taskbar && (s.entrance_animation != 0 || s.edge_handle),
         };
+        if s.entrance_animation == 0 {
+            self.autohide.forget_entrance();
+        }
+    }
+
+    /// Explorer moved a taskbar window: start the entrance motion when its auto-hide reveal
+    /// begins, and show or hide the edge handle once a slide ends.
+    pub fn taskbar_moved(&mut self, bar: HWND) {
+        let s = &self.store.settings;
+        if s.hide_taskbar || !self.autohide.enabled() {
+            return;
+        }
+        let (mode, duration, edge) = (s.entrance_animation, s.entrance_ms, s.edge_handle);
+        if mode != 0 && self.autohide.reveal_started(bar) && !self.tap.is_null() {
+            post(
+                self.tap,
+                proto::MSG_ENTRANCE,
+                bar as usize,
+                ((duration << 8) | mode) as isize,
+            );
+        }
+        if edge {
+            let accent = self.store.theme_match().map_or(0x8BB8E8, |t| t.accent);
+            self.autohide.update_pills(true, &win::taskbars(), accent);
+        }
+    }
+
+    /// Pointer timer tick while a fullscreen-looking window is in front.
+    pub fn poll_fullscreen(&mut self) {
+        self.autohide
+            .poll_fullscreen(self.store.settings.hide_taskbar);
     }
 
     /// MonitorAccent.Resolve: accent state and ABGR tint for one display.
@@ -595,7 +662,12 @@ impl Engine {
             post(tap, proto::MSG_BACKGROUND, 0, 0);
             post(tap, proto::MSG_TRAY, 0, 0);
             post(tap, proto::MSG_PINNED, 0, 0);
+            // Otherwise Explorer keeps magnifying icons after winBar exits.
+            post(tap, proto::MSG_HOVER_MOTION, 0, 0);
+            post(tap, proto::MSG_WHEEL, 0, 0);
+            post(tap, proto::MSG_HOVER_RECEIVER, 0, 0);
         }
+        self.autohide.release();
         for &handle in self.applied.keys() {
             win::set_accent(handle as HWND, 0, 0);
         }
