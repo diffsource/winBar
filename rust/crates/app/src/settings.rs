@@ -634,6 +634,227 @@ pub fn is_safe_launch_path(path: &str) -> bool {
         && !HOSTS.iter().any(|h| h.eq_ignore_ascii_case(name))
 }
 
+/// Local weekday (0 Sunday) and second of the day.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moment {
+    pub weekday: u32,
+    pub seconds: u32,
+}
+
+/// `SceneRule` (Version 1, enabled, with a scene id; others never match and are left out).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneRule {
+    pub scene_id: String,
+    pub priority: i64,
+    pub min_monitors: i64,
+    pub max_monitors: Option<i64>,
+    pub monitor: Option<String>,
+    /// Seconds of the day.
+    pub start: Option<u32>,
+    pub end: Option<u32>,
+    /// 0 Sunday .. 6 Saturday; empty means every day.
+    pub days: Vec<u32>,
+    pub foreground: Option<String>,
+    pub fullscreen_only: bool,
+}
+
+impl SceneRule {
+    fn parse(r: &Map<String, Value>) -> Option<Self> {
+        let scene_id = text(r, "SceneId", "");
+        let enabled = r.get("Enabled").and_then(Value::as_bool).unwrap_or(true);
+        if !enabled || int(r, "Version").unwrap_or(1) != 1 || scene_id.trim().is_empty() {
+            return None;
+        }
+        let some_text = |key: &str| {
+            r.get(key)
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+                .map(str::to_string)
+        };
+        Some(Self {
+            scene_id,
+            priority: int(r, "Priority").unwrap_or(0),
+            min_monitors: int(r, "MinMonitorCount").unwrap_or(1),
+            max_monitors: int(r, "MaxMonitorCount"),
+            monitor: some_text("MonitorDeviceName"),
+            start: r
+                .get("StartLocalTime")
+                .and_then(Value::as_str)
+                .and_then(time_of_day),
+            end: r
+                .get("EndLocalTime")
+                .and_then(Value::as_str)
+                .and_then(time_of_day),
+            days: r
+                .get("DaysOfWeek")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .map(|d| d as u32)
+                .collect(),
+            foreground: some_text("ForegroundAppPath"),
+            fullscreen_only: flag(r, "FullscreenOnly"),
+        })
+    }
+
+    fn includes(&self, weekday: u32) -> bool {
+        self.days.is_empty() || self.days.contains(&weekday)
+    }
+
+    /// `SceneRule.Matches`. `monitors` are the device names of the connected displays.
+    pub fn matches(
+        &self,
+        now: Moment,
+        monitors: &[String],
+        foreground: Option<&str>,
+        fullscreen: bool,
+    ) -> bool {
+        let count = monitors.len() as i64;
+        if count < self.min_monitors.max(1) || count > self.max_monitors.unwrap_or(i64::MAX) {
+            return false;
+        }
+        if self.fullscreen_only && !fullscreen {
+            return false;
+        }
+        if let Some(path) = &self.foreground
+            && !foreground.is_some_and(|f| f.eq_ignore_ascii_case(path))
+        {
+            return false;
+        }
+        if let Some(device) = &self.monitor
+            && !monitors.iter().any(|m| m.eq_ignore_ascii_case(device))
+        {
+            return false;
+        }
+        let (Some(start), Some(end)) = (self.start, self.end) else {
+            return self.includes(now.weekday);
+        };
+        let time = now.seconds;
+        let yesterday = (now.weekday + 6) % 7;
+        if start == end {
+            self.includes(now.weekday)
+        } else if start < end {
+            self.includes(now.weekday) && time >= start && time < end
+        } else {
+            (self.includes(now.weekday) && time >= start)
+                || (self.includes(yesterday) && time < end)
+        }
+    }
+}
+
+/// `SceneRuleEvaluator.Select`: highest priority, then most monitors, then the first in the list.
+pub fn select_rule<'a>(
+    rules: &'a [SceneRule],
+    now: Moment,
+    monitors: &[String],
+    foreground: Option<&str>,
+    fullscreen: bool,
+) -> Option<&'a SceneRule> {
+    let mut best: Option<&SceneRule> = None;
+    for rule in rules
+        .iter()
+        .filter(|r| r.matches(now, monitors, foreground, fullscreen))
+    {
+        if best.is_none_or(|b| (rule.priority, rule.min_monitors) > (b.priority, b.min_monitors)) {
+            best = Some(rule);
+        }
+    }
+    best
+}
+
+/// `SceneRuleEvaluator.NextTimeBoundary`: seconds until the next start or end of a timed rule.
+pub fn next_boundary(rules: &[SceneRule], now: Moment) -> Option<i64> {
+    let now_seconds = i64::from(now.seconds);
+    let mut next: Option<i64> = None;
+    for rule in rules {
+        let (Some(start), Some(end)) = (rule.start, rule.end) else {
+            continue;
+        };
+        for offset in -1i64..=8 {
+            let weekday = (i64::from(now.weekday) + offset).rem_euclid(7) as u32;
+            if !rule.includes(weekday) {
+                continue;
+            }
+            let day = offset * 86_400 - now_seconds;
+            let begin = day + i64::from(start);
+            let finish = day + i64::from(end) + if end <= start { 86_400 } else { 0 };
+            for at in [begin, finish] {
+                if at > 0 && next.is_none_or(|n| at < n) {
+                    next = Some(at);
+                }
+            }
+        }
+    }
+    next
+}
+
+/// A `TimeOnly` as System.Text.Json writes it: "HH:mm:ss" with optional fraction, or "HH:mm".
+fn time_of_day(text: &str) -> Option<u32> {
+    let mut parts = text.trim().split(':');
+    let hours: u32 = parts.next()?.parse().ok()?;
+    let minutes: u32 = parts.next()?.parse().ok()?;
+    let seconds: u32 = match parts.next() {
+        Some(s) => s.split('.').next()?.parse().ok()?,
+        None => 0,
+    };
+    (parts.next().is_none() && hours < 24 && minutes < 60 && seconds < 60)
+        .then_some(hours * 3600 + minutes * 60 + seconds)
+}
+
+/// `WorkspaceWindowPlacement`: position as fractions of the monitor's working area.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placement {
+    pub app_path: String,
+    pub title: String,
+    pub monitor: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub maximized: bool,
+}
+
+/// `WorkspaceScene`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Workspace {
+    pub id: String,
+    pub name: String,
+    pub restore_on_connect: bool,
+    pub apps: Vec<String>,
+    pub windows: Vec<Placement>,
+}
+
+impl Workspace {
+    fn parse(w: &Map<String, Value>) -> Self {
+        let number =
+            |p: &Map<String, Value>, key: &str| p.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+        Self {
+            id: text(w, "Id", ""),
+            name: text(w, "Name", "Workspace"),
+            restore_on_connect: flag(w, "RestoreOnMonitorConnect"),
+            apps: full_paths(w.get("Apps")),
+            windows: w
+                .get("Windows")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_object)
+                .map(|p| Placement {
+                    app_path: text(p, "AppPath", ""),
+                    title: text(p, "Title", ""),
+                    monitor: text(p, "Monitor", ""),
+                    x: number(p, "X"),
+                    y: number(p, "Y"),
+                    width: number(p, "Width"),
+                    height: number(p, "Height"),
+                    maximized: flag(p, "Maximized"),
+                })
+                .collect(),
+        }
+    }
+}
+
 /// What the Rust core reads from settings.json.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -679,6 +900,10 @@ pub struct Settings {
     pub app_stacks: AppStacks,
     /// Folder shelf: up to 20 distinct full paths.
     pub folder_paths: Vec<String>,
+    /// Saved scenes: id and name. `Store::scene` has the full object.
+    pub scenes: Vec<(String, String)>,
+    pub scene_rules: Vec<SceneRule>,
+    pub workspaces: Vec<Workspace>,
 }
 
 /// The settings document plus its typed view.
@@ -791,6 +1016,160 @@ impl Store {
             }
         }
         self.settings = Settings::from_document(&self.doc);
+    }
+
+    /// The saved scene with this id.
+    pub fn scene(&self, id: &str) -> Option<Map<String, Value>> {
+        objects(&self.doc, "Scenes")
+            .find(|scene| scene.get("Id").and_then(Value::as_str) == Some(id))
+            .cloned()
+    }
+
+    /// `SceneSnapshot.Capture` of the current settings, for undoing an automatic scene.
+    pub fn capture_scene(&self, name: &str, auto_hide: bool) -> Map<String, Value> {
+        let d = &self.doc;
+        let s = &self.settings;
+        let mut scene = Map::new();
+        let mut put = |key: &str, value: Value| {
+            scene.insert(key.to_string(), value);
+        };
+        put("Version", 1.into());
+        put("Id", guid_key(&new_guid()).into());
+        put("Name", name.into());
+        put("ThemeId", s.theme().map(|t| t.id).into());
+        put("Style", s.style.into());
+        put("Color", (s.color as i32).into());
+        put("AutoContrast", s.auto_contrast.into());
+        put("WallpaperAccent", s.wallpaper_accent.into());
+        put("AppAccent", s.app_accent.into());
+        put("ContextStyle", s.context_style.into());
+        put("MaximizedStyle", s.maximized_style.into());
+        put("ClockLayout", int(d, "ClockLayout").unwrap_or(0).into());
+        put("ShowMediaRail", s.show_media_rail.into());
+        put("ClockOnPrimaryOnly", s.clock_on_primary_only.into());
+        put("SecondaryTimeZoneId", s.secondary_time_zone.clone().into());
+        put("HidePinnedUntilAlt", s.hide_pinned_until_alt.into());
+        put("AppStacksEnabled", s.app_stacks.enabled.into());
+        put("KeepPinnedCount", s.keep_pinned.into());
+        put("TrayHide", int(d, "TrayHide").unwrap_or(0).into());
+        put("TrayOnDemand", flag(d, "TrayOnDemand").into());
+        put("RightModes", s.right_modes.to_vec().into());
+        put("FocusLens", s.focus_lens.into());
+        put("HoverAnimation", s.hover_animation.into());
+        put("EntranceAnimation", s.entrance_animation.into());
+        put("EntranceDurationMs", s.entrance_ms.into());
+        put("AutoHide", auto_hide.into());
+        put("HiddenPrograms", s.hidden_programs.clone().into());
+        let visible: Vec<String> = s
+            .app_stacks
+            .groups
+            .iter()
+            .filter(|g| g.enabled)
+            .map(StackGroup::key)
+            .filter(|k| !k.is_empty())
+            .collect();
+        put("VisibleStackIds", visible.into());
+        put(
+            "MonitorLayouts",
+            d.get("MonitorLayouts")
+                .filter(|v| v.is_array())
+                .cloned()
+                .unwrap_or(Value::Null),
+        );
+        scene
+    }
+
+    /// `SceneSnapshot.ApplyTo` plus `MainForm.ApplyScene`: writes the scene's settings and returns
+    /// the Windows auto-hide it wants. `None` for an unknown scene version.
+    pub fn apply_scene(&mut self, scene: &Map<String, Value>) -> Option<bool> {
+        if int(scene, "Version").unwrap_or(1) != 1 {
+            return None;
+        }
+        let num = |key: &str, default: i64| int(scene, key).unwrap_or(default);
+        let range = |key: &str, default: i64, min: i64, max: i64| {
+            Value::from(num(key, default).clamp(min, max))
+        };
+        let clock = num("ClockLayout", 0).clamp(0, 2);
+        let tray_hide = num("TrayHide", 0) & 31;
+        let right_modes = modes(scene.get("RightModes"))
+            .unwrap_or_else(|| modes_from_legacy(tray_hide, flag(scene, "TrayOnDemand")));
+        let mut hidden: Vec<String> = Vec::new();
+        for path in full_paths(scene.get("HiddenPrograms")) {
+            if !hidden.iter().any(|p| p.eq_ignore_ascii_case(&path)) {
+                hidden.push(path);
+            }
+        }
+        let fields = [
+            ("Style", range("Style", 0, 0, 5)),
+            ("Color", Value::from(num("Color", 0) as i32)),
+            ("MaximizedStyle", range("MaximizedStyle", 2, 0, 5)),
+            ("ClockLayout", clock.into()),
+            ("ShowDesignClock", (clock != 0).into()),
+            ("KeepPinnedCount", range("KeepPinnedCount", 0, 0, 5)),
+            ("TrayHide", tray_hide.into()),
+            ("HiddenPrograms", hidden.into()),
+            ("CleanBackup", Value::Null),
+            ("HoverAnimation", range("HoverAnimation", 0, 0, 3)),
+            ("EntranceAnimation", range("EntranceAnimation", 0, 0, 3)),
+            (
+                "EntranceDurationMs",
+                range("EntranceDurationMs", 200, 80, 450),
+            ),
+            ("RightModes", right_modes.to_vec().into()),
+            (
+                "SecondaryTimeZoneId",
+                scene
+                    .get("SecondaryTimeZoneId")
+                    .filter(|v| v.is_string())
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            ),
+        ];
+        for (key, value) in fields {
+            self.doc.insert(key.to_string(), value);
+        }
+        for key in [
+            "AutoContrast",
+            "WallpaperAccent",
+            "AppAccent",
+            "ContextStyle",
+            "ShowMediaRail",
+            "ClockOnPrimaryOnly",
+            "HidePinnedUntilAlt",
+            "TrayOnDemand",
+            "FocusLens",
+        ] {
+            self.doc.insert(key.to_string(), flag(scene, key).into());
+        }
+        let stacks_enabled = scene.get("AppStacksEnabled").and_then(Value::as_bool);
+        let visible: Option<Vec<String>> = scene
+            .get("VisibleStackIds")
+            .and_then(Value::as_array)
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(Value::as_str)
+                    .map(guid_key)
+                    .filter(|k| !k.is_empty())
+                    .collect()
+            });
+        if stacks_enabled.is_some() || visible.is_some() {
+            let mut stacks = self.settings.app_stacks.clone();
+            if let Some(enabled) = stacks_enabled {
+                stacks.enabled = enabled;
+            }
+            if let Some(visible) = &visible {
+                for g in &mut stacks.groups {
+                    g.enabled = visible.contains(&g.key());
+                }
+            }
+            self.doc.insert("AppStacks".to_string(), stacks.to_value());
+        }
+        if let Some(layouts) = scene.get("MonitorLayouts").filter(|v| v.is_array()) {
+            self.doc
+                .insert("MonitorLayouts".to_string(), layouts.clone());
+        }
+        self.settings = Settings::from_document(&self.doc);
+        Some(flag(scene, "AutoHide"))
     }
 
     /// The saved profile in `slot` (0 work, 1 personal), if any.
@@ -1153,6 +1532,14 @@ impl Settings {
                 }
                 paths
             },
+            scenes: objects(doc, "Scenes")
+                .map(|scene| (text(scene, "Id", ""), text(scene, "Name", "Scene")))
+                .filter(|(id, _)| !id.trim().is_empty())
+                .collect(),
+            scene_rules: objects(doc, "SceneRules")
+                .filter_map(SceneRule::parse)
+                .collect(),
+            workspaces: objects(doc, "Workspaces").map(Workspace::parse).collect(),
         }
     }
 
@@ -1187,6 +1574,18 @@ impl Settings {
             .find(|(p, _)| p.eq_ignore_ascii_case(path))
             .map(|(_, rgb)| *rgb)
     }
+}
+
+/// The objects of an array field.
+fn objects<'a>(
+    doc: &'a Map<String, Value>,
+    key: &str,
+) -> impl Iterator<Item = &'a Map<String, Value>> {
+    doc.get(key)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
 }
 
 /// `ShortcutConfig` with `IsValid`: an invalid set falls back to the defaults as a whole.
@@ -1392,6 +1791,75 @@ mod tests {
         assert_eq!(AppStacks::parse(Some(&value)).groups[0].members.len(), 2);
         assert!(is_safe_launch_path("C:\\Apps\\x.lnk"));
         assert!(!is_safe_launch_path("C:\\Windows\\RuntimeBroker.EXE"));
+    }
+
+    #[test]
+    fn scene_rules_follow_scene_rule_evaluator() {
+        let s = parse(
+            r#"{ "SceneRules": [
+                 { "SceneId": "night", "StartLocalTime": "22:00:00", "EndLocalTime": "06:30:00", "DaysOfWeek": [5] },
+                 { "SceneId": "desk", "MinMonitorCount": 2, "Priority": 1, "MonitorDeviceName": "\\\\.\\DISPLAY2" },
+                 { "SceneId": "off", "Enabled": false },
+                 { "SceneId": "", "Priority": 9 },
+                 { "SceneId": "game", "FullscreenOnly": true, "ForegroundAppPath": "C:\\g.exe", "Priority": 1 } ] }"#,
+        );
+        assert_eq!(s.scene_rules.len(), 3);
+        let one = ["\\\\.\\DISPLAY1".to_string()];
+        let two = [one[0].clone(), "\\\\.\\display2".to_string()];
+        let at = |weekday, h: u32, m: u32| Moment {
+            weekday,
+            seconds: h * 3600 + m * 60,
+        };
+        let pick = |now, monitors: &[String], fg, full| {
+            select_rule(&s.scene_rules, now, monitors, fg, full).map(|r| r.scene_id.as_str())
+        };
+        // Friday 23:00 and, carried over, Saturday 05:00; not Saturday 23:00.
+        assert_eq!(pick(at(5, 23, 0), &one, None, false), Some("night"));
+        assert_eq!(pick(at(6, 5, 0), &one, None, false), Some("night"));
+        assert_eq!(pick(at(6, 23, 0), &one, None, false), None);
+        // Priority wins over the earlier rule.
+        assert_eq!(pick(at(5, 23, 0), &two, None, false), Some("desk"));
+        assert_eq!(
+            pick(at(1, 12, 0), &one, Some("c:\\G.exe"), true),
+            Some("game")
+        );
+        assert_eq!(pick(at(1, 12, 0), &one, Some("c:\\G.exe"), false), None);
+        // Friday 21:00: next boundary is the start at 22:00.
+        assert_eq!(next_boundary(&s.scene_rules, at(5, 21, 0)), Some(3600));
+        assert_eq!(
+            time_of_day("08:30:15.5000000"),
+            Some(8 * 3600 + 30 * 60 + 15)
+        );
+        assert_eq!(time_of_day("24:00"), None);
+    }
+
+    #[test]
+    fn scenes_apply_and_capture_like_scene_snapshot() {
+        let dir = std::env::temp_dir().join(format!("winbar-scene-{}", std::process::id()));
+        let mut store = Store::load(&dir.join("settings.json"));
+        store.set(
+            "AppStacks",
+            serde_json::json!({ "Enabled": false, "Groups": [
+                { "Id": "11111111-1111-1111-1111-111111111111", "Enabled": true, "Start": 1, "Count": 2 },
+                { "Id": "22222222-2222-2222-2222-222222222222", "Enabled": false, "Start": 4, "Count": 2 } ] }),
+        );
+        let before = store.capture_scene("Before", true);
+        let scene = serde_json::json!({ "Version": 1, "Style": 9, "ClockLayout": 1, "TrayHide": 4,
+            "TrayOnDemand": true, "HiddenPrograms": ["C:\\a.exe", "c:\\A.exe", "b.exe"], "AutoHide": true,
+            "AppStacksEnabled": true, "VisibleStackIds": ["22222222222222222222222222222222"] });
+        let auto_hide = store.apply_scene(scene.as_object().unwrap()).unwrap();
+        let s = &store.settings;
+        assert!(auto_hide);
+        assert_eq!((s.style, s.clock_layout), (5, 1));
+        assert_eq!(s.right_modes, [ALWAYS, ALWAYS, PEEK, ALWAYS]);
+        assert_eq!(s.hidden_programs, ["C:\\a.exe"]);
+        assert!(s.app_stacks.enabled);
+        assert!(!s.app_stacks.groups[0].enabled && s.app_stacks.groups[1].enabled);
+        assert_eq!(store.apply_scene(&before), Some(true));
+        assert_eq!(store.settings.style, 0);
+        assert!(store.settings.app_stacks.groups[0].enabled);
+        let future = serde_json::json!({ "Version": 2 });
+        assert_eq!(store.apply_scene(future.as_object().unwrap()), None);
     }
 
     #[test]

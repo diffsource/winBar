@@ -30,3 +30,7 @@ SHGetFileInfoW
 SHFILEINFOW
 SHParseDisplayName
 DrawIconEx
+GetWindowPlacement
+SetWindowPlacement
+WINDOWPLACEMENT
+IsWindow

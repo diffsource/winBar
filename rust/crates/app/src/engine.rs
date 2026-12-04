@@ -94,6 +94,16 @@ pub struct Engine {
     pub media: Media,
     /// The open app folder or folder shelf.
     pub popup: Option<Popup>,
+    /// Window pair undo state.
+    pub pairing: crate::workspace::Pairing,
+    /// The automatic scene in effect, and the settings from before it.
+    active_scene: Option<String>,
+    before_scene: Option<serde_json::Map<String, serde_json::Value>>,
+    last_monitor_count: usize,
+    /// Scene rules are checked every 2 s for a while after a display change.
+    display_check_until: Instant,
+    workspace_busy: Arc<AtomicBool>,
+    pub workspace_stop: Arc<AtomicBool>,
     /// Folders show as one tile (AutoCompact decides while it is on).
     stack_collapse: bool,
     next_density: Instant,
@@ -210,6 +220,13 @@ impl Engine {
             capsule: Capsule::default(),
             media: Media::default(),
             popup: None,
+            pairing: Default::default(),
+            active_scene: None,
+            before_scene: None,
+            last_monitor_count: win::screens().len(),
+            display_check_until: now,
+            workspace_busy: Arc::new(AtomicBool::new(false)),
+            workspace_stop: Arc::new(AtomicBool::new(false)),
             stack_collapse: true,
             next_density: now,
             presentation: false,
@@ -299,6 +316,121 @@ impl Engine {
 
     pub fn display_changed(&mut self) {
         self.colors.invalidate_wallpaper();
+        self.display_check_until = Instant::now() + Duration::from_secs(10);
+    }
+
+    /// Writes a scene and its auto-hide (`ApplyScene`). False for an unknown scene version.
+    fn write_scene(&mut self, scene: &serde_json::Map<String, serde_json::Value>) -> bool {
+        let Some(auto_hide) = self.store.apply_scene(scene) else {
+            return false;
+        };
+        if win::taskbar_auto_hides() != auto_hide {
+            win::set_taskbar_auto_hide(auto_hide);
+        }
+        let _ = self.store.save();
+        self.colors.invalidate_system();
+        self.applied.clear();
+        true
+    }
+
+    /// A scene the user picked: it also ends any automatic scene.
+    pub fn apply_scene(&mut self, id: &str) -> bool {
+        let Some(scene) = self.store.scene(id) else {
+            return false;
+        };
+        self.active_scene = None;
+        self.before_scene = None;
+        self.write_scene(&scene)
+    }
+
+    /// `EvaluateAutomaticScenes`, run on display changes and at the time the last check asked
+    /// for. Returns whether settings changed and the delay in ms until the next check (`None`
+    /// without rules).
+    pub fn evaluate_scenes(&mut self) -> (bool, Option<u32>) {
+        let screens = win::screens();
+        let count = screens.len();
+        // A connected external monitor restores the first workspace that asks for it.
+        if count > self.last_monitor_count && count > 1 {
+            let dock = self
+                .store
+                .settings
+                .workspaces
+                .iter()
+                .find(|w| w.restore_on_connect)
+                .cloned();
+            if let Some(workspace) = dock {
+                crate::workspace::restore_in_background(
+                    workspace,
+                    self.workspace_busy.clone(),
+                    self.workspace_stop.clone(),
+                );
+            }
+        }
+        self.last_monitor_count = count;
+        let rules = self.store.settings.scene_rules.clone();
+        if rules.is_empty() && self.active_scene.is_none() {
+            return (false, None);
+        }
+        let now = crate::workspace::now();
+        let devices: Vec<String> = screens.iter().map(|s| s.device.clone()).collect();
+        let foreground_rules = rules
+            .iter()
+            .any(|r| r.foreground.is_some() || r.fullscreen_only);
+        let (foreground, fullscreen) = if foreground_rules {
+            let window = unsafe { GetForegroundWindow() };
+            let path = win::process_path(win::window_process(window));
+            let full = win::screen_of(window).is_some_and(|s| win::covered_by_fullscreen(s.bounds));
+            (path, full)
+        } else {
+            (None, false)
+        };
+        let scene = settings::select_rule(&rules, now, &devices, foreground.as_deref(), fullscreen)
+            .and_then(|rule| self.store.scene(&rule.scene_id));
+        let scene_id = scene
+            .as_ref()
+            .and_then(|s| s.get("Id"))
+            .and_then(|id| id.as_str())
+            .map(str::to_string);
+        let mut changed = false;
+        match (scene, scene_id) {
+            (Some(scene), Some(id)) if self.active_scene.as_deref() != Some(id.as_str()) => {
+                if self.before_scene.is_none() {
+                    self.before_scene = Some(
+                        self.store
+                            .capture_scene("Before automatic scene", win::taskbar_auto_hides()),
+                    );
+                }
+                if self.write_scene(&scene) {
+                    self.active_scene = Some(id);
+                    changed = true;
+                }
+            }
+            (None, _) if self.active_scene.is_some() => {
+                if let Some(before) = self.before_scene.take() {
+                    changed = self.write_scene(&before);
+                }
+                self.active_scene = None;
+            }
+            _ => {}
+        }
+        let mut delay = settings::next_boundary(&rules, now).map_or(60_000, |seconds| {
+            (seconds * 1000 + 150).clamp(1000, 60_000) as u32
+        });
+        if foreground_rules || Instant::now() < self.display_check_until {
+            delay = delay.min(2000);
+        }
+        (changed, (!rules.is_empty()).then_some(delay))
+    }
+
+    /// Restores a saved workspace on a worker thread.
+    pub fn open_workspace(&mut self, index: usize) {
+        if let Some(workspace) = self.store.settings.workspaces.get(index).cloned() {
+            crate::workspace::restore_in_background(
+                workspace,
+                self.workspace_busy.clone(),
+                self.workspace_stop.clone(),
+            );
+        }
     }
 
     /// Follow Windows light/dark: apply the chosen theme only when the Windows mode changed,
@@ -1197,6 +1329,7 @@ impl Engine {
         self.clock.hide_all();
         self.capsule.hide();
         self.popup = None;
+        self.workspace_stop.store(true, Ordering::Release);
         self.media.enable(false, core::ptr::null_mut());
         for &handle in self.applied.keys() {
             win::set_accent(handle as HWND, 0, 0);

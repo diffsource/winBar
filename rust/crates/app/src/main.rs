@@ -26,6 +26,7 @@ mod media;
 mod settings;
 mod stacks;
 mod win;
+mod workspace;
 
 use bindings::*;
 use engine::{Engine, Needs};
@@ -63,6 +64,8 @@ const TIMER_HOVER: usize = 9;
 /// One-shot at the next minute: styled clock repaint.
 const TIMER_CLOCK: usize = 10;
 const TIMER_MEDIA: usize = 11;
+/// One-shot: the next automatic scene check.
+const TIMER_SCENE: usize = 12;
 
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
 const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
@@ -119,9 +122,26 @@ fn main() {
         return;
     }
     if args.first().is_some_and(|a| a == "--workspace") {
-        message_box(
-            "This winBar function is not in the Rust build yet. Use the C# build for workspaces.",
-        );
+        // A taskbar shortcut made by the workspace dialog: restore in this process, at most 15 s.
+        if let [_, id] = args.as_slice() {
+            let key = settings::guid_key(id);
+            let store = settings::Store::load(&settings::Store::default_path());
+            let found = store
+                .settings
+                .workspaces
+                .iter()
+                .find(|w| key.len() == 32 && settings::guid_key(&w.id) == key);
+            if let Some(found) = found {
+                let _ = unsafe { CoInitializeEx(core::ptr::null_mut(), 2) };
+                let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let timeout = stop.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(15));
+                    timeout.store(true, std::sync::atomic::Ordering::Relaxed);
+                });
+                workspace::restore(found, &stop);
+            }
+        }
         return;
     }
     // `--tray` is accepted for compatibility (the autostart entry uses it); the core always starts in the tray.
@@ -264,12 +284,33 @@ fn run() {
     let _ = unsafe { RegisterRawInputDevices(&device, 1, size_of::<RAWINPUTDEVICE>() as u32) };
     tray(shell, 0x0000_0000); // NIM_ADD
     refresh(shell, false);
+    check_scenes(shell);
     let mut message = MSG::default();
     while unsafe { GetMessageW(&mut message, core::ptr::null_mut(), 0, 0) }.as_bool() {
         unsafe {
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
         }
+    }
+}
+
+/// Automatic scenes and the workspace restored when a monitor connects.
+fn check_scenes(shell: HWND) {
+    let result = ENGINE.with_borrow_mut(|e| e.as_mut().map(Engine::evaluate_scenes));
+    let Some((changed, next)) = result else {
+        return;
+    };
+    match next {
+        Some(delay) => unsafe {
+            SetTimer(shell, TIMER_SCENE, delay, None);
+        },
+        None => {
+            let _ = unsafe { KillTimer(shell, TIMER_SCENE) };
+        }
+    }
+    if changed {
+        win::notify_tray_settings();
+        refresh(shell, true);
     }
 }
 
@@ -519,32 +560,51 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "TaskbarTweaker";
 
 fn show_menu(shell: HWND) {
-    let Some((current, follow, lang, presentation, lens, focusing, profiles, stack_groups)) =
-        ENGINE.with_borrow(|e| {
-            e.as_ref().map(|e| {
-                let stack_groups: Vec<(usize, String)> = e
-                    .store
-                    .settings
-                    .app_stacks
-                    .groups
-                    .iter()
-                    .enumerate()
-                    .take(4)
-                    .filter(|(_, g)| g.enabled && !g.launch_paths.is_empty())
-                    .map(|(slot, g)| (slot, g.name.clone()))
-                    .collect();
-                (
-                    e.store.theme_match().map(|t| t.id),
-                    e.store.settings.follow_windows_theme,
-                    language(&e.store.settings.language),
-                    e.presentation,
-                    e.store.settings.focus_lens,
-                    e.focus_until.is_some(),
-                    [e.store.profile(0).is_some(), e.store.profile(1).is_some()],
-                    stack_groups,
-                )
-            })
+    let Some((
+        current,
+        follow,
+        lang,
+        presentation,
+        lens,
+        focusing,
+        profiles,
+        stack_groups,
+        (scenes, workspaces, can_undo),
+    )) = ENGINE.with_borrow(|e| {
+        e.as_ref().map(|e| {
+            let s = &e.store.settings;
+            let scenes: Vec<String> = s.scenes.iter().take(20).map(|(_, n)| n.clone()).collect();
+            let workspaces: Vec<String> = s
+                .workspaces
+                .iter()
+                .take(12)
+                .map(|w| w.name.clone())
+                .collect();
+            let extra = (scenes, workspaces, e.pairing.can_undo());
+            let stack_groups: Vec<(usize, String)> = e
+                .store
+                .settings
+                .app_stacks
+                .groups
+                .iter()
+                .enumerate()
+                .take(4)
+                .filter(|(_, g)| g.enabled && !g.launch_paths.is_empty())
+                .map(|(slot, g)| (slot, g.name.clone()))
+                .collect();
+            (
+                e.store.theme_match().map(|t| t.id),
+                e.store.settings.follow_windows_theme,
+                language(&e.store.settings.language),
+                e.presentation,
+                e.store.settings.focus_lens,
+                e.focus_until.is_some(),
+                [e.store.profile(0).is_some(), e.store.profile(1).is_some()],
+                stack_groups,
+                extra,
+            )
         })
+    })
     else {
         return;
     };
@@ -664,6 +724,60 @@ fn show_menu(shell: HWND) {
                 "App-Stäpel starte",
             ),
         );
+        let scene_menu = CreatePopupMenu();
+        for (i, name) in scenes.iter().enumerate() {
+            add(scene_menu, 0, MENU_SCENE + i, name);
+        }
+        add(
+            menu,
+            0x10 | if scenes.is_empty() { 0x1 } else { 0 },
+            scene_menu as usize,
+            t(lang, "Scenes", "Szenen", "Szene"),
+        );
+        let workspace_menu = CreatePopupMenu();
+        for (i, name) in workspaces.iter().enumerate() {
+            add(workspace_menu, 0, MENU_WORKSPACE + i, name);
+        }
+        add(
+            menu,
+            0x10 | if workspaces.is_empty() { 0x1 } else { 0 },
+            workspace_menu as usize,
+            t(
+                lang,
+                "Open workspace",
+                "Arbeitsbereich öffnen",
+                "Arbetsbriich öffne",
+            ),
+        );
+        let pair_menu = CreatePopupMenu();
+        add(
+            pair_menu,
+            0,
+            MENU_PAIR,
+            t(
+                lang,
+                "Pair windows",
+                "Fenster anordnen",
+                "Fänschter aaordne",
+            ),
+        );
+        add(
+            pair_menu,
+            if can_undo { 0 } else { 0x1 },
+            MENU_PAIR_UNDO,
+            t(lang, "Undo", "Rückgängig", "Rückgängig"),
+        );
+        add(
+            menu,
+            0x10,
+            pair_menu as usize,
+            t(
+                lang,
+                "Pair two windows",
+                "Zwei Fenster nebeneinander",
+                "Zwei Fänschter nebeenand",
+            ),
+        );
         add(menu, 0x800, 0, "");
         add(
             menu,
@@ -741,6 +855,126 @@ fn poll_overlays(shell: HWND) {
 
 const MENU_POWER: usize = 230;
 const MENU_STACK_LAUNCH: usize = 240;
+const MENU_SCENE: usize = 260;
+const MENU_WORKSPACE: usize = 280;
+const MENU_PAIR: usize = 206;
+const MENU_PAIR_UNDO: usize = 207;
+const MENU_PAIR_PICK: usize = 400;
+
+/// Workspaces to open, as a menu at the pointer (Alt capsule).
+fn workspace_menu(shell: HWND) {
+    let names = ENGINE.with_borrow(|e| {
+        e.as_ref().map_or_else(Vec::new, |e| {
+            e.store
+                .settings
+                .workspaces
+                .iter()
+                .take(12)
+                .map(|w| w.name.clone())
+                .collect::<Vec<_>>()
+        })
+    });
+    let lang = current_language();
+    let menu = unsafe { CreatePopupMenu() };
+    for (i, name) in names.iter().enumerate() {
+        add_item(menu, 0, MENU_WORKSPACE + i, name);
+    }
+    if names.is_empty() {
+        add_item(
+            menu,
+            0x1,
+            0,
+            t(
+                lang,
+                "No workspaces yet",
+                "Noch keine Arbeitsbereiche",
+                "No kei Arbetsbriich",
+            ),
+        );
+    }
+    run_command(shell, popup(shell, menu));
+}
+
+/// `WindowPairDialog` as two menus: the left window, then the right one. They share the
+/// display under the pointer.
+fn pair_windows(shell: HWND) {
+    let lang = current_language();
+    let screen = {
+        let (x, y) = win::cursor();
+        let screens = win::screens();
+        screens
+            .iter()
+            .find(|s| s.bounds.contains(x, y))
+            .or(screens.first())
+            .cloned()
+    };
+    let windows: Vec<(isize, String)> = cycle::app_windows()
+        .into_iter()
+        .take(100)
+        .map(|w| {
+            let name = std::path::Path::new(&w.path)
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            (w.handle as isize, format!("{} \u{00B7} {name}", w.title))
+        })
+        .collect();
+    let (Some(screen), true) = (screen, windows.len() >= 2) else {
+        message_box(t(
+            lang,
+            "Open two windows first.",
+            "Öffne zuerst zwei Fenster.",
+            "Mach zersch zwei Fänschter uf.",
+        ));
+        return;
+    };
+    let pick = |caption: &str, skip: Option<isize>| {
+        let menu = unsafe { CreatePopupMenu() };
+        add_item(menu, 0x1, 0, caption);
+        add_item(menu, 0x800, 0, "");
+        for (i, (window, title)) in windows.iter().enumerate() {
+            if Some(*window) != skip {
+                add_item(menu, 0, MENU_PAIR_PICK + i, title);
+            }
+        }
+        let chosen = popup(shell, menu).checked_sub(MENU_PAIR_PICK)?;
+        windows.get(chosen).map(|(w, _)| *w)
+    };
+    let Some(left) = pick(
+        t(lang, "Left window", "Linkes Fenster", "Links Fänschter"),
+        None,
+    ) else {
+        return;
+    };
+    let Some(right) = pick(
+        t(lang, "Right window", "Rechtes Fenster", "Rächts Fänschter"),
+        Some(left),
+    ) else {
+        return;
+    };
+    let paired = ENGINE.with_borrow_mut(|e| {
+        e.as_mut()
+            .is_some_and(|e| e.pairing.pair(left as HWND, right as HWND, &screen))
+    });
+    if !paired {
+        let too_small = workspace::halves(screen.bounds, screen.work).is_none();
+        message_box(if too_small {
+            t(
+                lang,
+                "Display is too small.",
+                "Bildschirm ist zu klein.",
+                "De Bildschirm isch z chlii.",
+            )
+        } else {
+            t(
+                lang,
+                "A window could not be moved.",
+                "Ein Fenster konnte nicht verschoben werden.",
+                "Es Fänschter het nöd chöne verschobe wärde.",
+            )
+        });
+    }
+}
 const MENU_REMOVE: usize = 250;
 const MENU_WINDOW: usize = 300;
 
@@ -869,6 +1103,7 @@ fn capsule_action(shell: HWND, action: capsule::Action) {
                 ));
             }
         }
+        capsule::Action::Workspaces => workspace_menu(shell),
         capsule::Action::Sound => {
             let (open, target) = (win::wide("open"), win::wide("ms-settings:sound"));
             unsafe {
@@ -934,10 +1169,32 @@ fn run_command(shell: HWND, command: usize) {
             let _ = engine.store.save();
             engine.sync_windows_theme(true);
         }),
-        MENU_RELOAD => change_settings(shell, |engine| {
-            engine.store = settings::Store::load(&settings::Store::default_path());
-            engine.sync_windows_theme(true);
-        }),
+        MENU_RELOAD => {
+            change_settings(shell, |engine| {
+                engine.store = settings::Store::load(&settings::Store::default_path());
+                engine.sync_windows_theme(true);
+            });
+            check_scenes(shell);
+        }
+        MENU_PAIR => pair_windows(shell),
+        MENU_PAIR_UNDO => {
+            ENGINE.with_borrow_mut(|e| e.as_mut().map(|e| e.pairing.undo()));
+        }
+        id if (MENU_SCENE..MENU_SCENE + 20).contains(&id) => {
+            let id = ENGINE.with_borrow(|e| {
+                e.as_ref()
+                    .and_then(|e| e.store.settings.scenes.get(id - MENU_SCENE).cloned())
+            });
+            if let Some((scene, _)) = id {
+                change_settings(shell, |e| {
+                    e.apply_scene(&scene);
+                });
+                win::notify_tray_settings();
+            }
+        }
+        id if (MENU_WORKSPACE..MENU_WORKSPACE + 12).contains(&id) => {
+            ENGINE.with_borrow_mut(|e| e.as_mut().map(|e| e.open_workspace(id - MENU_WORKSPACE)));
+        }
         id if (MENU_THEME..MENU_THEME + settings::THEMES.len()).contains(&id) => {
             change_settings(shell, |engine| {
                 if let Some(theme) = settings::THEMES.get(id - MENU_THEME) {
@@ -1231,7 +1488,9 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
                         let _ = unsafe { KillTimer(shell, TIMER_DISPLAY) };
                     }
                     refresh(shell, false);
+                    check_scenes(shell);
                 }
+                TIMER_SCENE => check_scenes(shell),
                 TIMER_CLARITY => refresh(shell, true),
                 TIMER_HOVER | TIMER_MEDIA => poll_overlays(shell),
                 TIMER_CLOCK => {

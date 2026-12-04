@@ -136,6 +136,29 @@ impl Canvas {
         };
     }
 
+    /// A rounded outline of `width` logical pixels.
+    pub fn outline_round(
+        &self,
+        (x, y, w, h): (f32, f32, f32, f32),
+        radius: f32,
+        width: f32,
+        rgb: u32,
+    ) {
+        let shape = D2D1_ROUNDED_RECT {
+            rect: self.rect(x, y, w, h),
+            radiusX: radius * self.scale,
+            radiusY: radius * self.scale,
+        };
+        unsafe {
+            self.target.DrawRoundedRectangle(
+                &shape,
+                self.paint(rgb),
+                width * self.scale,
+                None::<&ID2D1StrokeStyle>,
+            )
+        };
+    }
+
     pub fn fill_rect(&self, (x, y, w, h): (f32, f32, f32, f32), rgb: u32) {
         unsafe {
             self.target

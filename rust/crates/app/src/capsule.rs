@@ -3,7 +3,7 @@
 //!
 //! It appears while Alt is held and the pointer is over a visible taskbar, and stays while the
 //! pointer is over the bar or the capsule. Audio is read when it opens and at most every 2 s.
-//! shortcut: no tooltips and no workspaces segment yet (workspaces come with phase 6).
+//! shortcut: no tooltips.
 
 use crate::bindings::*;
 use crate::gfx::{Align, Surface};
@@ -11,10 +11,11 @@ use crate::win::{self, Rect};
 use std::time::{Duration, Instant};
 use windows_core::GUID;
 
-/// Logical size; segments end at these x positions: settings, focus, power, volume, mic.
-const WIDTH: f32 = 295.0;
+/// Logical size; segments end at these x positions: settings, focus, power, volume, mic,
+/// workspaces.
+const WIDTH: f32 = 344.0;
 const HEIGHT: f32 = 38.0;
-const ENDS: [f32; 5] = [95.0, 146.0, 197.0, 246.0, 295.0];
+const ENDS: [f32; 6] = [95.0, 146.0, 197.0, 246.0, 295.0, 344.0];
 
 /// What a click asks the shell to do.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -23,6 +24,7 @@ pub enum Action {
     Focus,
     Power,
     Sound,
+    Workspaces,
 }
 
 #[derive(Default)]
@@ -155,7 +157,7 @@ impl Capsule {
         };
         surface.draw(bounds, self.scale, 255, |c| {
             c.panel((WIDTH, HEIGHT), 7.0, 0x1F2739, 0x638ABB);
-            for end in &ENDS[..4] {
+            for end in &ENDS[..5] {
                 c.line((end - 0.5, 8.0), (end - 0.5, HEIGHT - 8.0), 0x485E7A);
             }
             if let Some(index) = hover {
@@ -177,8 +179,11 @@ impl Capsule {
             c.text("MIC", cell(4), small, 700, Align::Center, 0xFFFFFF);
             if let Some(muted) = muted {
                 let dot = if muted { 0xF57479 } else { 0x60DCAB };
-                c.ellipse((WIDTH - 8.5, 8.5), 2.5, dot);
+                c.ellipse((ENDS[4] - 8.5, 8.5), 2.5, dot);
             }
+            // Two overlapping windows.
+            c.outline_round((310.0, 10.0, 17.0, 15.0), 2.0, 1.5, 0xE0EEFF);
+            c.outline_round((304.0, 14.0, 17.0, 15.0), 2.0, 1.5, 0xE0EEFF);
         });
     }
 
@@ -223,7 +228,8 @@ impl Capsule {
                         0 => Action::Settings,
                         1 => Action::Focus,
                         2 => Action::Power,
-                        _ => Action::Sound,
+                        3 => Action::Sound,
+                        _ => Action::Workspaces,
                     })
                 }
             },
@@ -330,6 +336,7 @@ mod tests {
         assert_eq!(segment(95.0), 1);
         assert_eq!(segment(200.0), 3);
         assert_eq!(segment(260.0), 4);
-        assert_eq!(segment(400.0), 4);
+        assert_eq!(segment(300.0), 5);
+        assert_eq!(segment(400.0), 5);
     }
 }
