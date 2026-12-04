@@ -852,12 +852,21 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                     // The folder tile owns a click, so Explorer does not open
                     // the anchor app behind it. Right-click stays native.
                     std::weak_ptr<PinnedItem> weak = item;
+                    // The hit area spans the whole button. If the pointer reaches
+                    // TaskListButton itself, Explorer opens its thumbnail preview.
+                    auto hit = Border{};
+                    hit.Background(SolidColorBrush{ winrt::Windows::UI::Color{ 0, 0, 0, 0 } });
+                    Grid::SetRowSpan(hit, 8);
+                    Grid::SetColumnSpan(hit, 8);
+                    hit.Child(badge);
+                    badge = hit;
                     badge.PointerEntered([weak](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args)
                     {
                         // Keep Explorer's anchor-app thumbnail from covering the folder.
                         args.Handled(true);
                         auto current = weak.lock();
                         if (!current || current->stackIndex < 0) return;
+                        ApplyHoverEffect(current, true);
                         if (PrimaryButtonDown())
                         {
                             RememberStackTarget(current);
@@ -907,7 +916,9 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                     {
                         args.Handled(true);
                         auto current = weak.lock();
-                        if (!current || current->stackIndex < 0) return;
+                        if (!current) return;
+                        ApplyHoverEffect(current, false);
+                        if (current->stackIndex < 0) return;
                         if (PrimaryButtonDown())
                         {
                             bool dragging = false;
@@ -970,7 +981,7 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
                         Canvas::SetTop(cell, glyph / 2 ? 18 : 4);
                         canvas.Children().Append(cell);
                     }
-                    badge.Child(canvas);
+                    badge.Child().as<Border>().Child(canvas);
                 }
                 else
                 {
@@ -995,11 +1006,12 @@ static void ApplyPinnedCore(std::shared_ptr<PinnedItem> const& item)
             uint32_t color = identityColors[stack];
             winrt::Windows::UI::Color tint{ 255, static_cast<uint8_t>(color >> 16),
                 static_cast<uint8_t>(color >> 8), static_cast<uint8_t>(color) };
-            badge.Background(winrt::Windows::UI::Xaml::Media::SolidColorBrush{ tint });
+            auto folder = badge.Child().as<winrt::Windows::UI::Xaml::Controls::Border>();
+            folder.Background(winrt::Windows::UI::Xaml::Media::SolidColorBrush{ tint });
             bool light = tint.R * 0.2126 + tint.G * 0.7152 + tint.B * 0.0722 > 143;
             auto foreground = winrt::Windows::UI::Xaml::Media::SolidColorBrush{ light
                 ? winrt::Windows::UI::Color{ 255, 25, 39, 57 } : winrt::Windows::UI::Color{ 255, 255, 255, 255 } };
-            auto canvas = badge.Child().as<winrt::Windows::UI::Xaml::Controls::Canvas>();
+            auto canvas = folder.Child().as<winrt::Windows::UI::Xaml::Controls::Canvas>();
             for (int glyph = 0; glyph < 4; glyph++)
             {
                 auto cell = canvas.Children().GetAt(glyph).as<winrt::Windows::UI::Xaml::Controls::Border>();
