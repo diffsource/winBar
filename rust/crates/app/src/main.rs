@@ -591,7 +591,14 @@ fn language(setting: &str) -> Language {
         "Schwiizerdütsch" | "Swiss German" => Language::Swiss,
         "简体中文" | "Chinese (Simplified)" | "zh-CN" => Language::Chinese,
         "System" if unsafe { GetUserDefaultUILanguage() } & 0x3FF == 0x07 => Language::German,
-        "System" if matches!(unsafe { GetUserDefaultUILanguage() }, 0x0004 | 0x0804 | 0x1004) => Language::Chinese,
+        "System"
+            if matches!(
+                unsafe { GetUserDefaultUILanguage() },
+                0x0004 | 0x0804 | 0x1004
+            ) =>
+        {
+            Language::Chinese
+        }
         _ => Language::English,
     }
 }

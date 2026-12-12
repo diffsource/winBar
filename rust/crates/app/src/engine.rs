@@ -813,8 +813,7 @@ impl Engine {
             .collect();
         self.capsule.update(!s.hide_taskbar, alt, &visible, label);
         self.clock.hover(pointer, bars);
-        self.media
-            .update(bars, pointer, lang);
+        self.media.update(bars, pointer, lang);
         if self.popup.as_mut().is_some_and(|p| p.expired(pointer)) {
             self.popup = None;
         }

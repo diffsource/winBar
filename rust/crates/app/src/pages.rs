@@ -867,7 +867,13 @@ impl Page<'_> {
 
     fn behavior(&self) -> Vec<Row> {
         let s = &self.e.store.settings;
-        let languages = ["English", "Deutsch", "Schwiizerdütsch", "简体中文", "System"];
+        let languages = [
+            "English",
+            "Deutsch",
+            "Schwiizerdütsch",
+            "简体中文",
+            "System",
+        ];
         let index = languages
             .iter()
             .position(|l| *l == s.language.trim())

@@ -5,8 +5,8 @@
 //! Its events post `WM_MEDIA` to the shell with a fresh snapshot; the shell thread only draws.
 //! shortcut: no cover art (the card shows a note symbol) and seeking is by click, not drag.
 
-use crate::bindings::*;
 use crate::Language;
+use crate::bindings::*;
 use crate::gfx::{Align, Surface, dpi_scale};
 use crate::win::{Rect, Taskbar};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -131,7 +131,9 @@ impl Media {
 
     /// Places and paints the rail on the primary horizontal taskbar; `pointer` drives the card.
     pub fn update(&mut self, bars: &[Taskbar], pointer: (i32, i32), language: Language) {
-        if self.language != language { self.card_drawn = None; }
+        if self.language != language {
+            self.card_drawn = None;
+        }
         self.language = language;
         let Some(snapshot) = self
             .snapshot()
@@ -232,7 +234,8 @@ impl Media {
                 Language::German | Language::Swiss => "Wiedergabe",
                 Language::Chinese => "正在播放",
                 Language::English => "Now playing",
-            }.to_string()
+            }
+            .to_string()
         } else {
             snapshot.title.clone()
         };

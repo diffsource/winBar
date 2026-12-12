@@ -4,10 +4,10 @@
 //! The pill repaints only when the minute, its place or its layout change. The card needs the
 //! pointer, so the shell polls it while a pill with card content is shown.
 
+use crate::Language;
 use crate::bindings::*;
 use crate::gfx::{Align, Surface, dpi_scale};
 use crate::win::{self, Rect, Taskbar};
-use crate::Language;
 use std::collections::HashMap;
 
 /// What one taskbar's clock should show.
@@ -92,7 +92,9 @@ fn hhmm(t: &SYSTEMTIME) -> String {
 pub fn date_text(t: &SYSTEMTIME, language: Language) -> String {
     let day = usize::from(t.wDayOfWeek) % 7;
     match language {
-        Language::German | Language::Swiss => format!("{}, {:02}.{:02}.", DAYS_DE[day], t.wDay, t.wMonth),
+        Language::German | Language::Swiss => {
+            format!("{}, {:02}.{:02}.", DAYS_DE[day], t.wDay, t.wMonth)
+        }
         Language::Chinese => format!("{} {}月{}日", DAYS_ZH[day], t.wMonth, t.wDay),
         Language::English => format!("{} {}/{}", DAYS_EN[day], t.wMonth, t.wDay),
     }
@@ -148,7 +150,8 @@ fn battery(language: Language) -> Option<(String, String)> {
             Language::German | Language::Swiss => "Lädt",
             Language::Chinese => "充电中",
             Language::English => "Charging",
-        }.to_string()
+        }
+        .to_string()
     } else if status.BatteryLifeTime != u32::MAX && status.BatteryLifeTime > 0 {
         let seconds = status.BatteryLifeTime;
         match language {
@@ -160,7 +163,8 @@ fn battery(language: Language) -> Option<(String, String)> {
             Language::German | Language::Swiss => "Akku",
             Language::Chinese => "电池",
             Language::English => "Battery",
-        }.to_string()
+        }
+        .to_string()
     };
     Some((detail, format!("{percent}%")))
 }
@@ -191,7 +195,9 @@ impl Clock {
     ) {
         if self.language != language {
             self.card_drawn = None;
-            for pill in self.pills.values_mut() { pill.drawn = None; }
+            for pill in self.pills.values_mut() {
+                pill.drawn = None;
+            }
         }
         self.language = language;
         if self.world != world {
@@ -332,7 +338,8 @@ impl Clock {
                     Language::German | Language::Swiss => "Hier",
                     Language::Chinese => "本地",
                     Language::English => "Here",
-                }.to_string(),
+                }
+                .to_string(),
                 hhmm(&now()),
             ),
         );
