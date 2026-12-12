@@ -603,18 +603,6 @@ fn language(setting: &str) -> Language {
     }
 }
 
-#[cfg(test)]
-mod language_tests {
-    use super::*;
-
-    #[test]
-    fn simplified_chinese_is_explicit_and_unknown_languages_fall_back() {
-        assert!(matches!(language("简体中文"), Language::Chinese));
-        assert!(matches!(language("zh-CN"), Language::Chinese));
-        assert!(matches!(language("unknown"), Language::English));
-    }
-}
-
 fn t(
     language: Language,
     english: &'static str,
@@ -1673,4 +1661,16 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         _ => return None,
     }
     Some(0)
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+
+    #[test]
+    fn simplified_chinese_is_explicit_and_unknown_languages_fall_back() {
+        assert!(matches!(language("简体中文"), Language::Chinese));
+        assert!(matches!(language("zh-CN"), Language::Chinese));
+        assert!(matches!(language("unknown"), Language::English));
+    }
 }
