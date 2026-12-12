@@ -6,6 +6,7 @@
 //! shortcut: no cover art (the card shows a note symbol) and seeking is by click, not drag.
 
 use crate::bindings::*;
+use crate::Language;
 use crate::gfx::{Align, Surface, dpi_scale};
 use crate::win::{Rect, Taskbar};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -60,7 +61,7 @@ pub struct Media {
     card_scale: f32,
     drawn: Option<(Rect, u32, bool)>,
     card_drawn: Option<(Rect, String, String, String, bool, u32)>,
-    german: bool,
+    language: Language,
 }
 
 /// MediaRail's source label: the package name or the EXE name without extension.
@@ -129,8 +130,9 @@ impl Media {
     }
 
     /// Places and paints the rail on the primary horizontal taskbar; `pointer` drives the card.
-    pub fn update(&mut self, bars: &[Taskbar], pointer: (i32, i32), german: bool) {
-        self.german = german;
+    pub fn update(&mut self, bars: &[Taskbar], pointer: (i32, i32), language: Language) {
+        if self.language != language { self.card_drawn = None; }
+        self.language = language;
         let Some(snapshot) = self
             .snapshot()
             .filter(|s| s.duration > 0.0 && s.duration <= 86_400.0)
@@ -226,7 +228,11 @@ impl Media {
             return;
         };
         let title = if snapshot.title.trim().is_empty() {
-            if german { "Wiedergabe" } else { "Now playing" }.to_string()
+            match language {
+                Language::German | Language::Swiss => "Wiedergabe",
+                Language::Chinese => "正在播放",
+                Language::English => "Now playing",
+            }.to_string()
         } else {
             snapshot.title.clone()
         };

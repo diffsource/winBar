@@ -33,6 +33,7 @@ mod ui;
 mod update;
 mod win;
 mod workspace;
+mod zh_cn;
 
 use bindings::*;
 use engine::{Engine, Needs};
@@ -575,19 +576,35 @@ fn tray(shell: HWND, action: u32) {
     let _ = unsafe { Shell_NotifyIconW(action, &mut data) };
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 enum Language {
+    #[default]
     English,
     German,
     Swiss,
+    Chinese,
 }
 
 fn language(setting: &str) -> Language {
     match setting.trim() {
         "Deutsch" | "German" => Language::German,
         "Schwiizerdütsch" | "Swiss German" => Language::Swiss,
+        "简体中文" | "Chinese (Simplified)" | "zh-CN" => Language::Chinese,
         "System" if unsafe { GetUserDefaultUILanguage() } & 0x3FF == 0x07 => Language::German,
+        "System" if matches!(unsafe { GetUserDefaultUILanguage() }, 0x0004 | 0x0804 | 0x1004) => Language::Chinese,
         _ => Language::English,
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+
+    #[test]
+    fn simplified_chinese_is_explicit_and_unknown_languages_fall_back() {
+        assert!(matches!(language("简体中文"), Language::Chinese));
+        assert!(matches!(language("zh-CN"), Language::Chinese));
+        assert!(matches!(language("unknown"), Language::English));
     }
 }
 
@@ -601,6 +618,7 @@ fn t(
         Language::English => english,
         Language::German => german,
         Language::Swiss => swiss,
+        Language::Chinese => zh_cn::text(english),
     }
 }
 
@@ -758,6 +776,7 @@ fn show_menu(shell: HWND) {
                 Language::English => format!("Apply {name}"),
                 Language::German => format!("{name} anwenden"),
                 Language::Swiss => format!("{name} aawände"),
+                Language::Chinese => format!("应用{name}"),
             };
             let grayed = if profiles[slot] { 0 } else { 0x1 };
             add(profile_menu, grayed, MENU_PROFILE_APPLY + slot, &apply);
@@ -768,6 +787,7 @@ fn show_menu(shell: HWND) {
                 Language::English => format!("Save current as {name}"),
                 Language::German => format!("Aktuelle Einstellungen als {name} speichern"),
                 Language::Swiss => format!("Aktuelli Iistellige als {name} speichere"),
+                Language::Chinese => format!("将当前设置保存为{name}"),
             };
             add(profile_menu, 0, MENU_PROFILE_SAVE + slot, &save);
         }
@@ -1111,6 +1131,9 @@ fn launch_stack(slot: usize) {
             ),
             Language::Swiss => {
                 format!("{failed} Apps händ nöd chönne gstartet werde. Prüef d Pfäd im App-Stapel.")
+            }
+            Language::Chinese => {
+                format!("{failed} 个应用无法启动。请检查应用文件夹中的路径。")
             }
         };
         message_box(&text);

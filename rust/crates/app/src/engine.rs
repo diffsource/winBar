@@ -756,14 +756,14 @@ impl Engine {
         alt: bool,
         pointer: (i32, i32),
     ) {
-        let german = crate::language(&s.language) != crate::Language::English;
+        let language = crate::language(&s.language);
         if s.hide_taskbar || self.presentation || !s.any_clock() {
             self.clock.hide_all();
         } else {
             let revealed = self.right_revealed || alt;
             let native = self.native_ready;
             self.clock
-                .update(bars, &s.world_time_zones, german, |bar: &Taskbar| {
+                .update(bars, &s.world_time_zones, language, |bar: &Taskbar| {
                     let layout = s.layout_for(&bar.screen.device);
                     let own = layout.filter(|l| l.clock_enabled);
                     let (wanted, second) = match own {
@@ -814,7 +814,7 @@ impl Engine {
         self.capsule.update(!s.hide_taskbar, alt, &visible, label);
         self.clock.hover(pointer, bars);
         self.media
-            .update(bars, pointer, lang != crate::Language::English);
+            .update(bars, pointer, lang);
         if self.popup.as_mut().is_some_and(|p| p.expired(pointer)) {
             self.popup = None;
         }

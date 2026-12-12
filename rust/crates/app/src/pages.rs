@@ -22,6 +22,7 @@ fn tr(lang: Language, en: &str, de: &str, ch: &str) -> String {
         Language::English => en,
         Language::German => de,
         Language::Swiss => ch,
+        Language::Chinese => crate::zh_cn::text(en),
     }
     .to_string()
 }
@@ -531,6 +532,7 @@ fn pinned_options(lang: Language) -> Vec<String> {
             (Language::German, _) => format!("Erste {n} Symbole"),
             (Language::Swiss, 1) => "Erschts Symbol".into(),
             (Language::Swiss, _) => format!("Erschti {n} Symbol"),
+            (Language::Chinese, _) => format!("前 {n} 个图标"),
         });
     }
     options
@@ -865,7 +867,7 @@ impl Page<'_> {
 
     fn behavior(&self) -> Vec<Row> {
         let s = &self.e.store.settings;
-        let languages = ["English", "Deutsch", "Schwiizerdütsch", "System"];
+        let languages = ["English", "Deutsch", "Schwiizerdütsch", "简体中文", "System"];
         let index = languages
             .iter()
             .position(|l| *l == s.language.trim())
@@ -877,6 +879,7 @@ impl Page<'_> {
                     "English".into(),
                     "Deutsch".into(),
                     "Schwiizerdütsch".into(),
+                    "简体中文".into(),
                     self.l("Same as Windows", "Wie Windows", "Wie Windows"),
                 ],
                 index,

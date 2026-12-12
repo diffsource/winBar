@@ -19,7 +19,7 @@ rules with undo of the automatic scene, workspaces (tray, the capsule's workspac
 when an external monitor connects) and window pairs with undo (tray). Phase 7 is in: a native settings window
 (`ui.rs`, `pages.rs`) with every page of the C# window, the welcome tour as its first page, shared designs (import and
 export, `SharedThemes`), app folder options, the folder shelf list, scene capture and rules, per-monitor layouts,
-workspace capture, shortcut editing and English, German and Swiss German text. It opens from the tray icon (click or
+workspace capture, shortcut editing and English, German, Swiss German and Simplified Chinese text. It opens from the tray icon (click or
 menu), the open-settings shortcut, the capsule and a normal start (not `--tray`). Phase 8 is in: the release updater
 (same asset contract and staging folder as `ReleaseUpdater.cs`, WinHTTP and CNG instead of crates, `tar.exe` to
 unpack) and the Holm installer, both on the Updates page. It also has `--exit` and `--tray`.

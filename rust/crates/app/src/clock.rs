@@ -7,6 +7,7 @@
 use crate::bindings::*;
 use crate::gfx::{Align, Surface, dpi_scale};
 use crate::win::{self, Rect, Taskbar};
+use crate::Language;
 use std::collections::HashMap;
 
 /// What one taskbar's clock should show.
@@ -32,7 +33,7 @@ pub struct Clock {
     card_drawn: Option<(Rect, Vec<(String, String)>)>,
     zones: Vec<(String, Option<DYNAMIC_TIME_ZONE_INFORMATION>)>,
     world: Vec<String>,
-    german: bool,
+    language: Language,
 }
 
 /// DesignClock.VisibleBar: the part of a bar on its screen, or `None` while it is (partly)
@@ -74,6 +75,7 @@ pub fn clock_bounds(bar: Rect, screen: Rect, layout: u32, dpi: f32) -> (Rect, f3
 }
 
 const DAYS_EN: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const DAYS_ZH: [&str; 7] = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 const DAYS_DE: [&str; 7] = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
 
 fn now() -> SYSTEMTIME {
@@ -87,12 +89,12 @@ fn hhmm(t: &SYSTEMTIME) -> String {
 }
 
 /// "ddd, dd.MM." in German, "ddd M/d" in English.
-pub fn date_text(t: &SYSTEMTIME, german: bool) -> String {
+pub fn date_text(t: &SYSTEMTIME, language: Language) -> String {
     let day = usize::from(t.wDayOfWeek) % 7;
-    if german {
-        format!("{}, {:02}.{:02}.", DAYS_DE[day], t.wDay, t.wMonth)
-    } else {
-        format!("{} {}/{}", DAYS_EN[day], t.wMonth, t.wDay)
+    match language {
+        Language::German | Language::Swiss => format!("{}, {:02}.{:02}.", DAYS_DE[day], t.wDay, t.wMonth),
+        Language::Chinese => format!("{} {}月{}日", DAYS_ZH[day], t.wMonth, t.wDay),
+        Language::English => format!("{} {}/{}", DAYS_EN[day], t.wMonth, t.wDay),
     }
 }
 
@@ -135,19 +137,30 @@ fn zone_time(zone: &DYNAMIC_TIME_ZONE_INFORMATION) -> Option<SYSTEMTIME> {
 }
 
 /// Battery row: detail and percent, `None` without a system battery.
-fn battery(german: bool) -> Option<(String, String)> {
+fn battery(language: Language) -> Option<(String, String)> {
     let mut status = SYSTEM_POWER_STATUS::default();
     if !unsafe { GetSystemPowerStatus(&mut status) }.as_bool() || status.BatteryFlag & 128 != 0 {
         return None;
     }
     let percent = u32::from(status.BatteryLifePercent).min(100);
     let detail = if status.ACLineStatus == 1 {
-        if german { "Lädt" } else { "Charging" }.to_string()
+        match language {
+            Language::German | Language::Swiss => "Lädt",
+            Language::Chinese => "充电中",
+            Language::English => "Charging",
+        }.to_string()
     } else if status.BatteryLifeTime != u32::MAX && status.BatteryLifeTime > 0 {
         let seconds = status.BatteryLifeTime;
-        format!("{}h {}m", seconds / 3600, (seconds / 60) % 60)
+        match language {
+            Language::Chinese => format!("{}小时{}分", seconds / 3600, (seconds / 60) % 60),
+            _ => format!("{}h {}m", seconds / 3600, (seconds / 60) % 60),
+        }
     } else {
-        if german { "Akku" } else { "Battery" }.to_string()
+        match language {
+            Language::German | Language::Swiss => "Akku",
+            Language::Chinese => "电池",
+            Language::English => "Battery",
+        }.to_string()
     };
     Some((detail, format!("{percent}%")))
 }
@@ -165,7 +178,7 @@ impl Clock {
                     .pills
                     .values()
                     .any(|p| p.surface.visible && p.zone.is_some())
-                || battery(false).is_some())
+                || battery(Language::English).is_some())
     }
 
     /// Places, repaints or hides the pills. `want` gives each bar's clock.
@@ -173,10 +186,14 @@ impl Clock {
         &mut self,
         bars: &[Taskbar],
         world: &[String],
-        german: bool,
+        language: Language,
         want: impl Fn(&Taskbar) -> Want,
     ) {
-        self.german = german;
+        if self.language != language {
+            self.card_drawn = None;
+            for pill in self.pills.values_mut() { pill.drawn = None; }
+        }
+        self.language = language;
         if self.world != world {
             self.world = world.to_vec();
             self.zones.clear();
@@ -222,7 +239,7 @@ impl Clock {
             pill.scale = scale;
             pill.zone = wanted.second_zone;
             if pill.drawn != Some((bounds, pill.layout, minute)) || !pill.surface.visible {
-                paint_pill(pill, bounds, german);
+                paint_pill(pill, bounds, language);
             }
         }
         self.pills
@@ -234,10 +251,10 @@ impl Clock {
 
     /// Minute tick: repaint every shown pill.
     pub fn tick(&mut self) {
-        let german = self.german;
+        let language = self.language;
         for pill in self.pills.values_mut().filter(|p| p.surface.visible) {
             let bounds = pill.surface.bounds;
-            paint_pill(pill, bounds, german);
+            paint_pill(pill, bounds, language);
         }
         self.card_drawn = None;
     }
@@ -283,7 +300,7 @@ impl Clock {
             self.hide_card();
             return;
         };
-        let german = self.german;
+        let language = self.language;
         let mut rows: Vec<(String, String)> = Vec::new();
         let mut ids: Vec<String> = second.into_iter().collect();
         for id in &self.world {
@@ -303,7 +320,7 @@ impl Clock {
                 rows.push((win::from_wide(&zone.StandardName), hhmm(&time)));
             }
         }
-        let battery = battery(german);
+        let battery = battery(language);
         if rows.is_empty() && battery.is_none() {
             self.hide_card();
             return;
@@ -311,7 +328,11 @@ impl Clock {
         rows.insert(
             0,
             (
-                if german { "Hier" } else { "Here" }.to_string(),
+                match language {
+                    Language::German | Language::Swiss => "Hier",
+                    Language::Chinese => "本地",
+                    Language::English => "Here",
+                }.to_string(),
                 hhmm(&now()),
             ),
         );
@@ -351,7 +372,11 @@ impl Clock {
         let Some(card) = self.card.as_mut() else {
             return;
         };
-        let heading = if german { "WELTZEIT" } else { "WORLD TIME" };
+        let heading = match language {
+            Language::German | Language::Swiss => "WELTZEIT",
+            Language::Chinese => "世界时间",
+            Language::English => "WORLD TIME",
+        };
         card.draw(bounds, scale, 250, |c| {
             c.panel((250.0, base_h), 8.0, 0x1B2536, 0x5E779A);
             c.text(
@@ -389,7 +414,7 @@ impl Clock {
     }
 }
 
-fn paint_pill(pill: &mut Pill, bounds: Rect, german: bool) {
+fn paint_pill(pill: &mut Pill, bounds: Rect, language: Language) {
     let time = now();
     let layout = pill.layout;
     let (w, h) = if layout == 1 {
@@ -398,7 +423,7 @@ fn paint_pill(pill: &mut Pill, bounds: Rect, german: bool) {
         (108.0, 40.0)
     };
     let clock = hhmm(&time);
-    let date = date_text(&time, german);
+    let date = date_text(&time, language);
     pill.surface.draw(bounds, pill.scale, 255, |c| {
         c.panel((w, h), 6.0, 0x1A2233, 0x4B6A99);
         let area = if layout == 1 {
@@ -470,7 +495,8 @@ mod tests {
             wDay: 4,
             ..Default::default()
         };
-        assert_eq!(date_text(&t, true), "Fr, 04.12.");
-        assert_eq!(date_text(&t, false), "Fri 12/4");
+        assert_eq!(date_text(&t, Language::German), "Fr, 04.12.");
+        assert_eq!(date_text(&t, Language::English), "Fri 12/4");
+        assert_eq!(date_text(&t, Language::Chinese), "周五 12月4日");
     }
 }
