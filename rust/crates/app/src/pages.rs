@@ -2555,20 +2555,26 @@ impl Page<'_> {
 fn start_holm(lang: Language) {
     if crate::holm::is_installed() {
         if !crate::holm::launch() {
-            crate::holm::set_status(lang, tr(
+            crate::holm::set_status(
                 lang,
-                "Holm could not be started.",
-                "Holm konnte nicht gestartet werden.",
-                "Holm het nöd chöne gstartet wärde.",
-            ));
+                tr(
+                    lang,
+                    "Holm could not be started.",
+                    "Holm konnte nicht gestartet werden.",
+                    "Holm het nöd chöne gstartet wärde.",
+                ),
+            );
         }
     } else if crate::holm::any_running() {
-        crate::holm::set_status(lang, tr(
+        crate::holm::set_status(
             lang,
-            "Holm is already running on this PC, for example from the Microsoft Store. Use that copy.",
-            "Holm läuft bereits auf diesem PC, zum Beispiel aus dem Microsoft Store. Nutze diese Installation.",
-            "Holm lauft scho uf dem PC, zum Bispiel us em Microsoft Store. Nimm die Installation.",
-        ));
+            tr(
+                lang,
+                "Holm is already running on this PC, for example from the Microsoft Store. Use that copy.",
+                "Holm läuft bereits auf diesem PC, zum Beispiel aus dem Microsoft Store. Nutze diese Installation.",
+                "Holm lauft scho uf dem PC, zum Bispiel us em Microsoft Store. Nimm die Installation.",
+            ),
+        );
     } else {
         crate::holm::find_latest(lang);
     }
@@ -2611,12 +2617,15 @@ pub fn confirm_holm(release: crate::holm::Release, lang: Language) {
 pub fn holm_installed(lang: Language) {
     let label = crate::holm::is_installed();
     if label && crate::holm::launch() {
-        crate::holm::set_status(lang, tr(
+        crate::holm::set_status(
             lang,
-            "Holm is installed and running. Hover over the notch at the top of the screen to open it.",
-            "Holm ist installiert und läuft. Fahre mit der Maus über die Notch oben am Bildschirm, um sie zu öffnen.",
-            "Holm isch installiert und lauft. Fahr mit de Muus über d Notch obe am Bildschirm, zum sie z öffne.",
-        ));
+            tr(
+                lang,
+                "Holm is installed and running. Hover over the notch at the top of the screen to open it.",
+                "Holm ist installiert und läuft. Fahre mit der Maus über die Notch oben am Bildschirm, um sie zu öffnen.",
+                "Holm isch installiert und lauft. Fahr mit de Muus über d Notch obe am Bildschirm, zum sie z öffne.",
+            ),
+        );
     }
 }
 

@@ -5,10 +5,10 @@
 //! pointer is over the bar or the capsule. Audio is read when it opens and at most every 2 s.
 //! shortcut: no tooltips.
 
+use crate::Language;
 use crate::bindings::*;
 use crate::gfx::{Align, Surface};
 use crate::win::{self, Rect};
-use crate::Language;
 use std::time::{Duration, Instant};
 use windows_core::GUID;
 

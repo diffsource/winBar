@@ -41,7 +41,13 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 pub fn status(lang: Language) -> String {
     STATUS
         .lock()
-        .map(|s| if s.0 == lang { s.1.clone() } else { String::new() })
+        .map(|s| {
+            if s.0 == lang {
+                s.1.clone()
+            } else {
+                String::new()
+            }
+        })
         .unwrap_or_default()
 }
 
@@ -141,11 +147,14 @@ pub fn find_latest(lang: Language) {
         return;
     }
     let t = move |en: &str, de: &str, ch: &str| crate::pages::text(lang, en, de, ch);
-    set_status(lang, t(
-        "Checking Holm's latest release…",
-        "Suche das neueste Holm-Release…",
-        "Sueche s neuschte Holm-Release…",
-    ));
+    set_status(
+        lang,
+        t(
+            "Checking Holm's latest release…",
+            "Suche das neueste Holm-Release…",
+            "Sueche s neuschte Holm-Release…",
+        ),
+    );
     std::thread::spawn(move || {
         match latest() {
             Ok(release) => {
@@ -156,13 +165,16 @@ pub fn find_latest(lang: Language) {
                 notify(1);
                 return;
             }
-            Err(error) => set_status(lang, crate::pages::text_dynamic(
+            Err(error) => set_status(
                 lang,
-                &format!("Holm could not be installed: {error}"),
-                &format!("Holm konnte nicht installiert werden: {error}"),
-                &format!("Holm het nöd chöne installiert wärde: {error}"),
-                &format!("无法安装 Holm：{}", crate::zh_cn::error(&error)),
-            )),
+                crate::pages::text_dynamic(
+                    lang,
+                    &format!("Holm could not be installed: {error}"),
+                    &format!("Holm konnte nicht installiert werden: {error}"),
+                    &format!("Holm het nöd chöne installiert wärde: {error}"),
+                    &format!("无法安装 Holm：{}", crate::zh_cn::error(&error)),
+                ),
+            ),
         }
         BUSY.store(false, Ordering::Release);
     });
@@ -221,13 +233,16 @@ pub fn install(release: Release, lang: Language) {
                 notify(2);
                 return;
             }
-            Err(error) => set_status(lang, crate::pages::text_dynamic(
+            Err(error) => set_status(
                 lang,
-                &format!("Holm could not be installed: {error}"),
-                &format!("Holm konnte nicht installiert werden: {error}"),
-                &format!("Holm het nöd chöne installiert wärde: {error}"),
-                &format!("无法安装 Holm：{}", crate::zh_cn::error(&error)),
-            )),
+                crate::pages::text_dynamic(
+                    lang,
+                    &format!("Holm could not be installed: {error}"),
+                    &format!("Holm konnte nicht installiert werden: {error}"),
+                    &format!("Holm het nöd chöne installiert wärde: {error}"),
+                    &format!("无法安装 Holm：{}", crate::zh_cn::error(&error)),
+                ),
+            ),
         }
         BUSY.store(false, Ordering::Release);
     });
@@ -259,17 +274,20 @@ fn download(release: &Release, lang: Language) -> Result<(), String> {
                 .map_or(-1, |e| (total * 100 / e).min(100) as i64);
             if percent != last {
                 last = percent;
-                set_status(lang, if percent < 0 {
-                    crate::pages::text(lang, "Downloading Holm…", "Lade Holm…", "Lad Holm…")
-                } else {
-                    crate::pages::text_dynamic(
-                        lang,
-                        &format!("Downloading Holm… {percent} %"),
-                        &format!("Lade Holm… {percent} %"),
-                        &format!("Lad Holm… {percent} %"),
-                        &format!("正在下载 Holm… {percent}%"),
-                    )
-                });
+                set_status(
+                    lang,
+                    if percent < 0 {
+                        crate::pages::text(lang, "Downloading Holm…", "Lade Holm…", "Lad Holm…")
+                    } else {
+                        crate::pages::text_dynamic(
+                            lang,
+                            &format!("Downloading Holm… {percent} %"),
+                            &format!("Lade Holm… {percent} %"),
+                            &format!("Lad Holm… {percent} %"),
+                            &format!("正在下载 Holm… {percent}%"),
+                        )
+                    },
+                );
             }
             Ok(())
         })?;

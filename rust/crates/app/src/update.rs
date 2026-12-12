@@ -26,7 +26,13 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 pub fn status(lang: Language) -> String {
     STATUS
         .lock()
-        .map(|s| if s.0 == lang { s.1.clone() } else { String::new() })
+        .map(|s| {
+            if s.0 == lang {
+                s.1.clone()
+            } else {
+                String::new()
+            }
+        })
         .unwrap_or_default()
 }
 
@@ -136,22 +142,25 @@ pub fn check(manual: bool, lang: Language) {
         let result = check_now(lang);
         let staged = matches!(result, Ok(true));
         if let Err(error) = result {
-            report(lang, if manual {
-                crate::pages::text_dynamic(
-                    lang,
-                    &format!("Update check failed: {error}"),
-                    &format!("Update-Prüfung fehlgeschlagen: {error}"),
-                    &format!("Update-Prüefig het nöd klappt: {error}"),
-                    &format!("检查更新失败：{}", crate::zh_cn::error(&error)),
-                )
-            } else {
-                crate::pages::text(
-                    lang,
-                    "Could not check for updates. Try again later.",
-                    "Update-Prüfung nicht möglich. Später erneut.",
-                    "Update-Prüefig nöd möglich. Spöter nomal.",
-                )
-            });
+            report(
+                lang,
+                if manual {
+                    crate::pages::text_dynamic(
+                        lang,
+                        &format!("Update check failed: {error}"),
+                        &format!("Update-Prüfung fehlgeschlagen: {error}"),
+                        &format!("Update-Prüefig het nöd klappt: {error}"),
+                        &format!("检查更新失败：{}", crate::zh_cn::error(&error)),
+                    )
+                } else {
+                    crate::pages::text(
+                        lang,
+                        "Could not check for updates. Try again later.",
+                        "Update-Prüfung nicht möglich. Später erneut.",
+                        "Update-Prüefig nöd möglich. Spöter nomal.",
+                    )
+                },
+            );
         }
         BUSY.store(false, Ordering::Release);
         notify(usize::from(staged), isize::from(manual));
@@ -161,11 +170,14 @@ pub fn check(manual: bool, lang: Language) {
 /// One check. Ok(true) when an update waits in the staging folder.
 fn check_now(lang: Language) -> Result<bool, String> {
     let t = |en: &str, de: &str, ch: &str| crate::pages::text(lang, en, de, ch);
-    report(lang, t(
-        "Checking GitHub releases…",
-        "Suche nach GitHub-Releases…",
-        "Sueche nach GitHub-Releases…",
-    ));
+    report(
+        lang,
+        t(
+            "Checking GitHub releases…",
+            "Suche nach GitHub-Releases…",
+            "Sueche nach GitHub-Releases…",
+        ),
+    );
     let release = net::get_json(API, 1024 * 1024)?;
     let tag = release["tag_name"].as_str().unwrap_or_default();
     let version = net::parse_version(tag).ok_or("Invalid release version.")?;
@@ -173,13 +185,16 @@ fn check_now(lang: Language) -> Result<bool, String> {
     let prerelease = release["prerelease"].as_bool().ok_or("Invalid release.")?;
     if draft || prerelease || version <= current() {
         let now = label(current());
-        report(lang, crate::pages::text_dynamic(
+        report(
             lang,
-            &format!("Up to date · {now}"),
-            &format!("Aktuell · {now}"),
-            &format!("Aktuell · {now}"),
-            &format!("已是最新版本 · {now}"),
-        ));
+            crate::pages::text_dynamic(
+                lang,
+                &format!("Up to date · {now}"),
+                &format!("Aktuell · {now}"),
+                &format!("Aktuell · {now}"),
+                &format!("已是最新版本 · {now}"),
+            ),
+        );
         return Ok(false);
     }
     if let Some((staged, folder)) = read_ready()
@@ -187,13 +202,16 @@ fn check_now(lang: Language) -> Result<bool, String> {
     {
         if staged_ok(staged, &folder) {
             let name = label(staged);
-            report(lang, crate::pages::text_dynamic(
+            report(
                 lang,
-                &format!("Update {name} is ready."),
-                &format!("Update {name} ist bereit."),
-                &format!("Update {name} isch parat."),
-                &format!("更新 {name} 已准备就绪。"),
-            ));
+                crate::pages::text_dynamic(
+                    lang,
+                    &format!("Update {name} is ready."),
+                    &format!("Update {name} ist bereit."),
+                    &format!("Update {name} isch parat."),
+                    &format!("更新 {name} 已准备就绪。"),
+                ),
+            );
             return Ok(true);
         }
         // Damaged since staging: forget it and download again below.
@@ -215,13 +233,16 @@ fn check_now(lang: Language) -> Result<bool, String> {
         return Err("Release asset cannot be verified.".into());
     };
     let name = label(version);
-    report(lang, crate::pages::text_dynamic(
+    report(
         lang,
-        &format!("Downloading {name} in the background…"),
-        &format!("Lade {name} im Hintergrund…"),
-        &format!("Lad {name} im Hintergrund…"),
-        &format!("正在后台下载 {name}…"),
-    ));
+        crate::pages::text_dynamic(
+            lang,
+            &format!("Downloading {name} in the background…"),
+            &format!("Lade {name} im Hintergrund…"),
+            &format!("Lad {name} im Hintergrund…"),
+            &format!("正在后台下载 {name}…"),
+        ),
+    );
     let folder = format!("{name}-{}", settings::guid_key(&settings::new_guid()));
     let directory = root().join(&folder);
     std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
@@ -234,13 +255,16 @@ fn check_now(lang: Language) -> Result<bool, String> {
     let ready = serde_json::json!({ "Version": name, "Folder": folder });
     std::fs::write(&marker, ready.to_string()).map_err(|e| e.to_string())?;
     std::fs::rename(&marker, root().join("ready.json")).map_err(|e| e.to_string())?;
-    report(lang, crate::pages::text_dynamic(
+    report(
         lang,
-        &format!("Update {name} is ready."),
-        &format!("Update {name} ist bereit."),
-        &format!("Update {name} isch parat."),
-        &format!("更新 {name} 已准备就绪。"),
-    ));
+        crate::pages::text_dynamic(
+            lang,
+            &format!("Update {name} is ready."),
+            &format!("Update {name} ist bereit."),
+            &format!("Update {name} isch parat."),
+            &format!("更新 {name} 已准备就绪。"),
+        ),
+    );
     Ok(true)
 }
 

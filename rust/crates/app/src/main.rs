@@ -762,7 +762,12 @@ fn show_menu(shell: HWND) {
         );
         let focus = CreatePopupMenu();
         for (i, minutes) in FOCUS_MINUTES.iter().enumerate() {
-            add(focus, 0, MENU_FOCUS + i, &focus_minutes_label(lang, *minutes));
+            add(
+                focus,
+                0,
+                MENU_FOCUS + i,
+                &focus_minutes_label(lang, *minutes),
+            );
         }
         add(
             focus,
@@ -1165,7 +1170,12 @@ fn capsule_action(shell: HWND, action: capsule::Action) {
                 ENGINE.with_borrow(|e| e.as_ref().is_some_and(|e| e.focus_until.is_some()));
             let menu = unsafe { CreatePopupMenu() };
             for (i, minutes) in FOCUS_MINUTES.iter().enumerate() {
-                add_item(menu, 0, MENU_FOCUS + i, &focus_minutes_label(lang, *minutes));
+                add_item(
+                    menu,
+                    0,
+                    MENU_FOCUS + i,
+                    &focus_minutes_label(lang, *minutes),
+                );
             }
             add_item(
                 menu,
