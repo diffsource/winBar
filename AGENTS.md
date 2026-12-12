@@ -54,27 +54,27 @@ Rules:
 
 ## Build
 
-Since v1.17.0 the shipped app is the Rust build in `rust/` (see below). Keep both output files together.
-
-The C# build stays buildable as a fallback until one Rust release has gone out without problems:
-
-```powershell
-dotnet publish -c Release -o publish -p:PublishSingleFile=true --self-contained false
-```
-Needs the .NET 10 SDK and MSVC x64 (for `tap\TaskbarTap.dll`).
+The only app and Explorer helper are the Rust projects in `rust/`. Keep the resulting
+`TaskbarTweaker.exe` and `TaskbarTap.dll` together. The old C# app and C++ helper sources were
+retired after Rust became the release build in v1.17.0. The Rust app has no .NET runtime dependency.
 
 ## Test
 
 ```powershell
-dotnet test tests\winBar.Tests.csproj -c Release
+python localization/check.py
+cd rust
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build --workspace
+cargo test --workspace
+cargo build --release --workspace
 ```
-Run before every release; CI runs it on every push. The tests cover settings loading, themes, app stacks, shortcuts,
-scene rules, tray modes and translations. New German UI text fails the test until it also has a Swiss German line in
-`SwissGermanTranslations.cs`.
+CI runs these checks on every push. Keep historical `tests/fixtures/*.json` files: the Rust
+settings tests use them to verify compatibility with settings saved by older releases.
 
 ## Rust build (shipped since v1.17.0)
 
-`rust/` holds a Rust rebuild of the core: taskbar styles, tray visibility, pinned hiding, themes and
+`rust/` holds the app and Explorer helper: taskbar styles, tray visibility, pinned hiding, themes and
 `MonitorLayouts`, motion, hotkeys, hidden apps, profiles, the styled clock, the Alt capsule, the media rail, app folders
 the folder shelf, scenes, scene rules and workspaces, with a native settings window, driven by the same
 `settings.json`, with its own updater. It is the shipped app since v1.17.0. Read `rust/AGENTS.md` before changing
@@ -92,9 +92,9 @@ cargo test --workspace         # run `cargo build --workspace` first: the DLL sm
   and version resource).
 - Windows API bindings are generated. To use a new API, add its name to `rust/crates/gen/app.txt` or `tap.txt`
   and run `cargo run -p gen`; commit the regenerated `bindings.rs`. CI fails when they are out of date.
-- Only one winBar runs at a time, either build. `--exit` from either build stops the other one.
-- The Rust DLL (`TaskbarTweakerTapR1`) stays inactive in an Explorer that already has the C++ DLL loaded. To test
-  it, Explorer must restart, which closes all File Explorer windows: ask the user first.
+- Only one winBar runs at a time. `--exit` stops it cleanly.
+- The Rust DLL (`TaskbarTweakerTapR1`) stays inactive in an Explorer that still has an older C++ DLL loaded.
+  To test the Rust DLL in that situation, Explorer must restart, which closes File Explorer windows: ask the user first.
 - `bench\measure.ps1` records memory and CPU of the running build and Explorer to `bench\results.jsonl`.
 
 ## settings.json fields
@@ -131,9 +131,9 @@ Integers unless noted. Defaults in brackets.
 | `HiddenPrograms` (string[]) | Full EXE paths whose taskbar buttons are hidden |
 | `PresentationHiddenPrograms` (string[]) | Full EXE paths hidden only in presentation mode (Ctrl+Alt+P) |
 | `FolderStackPaths` (string[]) | Up to 20 folders for the folder shelf (Ctrl+Alt+O) |
-| `Shortcuts` (object) | Five winBar actions. Each `HotkeyChord` stores `Modifiers` (3 Ctrl+Alt, 5 Ctrl+Shift, 6 Alt+Shift) and `Key` (A–Z, 0–9, F1–F12); combinations must be unique, and Ctrl+Alt+F1–F12 are reserved for app folders. An invalid set resets all five to defaults. See `ShortcutConfig.cs`. |
+| `Shortcuts` (object) | Five winBar actions. Each `HotkeyChord` stores `Modifiers` (3 Ctrl+Alt, 5 Ctrl+Shift, 6 Alt+Shift) and `Key` (A–Z, 0–9, F1–F12); combinations must be unique, and Ctrl+Alt+F1–F12 are reserved for app folders. An invalid set resets all five to defaults. See `rust/crates/app/src/settings.rs`. |
 | `AutoUpdates` (bool) [true] | Background updates from GitHub releases |
-| `Language` (string) | `"English"`, `"Deutsch"`, `"Schwiizerdütsch"` (Swiss German dialect, see `SwissGermanTranslations.cs`) or `"System"` |
+| `Language` (string) | `"English"`, `"Deutsch"`, `"Schwiizerdütsch"`, `"简体中文"` or `"System"`; System follows German and Simplified Chinese Windows languages, otherwise English |
 | `WelcomeSeen` (bool) | Set true to skip the welcome tour |
 
 Ready-made themes set `Style`, `Color`, `AutoContrast`, `ContextStyle`, `MaximizedStyle` together. Also set `AppAccent` to false.
@@ -146,9 +146,8 @@ Ready-made themes set `Style`, `Color`, `AutoContrast`, `ContextStyle`, `Maximiz
 | Adaptive | 3 | `A02A405A` / -1607843750 | true | true | 2 |
 | Clarity | 5 | `241C3047` / 605827143 | false | false | 2 |
 
-Complex objects: for `AppStacks`, `Scenes`, `SceneRules`, `Workspaces`, `MonitorLayouts` and `Profiles`, read the class
-in `AppStackConfig.cs`, `SceneSnapshot.cs`, `SceneRule.cs`, `WorkspaceScenes.cs`, `MonitorLayout.cs` and `Program.cs`
-(`SavedProfile`) before editing. For things like window positions, prefer to let the user capture them in the UI.
+Complex objects: for `AppStacks`, `Scenes`, `SceneRules`, `Workspaces`, `MonitorLayouts` and `Profiles`, read
+`rust/crates/app/src/settings.rs` before editing. For window positions, prefer to let the user capture them in the UI.
 
 ## Windows taskbar options (registry, not settings.json)
 

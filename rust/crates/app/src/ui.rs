@@ -1,6 +1,6 @@
-//! The settings window (Program.cs settings pages, SettingsShell.cs): a page list on the left and
+//! The settings window: a page list on the left and
 //! native controls on the right, so keyboard navigation and screen readers work as in any Windows
-//! dialog. They are painted in the C# build's look (Ui.cs): a navy sidebar, white section cards,
+//! dialog. It has a navy sidebar, white section cards,
 //! switches for checkboxes and rounded buttons. A page is rebuilt from `pages::build` after every change, which keeps enabled states,
 //! lists and texts current without per-control bookkeeping. Nothing here runs while it is closed.
 

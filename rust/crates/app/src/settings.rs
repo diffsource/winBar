@@ -2176,7 +2176,7 @@ mod tests {
         assert_eq!(hidden_mask(&[0, ALT_ONLY, 0, 0], true, false), 0);
     }
 
-    /// Counterpart of tests/RustCompatTests.cs: a file written by the C# build, after a Rust theme change.
+    /// Settings created by a legacy C# release still survive a Rust theme change.
     #[test]
     fn csharp_settings_survive_a_rust_save() {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures");
@@ -2201,9 +2201,9 @@ mod tests {
     }
 
     /// fixtures/rust-profile.json: the C# defaults saved as the work profile and applied again.
-    /// RustCompatTests checks that the C# build reads it back unchanged.
+    /// Preserve the serialized profile form used by legacy C# releases.
     #[test]
-    fn csharp_loads_a_rust_profile() {
+    fn rust_profile_matches_legacy_fixture() {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures");
         let dir =
             std::env::temp_dir().join(format!("winbar-profile-compat-{}", std::process::id()));

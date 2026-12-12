@@ -811,7 +811,7 @@ impl Engine {
             .iter()
             .filter_map(|b| clock::visible_bar(b.bounds, b.screen.bounds))
             .collect();
-        self.capsule.update(!s.hide_taskbar, alt, &visible, label);
+        self.capsule.update(!s.hide_taskbar, alt, &visible, label, lang);
         self.clock.hover(pointer, bars);
         self.media.update(bars, pointer, lang);
         if self.popup.as_mut().is_some_and(|p| p.expired(pointer)) {

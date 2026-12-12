@@ -2,11 +2,5 @@ bin/
 obj/
 publish/
 *.zip
-# Built from tap/TaskbarTap.cpp by tap/build.cmd
-tap/*.dll
-tap/*.obj
-tap/*.lib
-tap/*.exp
-
-# Rust core (rust/), built with cargo
+# Rust workspace output
 rust/target/

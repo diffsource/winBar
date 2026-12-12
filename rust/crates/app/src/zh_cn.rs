@@ -12,6 +12,16 @@ pub fn text(english: &str) -> &str {
     STRINGS.get(english).map_or(english, String::as_str)
 }
 
+/// Keep unknown Windows errors verbatim so a user can still report the diagnostic.
+pub fn error(english: &str) -> String {
+    let translated = text(english);
+    if translated == english {
+        format!("系统错误（{english}）")
+    } else {
+        translated.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -27,5 +37,23 @@ mod tests {
         let names = crate::pages::names(crate::Language::Chinese);
         assert_eq!(names.len(), 14);
         assert_eq!(names[12], "操作");
+    }
+
+    #[test]
+    fn dynamic_status_keeps_inserted_values_and_translates_known_errors() {
+        let version = "v1.18.0";
+        let english = format!("Update {version} is ready.");
+        let chinese = format!("更新 {version} 已准备就绪。");
+        assert_eq!(
+            crate::pages::text_dynamic(
+                crate::Language::Chinese,
+                &english,
+                &english,
+                &english,
+                &chinese,
+            ),
+            chinese
+        );
+        assert_eq!(error("Release ZIP is missing."), "缺少更新压缩包。");
     }
 }

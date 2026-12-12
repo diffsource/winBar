@@ -1,6 +1,5 @@
 //! App stacks (taskbar folders): which pinned buttons fold into a stack and the folder tile on
-//! the anchor. Port of `SanitizeSpans`, `StackForPosition`, the stack part of `ApplyPinnedCore`
-//! and the badge it builds in tap/TaskbarTap.cpp. The XAML functions run on the button's UI thread.
+//! the anchor. The XAML functions run on the button's UI thread.
 
 use crate::bindings::Windows::UI::Color;
 use crate::bindings::Windows::UI::Xaml::Controls::{Border, Canvas, Grid, Panel, TextBlock};

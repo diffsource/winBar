@@ -1,5 +1,5 @@
 //! TaskbarTap.dll: XAML diagnostics TAP that TaskbarTweaker loads into explorer.exe through
-//! `InitializeXamlDiagnosticsEx`. Rust port of the core of tap/TaskbarTap.cpp: it fades or
+//! `InitializeXamlDiagnosticsEx`. It fades or
 //! re-tints the taskbar background, collapses tray parts, hides pinned-only buttons and folds
 //! app stacks.
 //!

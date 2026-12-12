@@ -1,4 +1,4 @@
-//! Taskbar XAML elements we track and change. Port of the core parts of tap/TaskbarTap.cpp.
+//! Taskbar XAML elements we track and change.
 //!
 //! Threading: each tracked element lives on its XAML UI thread and is only touched there,
 //! through its `DispatcherQueue`. `STATE` holds configuration and the tracked lists; it is never

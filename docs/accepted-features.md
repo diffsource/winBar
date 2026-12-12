@@ -1,6 +1,6 @@
 # Accepted feature checklist
 
-This tracks the large set of ideas accepted for winBar. “Shipped” means the implementation is in a published release. “Partial” names the behavior that is still missing. A shipped feature can still carry a specific interaction-testing caveat.
+This is the historical feature checklist from before the Rust-only source switch. Its “Shipped” and “Partial” labels describe earlier releases and are not a current Rust parity claim. Check the current [README](../README.md) and Rust source for supported behavior; in particular, the Rust folder popup does not yet include search, drag-out, or live window thumbnails.
 
 | # | Idea | Status |
 | --- | --- | --- |

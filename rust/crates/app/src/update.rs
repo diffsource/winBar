@@ -1,8 +1,8 @@
-//! Release updater (ReleaseUpdater.cs). Same contract as the C# build: the latest stable GitHub
+//! Release updater: the latest stable GitHub
 //! release, asset `TaskbarTweaker.zip` with exactly `TaskbarTweaker.exe` and `TaskbarTap.dll`,
 //! GitHub's SHA-256 digest, and an exe whose FileVersion is the tag. A verified release is staged
 //! in `%AppData%\TaskbarTweaker\updates` and takes over on the next launch; portable installs stay
-//! in place. Both builds share the staging folder, so either one starts what the other staged.
+//! in place. The staging folder can also contain an update downloaded by a legacy build.
 
 use crate::net;
 use crate::settings::{self, Store};
@@ -20,16 +20,19 @@ const FILES: [&str; 2] = ["TaskbarTweaker.exe", "TaskbarTap.dll"];
 /// 1 when an update is staged. lParam 1 for a check the user asked for.
 pub const WM_UPDATE: u32 = 0x8000 + 47;
 
-static STATUS: Mutex<String> = Mutex::new(String::new());
+static STATUS: Mutex<(Language, String)> = Mutex::new((Language::English, String::new()));
 static BUSY: AtomicBool = AtomicBool::new(false);
 
-pub fn status() -> String {
-    STATUS.lock().map(|s| s.clone()).unwrap_or_default()
+pub fn status(lang: Language) -> String {
+    STATUS
+        .lock()
+        .map(|s| if s.0 == lang { s.1.clone() } else { String::new() })
+        .unwrap_or_default()
 }
 
-fn report(text: String) {
+fn report(lang: Language, text: String) {
     if let Ok(mut status) = STATUS.lock() {
-        *status = text;
+        *status = (lang, text);
     }
     notify(2, 0);
 }
@@ -133,12 +136,13 @@ pub fn check(manual: bool, lang: Language) {
         let result = check_now(lang);
         let staged = matches!(result, Ok(true));
         if let Err(error) = result {
-            report(if manual {
-                crate::pages::text(
+            report(lang, if manual {
+                crate::pages::text_dynamic(
                     lang,
                     &format!("Update check failed: {error}"),
                     &format!("Update-Prüfung fehlgeschlagen: {error}"),
                     &format!("Update-Prüefig het nöd klappt: {error}"),
+                    &format!("检查更新失败：{}", crate::zh_cn::error(&error)),
                 )
             } else {
                 crate::pages::text(
@@ -157,7 +161,7 @@ pub fn check(manual: bool, lang: Language) {
 /// One check. Ok(true) when an update waits in the staging folder.
 fn check_now(lang: Language) -> Result<bool, String> {
     let t = |en: &str, de: &str, ch: &str| crate::pages::text(lang, en, de, ch);
-    report(t(
+    report(lang, t(
         "Checking GitHub releases…",
         "Suche nach GitHub-Releases…",
         "Sueche nach GitHub-Releases…",
@@ -169,10 +173,12 @@ fn check_now(lang: Language) -> Result<bool, String> {
     let prerelease = release["prerelease"].as_bool().ok_or("Invalid release.")?;
     if draft || prerelease || version <= current() {
         let now = label(current());
-        report(t(
+        report(lang, crate::pages::text_dynamic(
+            lang,
             &format!("Up to date · {now}"),
             &format!("Aktuell · {now}"),
             &format!("Aktuell · {now}"),
+            &format!("已是最新版本 · {now}"),
         ));
         return Ok(false);
     }
@@ -181,10 +187,12 @@ fn check_now(lang: Language) -> Result<bool, String> {
     {
         if staged_ok(staged, &folder) {
             let name = label(staged);
-            report(t(
+            report(lang, crate::pages::text_dynamic(
+                lang,
                 &format!("Update {name} is ready."),
                 &format!("Update {name} ist bereit."),
                 &format!("Update {name} isch parat."),
+                &format!("更新 {name} 已准备就绪。"),
             ));
             return Ok(true);
         }
@@ -207,10 +215,12 @@ fn check_now(lang: Language) -> Result<bool, String> {
         return Err("Release asset cannot be verified.".into());
     };
     let name = label(version);
-    report(t(
+    report(lang, crate::pages::text_dynamic(
+        lang,
         &format!("Downloading {name} in the background…"),
         &format!("Lade {name} im Hintergrund…"),
         &format!("Lad {name} im Hintergrund…"),
+        &format!("正在后台下载 {name}…"),
     ));
     let folder = format!("{name}-{}", settings::guid_key(&settings::new_guid()));
     let directory = root().join(&folder);
@@ -224,10 +234,12 @@ fn check_now(lang: Language) -> Result<bool, String> {
     let ready = serde_json::json!({ "Version": name, "Folder": folder });
     std::fs::write(&marker, ready.to_string()).map_err(|e| e.to_string())?;
     std::fs::rename(&marker, root().join("ready.json")).map_err(|e| e.to_string())?;
-    report(t(
+    report(lang, crate::pages::text_dynamic(
+        lang,
         &format!("Update {name} is ready."),
         &format!("Update {name} ist bereit."),
         &format!("Update {name} isch parat."),
+        &format!("更新 {name} 已准备就绪。"),
     ));
     Ok(true)
 }

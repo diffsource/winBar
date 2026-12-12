@@ -17,6 +17,15 @@ pub fn text(lang: Language, en: &str, de: &str, ch: &str) -> String {
     tr(lang, en, de, ch)
 }
 
+/// Dynamic text cannot be looked up after its values have been inserted into the English key.
+pub fn text_dynamic(lang: Language, en: &str, de: &str, ch: &str, zh: &str) -> String {
+    if lang == Language::Chinese {
+        zh.to_string()
+    } else {
+        tr(lang, en, de, ch)
+    }
+}
+
 fn tr(lang: Language, en: &str, de: &str, ch: &str) -> String {
     match lang {
         Language::English => en,
@@ -562,6 +571,10 @@ struct Page<'a> {
 impl Page<'_> {
     fn l(&self, en: &str, de: &str, ch: &str) -> String {
         tr(self.lang, en, de, ch)
+    }
+
+    fn l_dynamic(&self, en: &str, de: &str, ch: &str, zh: &str) -> String {
+        text_dynamic(self.lang, en, de, ch, zh)
     }
 
     fn theme_choice(&self) -> Row {
@@ -1167,7 +1180,11 @@ impl Page<'_> {
             .enumerate()
             .map(|(i, minutes)| {
                 (
-                    format!("{} {minutes} min", self.l("Focus", "Fokus", "Fokus")),
+                    format!(
+                        "{} {}",
+                        self.l("Focus", "Fokus", "Fokus"),
+                        crate::focus_minutes_label(lang, *minutes)
+                    ),
                     act(move |shell, _| crate::run_command(shell, crate::MENU_FOCUS + i)),
                 )
             })
@@ -2408,7 +2425,7 @@ impl Page<'_> {
             .value("AutoUpdates")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        let status = crate::update::status();
+        let status = crate::update::status(lang);
         let mut rows = vec![
             Row::Hint(format!(
                 "winBar {} · {}",
@@ -2486,11 +2503,11 @@ impl Page<'_> {
             "Holm isch e eigeti App vomne andere Entwickler: e Notch obe am Bildschirm. winBar chan sie für dich installiere; nachher haltet sich Holm sälber aktuell.",
         )));
         let installed = crate::holm::is_installed();
-        let holm_status = crate::holm::status();
+        let holm_status = crate::holm::status(lang);
         rows.push(Row::Hint(if !holm_status.is_empty() {
             holm_status
         } else if installed {
-            self.l(
+            self.l_dynamic(
                 &format!(
                     "Installed in {}. Holm keeps itself up to date.",
                     crate::holm::install_directory().display()
@@ -2501,6 +2518,10 @@ impl Page<'_> {
                 ),
                 &format!(
                     "Installiert in {}. Holm haltet sich sälber aktuell.",
+                    crate::holm::install_directory().display()
+                ),
+                &format!(
+                    "已安装至 {}。Holm 会自行更新。",
                     crate::holm::install_directory().display()
                 ),
             )
@@ -2534,7 +2555,7 @@ impl Page<'_> {
 fn start_holm(lang: Language) {
     if crate::holm::is_installed() {
         if !crate::holm::launch() {
-            crate::holm::set_status(tr(
+            crate::holm::set_status(lang, tr(
                 lang,
                 "Holm could not be started.",
                 "Holm konnte nicht gestartet werden.",
@@ -2542,7 +2563,7 @@ fn start_holm(lang: Language) {
             ));
         }
     } else if crate::holm::any_running() {
-        crate::holm::set_status(tr(
+        crate::holm::set_status(lang, tr(
             lang,
             "Holm is already running on this PC, for example from the Microsoft Store. Use that copy.",
             "Holm läuft bereits auf diesem PC, zum Beispiel aus dem Microsoft Store. Nutze diese Installation.",
@@ -2564,7 +2585,7 @@ pub fn confirm_holm(release: crate::holm::Release, lang: Language) {
         crate::holm::REPOSITORY,
         crate::holm::install_directory().display().to_string(),
     );
-    let question = tr(
+    let question = text_dynamic(
         lang,
         &format!(
             "Install Holm {label}{size}?\n\nHolm is made by another developer and is not part of winBar. winBar downloads Holm.exe from {url}, checks it against GitHub's SHA-256 checksum, installs it to\n{dir}\nand starts it. Holm updates itself after that."
@@ -2575,19 +2596,22 @@ pub fn confirm_holm(release: crate::holm::Release, lang: Language) {
         &format!(
             "Holm {label}{size} installiere?\n\nHolm chunnt vomne andere Entwickler und ghört nöd zu winBar. winBar ladet Holm.exe vo {url}, prüeft d Datei mit de SHA-256-Prüefsumme vo GitHub, installiert sie nach\n{dir}\nund startet sie. Nachher aktualisiert sich Holm sälber."
         ),
+        &format!(
+            "安装 Holm {label}{size}？\n\nHolm 由其他开发者制作，不属于 winBar。winBar 将从 {url} 下载 Holm.exe，使用 GitHub 提供的 SHA-256 校验值验证文件，安装到\n{dir}\n并启动。此后 Holm 会自行更新。"
+        ),
     );
     if message(&question, 0x1 | 0x20) == 1 {
         // MB_OKCANCEL | MB_ICONQUESTION, IDOK
         crate::holm::install(release, lang);
     } else {
-        crate::holm::set_status(String::new());
+        crate::holm::set_status(lang, String::new());
     }
 }
 
 pub fn holm_installed(lang: Language) {
     let label = crate::holm::is_installed();
     if label && crate::holm::launch() {
-        crate::holm::set_status(tr(
+        crate::holm::set_status(lang, tr(
             lang,
             "Holm is installed and running. Hover over the notch at the top of the screen to open it.",
             "Holm ist installiert und läuft. Fahre mit der Maus über die Notch oben am Bildschirm, um sie zu öffnen.",

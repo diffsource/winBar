@@ -1,6 +1,5 @@
 //! Taskbar motion: icon hover springs, the auto-hide entrance and wheel notches over app icons.
-//! Port of `ApplyHoverEffect`, `AnimateEntrance`, the wheel handler and `PostWindowCycle` in
-//! tap/TaskbarTap.cpp. Everything here except `post_window_cycle` runs on a XAML UI thread.
+//! Everything here except `post_window_cycle` runs on a XAML UI thread.
 
 use crate::bindings::Windows::UI::Composition::{
     CompositionObject, Compositor, ICompositor4, IKeyFrameAnimation,

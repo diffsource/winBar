@@ -8,6 +8,7 @@
 use crate::bindings::*;
 use crate::gfx::{Align, Surface};
 use crate::win::{self, Rect};
+use crate::Language;
 use std::time::{Duration, Instant};
 use windows_core::GUID;
 
@@ -36,6 +37,7 @@ pub struct Capsule {
     muted: Option<bool>,
     next_audio_read: Option<Instant>,
     label: &'static str,
+    language: Language,
 }
 
 fn segment(x: f32) -> usize {
@@ -54,8 +56,20 @@ impl Capsule {
     }
 
     /// `bars` are the visible taskbar rectangles; `enabled` is false while the taskbar is hidden.
-    pub fn update(&mut self, enabled: bool, alt: bool, bars: &[Rect], label: &'static str) {
+    pub fn update(
+        &mut self,
+        enabled: bool,
+        alt: bool,
+        bars: &[Rect],
+        label: &'static str,
+        language: Language,
+    ) {
+        let changed = self.label != label || self.language != language;
         self.label = label;
+        self.language = language;
+        if changed {
+            self.repaint();
+        }
         let pointer = win::cursor();
         let over_bar = bars
             .iter()
@@ -151,7 +165,13 @@ impl Capsule {
     }
 
     fn paint(&mut self, bounds: Rect) {
-        let (hover, volume, muted, label) = (self.hover, self.volume, self.muted, self.label);
+        let (hover, volume, muted, label, language) = (
+            self.hover,
+            self.volume,
+            self.muted,
+            self.label,
+            self.language,
+        );
         let Some(surface) = self.surface.as_mut() else {
             return;
         };
@@ -174,9 +194,19 @@ impl Capsule {
             c.text(label, cell(0), normal, 700, Align::Center, 0xFFFFFF);
             c.text("◉", cell(1), normal, 700, Align::Center, 0xFFFFFF);
             c.text("⚡", cell(2), normal, 700, Align::Center, 0xFFFFFF);
-            let volume = volume.map_or_else(|| "VOL".to_string(), |v| format!("{v}%"));
+            let volume = volume.map_or_else(
+                || crate::t(language, "VOL", "VOL", "VOL").to_string(),
+                |v| format!("{v}%"),
+            );
             c.text(&volume, cell(3), small, 700, Align::Center, 0xFFFFFF);
-            c.text("MIC", cell(4), small, 700, Align::Center, 0xFFFFFF);
+            c.text(
+                crate::t(language, "MIC", "MIC", "MIC"),
+                cell(4),
+                small,
+                700,
+                Align::Center,
+                0xFFFFFF,
+            );
             if let Some(muted) = muted {
                 let dot = if muted { 0xF57479 } else { 0x60DCAB };
                 c.ellipse((ENDS[4] - 8.5, 8.5), 2.5, dot);

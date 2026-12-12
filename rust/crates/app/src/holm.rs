@@ -34,17 +34,20 @@ impl Release {
     }
 }
 
-static STATUS: Mutex<String> = Mutex::new(String::new());
+static STATUS: Mutex<(Language, String)> = Mutex::new((Language::English, String::new()));
 static PENDING: Mutex<Option<Release>> = Mutex::new(None);
 static BUSY: AtomicBool = AtomicBool::new(false);
 
-pub fn status() -> String {
-    STATUS.lock().map(|s| s.clone()).unwrap_or_default()
+pub fn status(lang: Language) -> String {
+    STATUS
+        .lock()
+        .map(|s| if s.0 == lang { s.1.clone() } else { String::new() })
+        .unwrap_or_default()
 }
 
-pub fn set_status(text: String) {
+pub fn set_status(lang: Language, text: String) {
     if let Ok(mut status) = STATUS.lock() {
-        *status = text;
+        *status = (lang, text);
     }
     notify(0);
 }
@@ -138,7 +141,7 @@ pub fn find_latest(lang: Language) {
         return;
     }
     let t = move |en: &str, de: &str, ch: &str| crate::pages::text(lang, en, de, ch);
-    set_status(t(
+    set_status(lang, t(
         "Checking Holm's latest release…",
         "Suche das neueste Holm-Release…",
         "Sueche s neuschte Holm-Release…",
@@ -153,10 +156,12 @@ pub fn find_latest(lang: Language) {
                 notify(1);
                 return;
             }
-            Err(error) => set_status(t(
+            Err(error) => set_status(lang, crate::pages::text_dynamic(
+                lang,
                 &format!("Holm could not be installed: {error}"),
                 &format!("Holm konnte nicht installiert werden: {error}"),
                 &format!("Holm het nöd chöne installiert wärde: {error}"),
+                &format!("无法安装 Holm：{}", crate::zh_cn::error(&error)),
             )),
         }
         BUSY.store(false, Ordering::Release);
@@ -208,7 +213,6 @@ pub fn install(release: Release, lang: Language) {
         return;
     }
     std::thread::spawn(move || {
-        let t = |en: &str, de: &str, ch: &str| crate::pages::text(lang, en, de, ch);
         let _ = unsafe { CoInitializeEx(core::ptr::null_mut(), 2) }; // for the Start menu shortcut
         match download(&release, lang) {
             Ok(()) => {
@@ -217,10 +221,12 @@ pub fn install(release: Release, lang: Language) {
                 notify(2);
                 return;
             }
-            Err(error) => set_status(t(
+            Err(error) => set_status(lang, crate::pages::text_dynamic(
+                lang,
                 &format!("Holm could not be installed: {error}"),
                 &format!("Holm konnte nicht installiert werden: {error}"),
                 &format!("Holm het nöd chöne installiert wärde: {error}"),
+                &format!("无法安装 Holm：{}", crate::zh_cn::error(&error)),
             )),
         }
         BUSY.store(false, Ordering::Release);
@@ -253,14 +259,15 @@ fn download(release: &Release, lang: Language) -> Result<(), String> {
                 .map_or(-1, |e| (total * 100 / e).min(100) as i64);
             if percent != last {
                 last = percent;
-                set_status(if percent < 0 {
+                set_status(lang, if percent < 0 {
                     crate::pages::text(lang, "Downloading Holm…", "Lade Holm…", "Lad Holm…")
                 } else {
-                    crate::pages::text(
+                    crate::pages::text_dynamic(
                         lang,
                         &format!("Downloading Holm… {percent} %"),
                         &format!("Lade Holm… {percent} %"),
                         &format!("Lad Holm… {percent} %"),
+                        &format!("正在下载 Holm… {percent}%"),
                     )
                 });
             }

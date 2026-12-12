@@ -1,6 +1,4 @@
-//! winBar (TaskbarTweaker.exe), Rust core: taskbar styles, tray visibility and pinned hiding,
-//! driven by settings.json, with a native settings window (`ui`, `pages`). No updater yet: the C#
-//! build stays the shipped app until parity.
+//! winBar (TaskbarTweaker.exe): native Windows taskbar app, settings window and updater.
 //!
 //! Everything runs on one thread with a plain message loop. There is no permanent timer: work
 //! happens on window messages, WinEvents and raw keyboard input; timers run only while a setting
@@ -125,10 +123,15 @@ fn main() {
         return;
     }
     if has("--folders") {
-        // shortcut: the C# build shows the shelf from this process; here the running winBar does.
+        // Forward the shelf shortcut to the running winBar instance.
         let running = win::find_window("winBar.Rust");
         if running.is_null() {
-            message_box("Start winBar first, then open the folder shelf again.");
+            message_box(t(
+                saved_language(),
+                "Start winBar first, then open the folder shelf again.",
+                "Starte zuerst winBar und öffne dann die Ordnerablage erneut.",
+                "Start zersch winBar und mach denn d Ordnerablag nomal uf.",
+            ));
         } else {
             let _ = unsafe { PostMessageW(running, register_message("winBar.Folders"), 0, 0) };
         }
@@ -163,7 +166,12 @@ fn main() {
     let quiet = has("--tray") || has("--updated");
     if !single_instance(quiet) {
         if !quiet {
-            message_box("winBar is already running. Stop it first with: TaskbarTweaker.exe --exit");
+            message_box(t(
+                saved_language(),
+                "winBar is already running. Stop it first with: TaskbarTweaker.exe --exit",
+                "winBar läuft bereits. Beende es zuerst mit: TaskbarTweaker.exe --exit",
+                "winBar lauft scho. Beend es zersch mit: TaskbarTweaker.exe --exit",
+            ));
         }
         return;
     }
@@ -603,6 +611,18 @@ fn language(setting: &str) -> Language {
     }
 }
 
+fn saved_language() -> Language {
+    let store = settings::Store::load(&settings::Store::default_path());
+    language(&store.settings.language)
+}
+
+fn focus_minutes_label(lang: Language, minutes: u32) -> String {
+    match lang {
+        Language::Chinese => format!("{minutes} 分钟"),
+        _ => format!("{minutes} min"),
+    }
+}
+
 fn t(
     language: Language,
     english: &'static str,
@@ -742,7 +762,7 @@ fn show_menu(shell: HWND) {
         );
         let focus = CreatePopupMenu();
         for (i, minutes) in FOCUS_MINUTES.iter().enumerate() {
-            add(focus, 0, MENU_FOCUS + i, &format!("{minutes} min"));
+            add(focus, 0, MENU_FOCUS + i, &focus_minutes_label(lang, *minutes));
         }
         add(
             focus,
@@ -1145,7 +1165,7 @@ fn capsule_action(shell: HWND, action: capsule::Action) {
                 ENGINE.with_borrow(|e| e.as_ref().is_some_and(|e| e.focus_until.is_some()));
             let menu = unsafe { CreatePopupMenu() };
             for (i, minutes) in FOCUS_MINUTES.iter().enumerate() {
-                add_item(menu, 0, MENU_FOCUS + i, &format!("{minutes} min"));
+                add_item(menu, 0, MENU_FOCUS + i, &focus_minutes_label(lang, *minutes));
             }
             add_item(
                 menu,
@@ -1672,5 +1692,6 @@ mod language_tests {
         assert!(matches!(language("简体中文"), Language::Chinese));
         assert!(matches!(language("zh-CN"), Language::Chinese));
         assert!(matches!(language("unknown"), Language::English));
+        assert_eq!(focus_minutes_label(Language::Chinese, 25), "25 分钟");
     }
 }

@@ -1,5 +1,5 @@
 //! Wire protocol between TaskbarTweaker.exe and TaskbarTap.dll (and the older C++ TaskbarTap.dll).
-//! Message numbers and the WBM6 layout must stay identical to tap/TaskbarTap.cpp and MonitorTapProtocol.cs.
+//! Message numbers and the WBM6 layout must remain compatible with older helper DLLs.
 #![no_std]
 extern crate alloc;
 use alloc::vec::Vec;
