@@ -907,8 +907,13 @@ impl Engine {
                     .get(slot)
                     .is_some_and(|g| g.app_click_mode == 1);
                 let followup = if overview && mine.len() > 1 {
+                    let title = if member.name.trim().is_empty() {
+                        &member.app_id
+                    } else {
+                        &member.name
+                    };
                     self.preview =
-                        palette.and_then(|p| PreviewPopup::open(&mine, &member.name, p, anchor));
+                        palette.and_then(|p| PreviewPopup::open(&mine, title, p, anchor));
                     if self.preview.is_none() {
                         Some(Followup::Windows(
                             mine.iter()

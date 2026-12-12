@@ -1273,7 +1273,6 @@ impl PreviewPopup {
             if unsafe { DwmRegisterThumbnail(window, tile.window, &mut tile.thumbnail) }.is_err() {
                 continue;
             }
-            registered += 1;
             let (x, y, w, _) = PreviewView::rect(index);
             let (mut width, mut height) = ((w - 14.0) * scale, 105.0 * scale);
             let mut source = SIZE::default();
@@ -1299,7 +1298,9 @@ impl PreviewPopup {
                 fVisible: true.into(),
                 ..Default::default()
             };
-            let _ = unsafe { DwmUpdateThumbnailProperties(tile.thumbnail, &properties) };
+            if unsafe { DwmUpdateThumbnailProperties(tile.thumbnail, &properties) }.is_ok() {
+                registered += 1;
+            }
         }
         if registered == 0 {
             return None;
