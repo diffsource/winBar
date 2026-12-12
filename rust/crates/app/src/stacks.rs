@@ -291,7 +291,7 @@ pub enum Click {
     Close,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Hit {
     Tile(usize),
     Search,
@@ -813,6 +813,15 @@ impl Popup {
                 target: Target::App(member),
             })
             .collect();
+        let (search_hint, search_empty) = match crate::language(&s.language) {
+            crate::Language::Chinese => (
+                crate::zh_cn::text("Search apps"),
+                crate::zh_cn::text("No matching apps"),
+            ),
+            crate::Language::German => ("Apps suchen", "Keine passenden Apps"),
+            crate::Language::Swiss => ("Apps sueche", "Kei passende Apps"),
+            crate::Language::English => ("Search apps", "No matching apps"),
+        };
         let mut view = View {
             owner: Owner::Stack {
                 bar,
@@ -827,16 +836,8 @@ impl Popup {
             matches: Vec::new(),
             query: String::new(),
             input: Vec::new(),
-            search_hint: if crate::language(&s.language) == crate::Language::Chinese {
-                crate::zh_cn::text("Search apps")
-            } else {
-                "Search apps"
-            },
-            search_empty: if crate::language(&s.language) == crate::Language::Chinese {
-                crate::zh_cn::text("No matching apps")
-            } else {
-                "No matching apps"
-            },
+            search_hint,
+            search_empty,
             search_focused: false,
             scroll_row: 0,
             palette: palette(s, group),
@@ -936,10 +937,10 @@ impl Popup {
                 // WM_MOUSEMOVE
                 self.entered = true;
                 self.close_at = None;
-                if let Some((_, start_x, start_y)) = self.pressed {
-                    if (x - start_x).abs() + (y - start_y).abs() > 14 {
-                        self.dragging = true;
-                    }
+                if let Some((_, start_x, start_y)) = self.pressed
+                    && (x - start_x).abs() + (y - start_y).abs() > 14
+                {
+                    self.dragging = true;
                 }
                 if hit != self.view.hover {
                     self.view.hover = hit;
@@ -1271,7 +1272,7 @@ impl PreviewPopup {
             if unsafe { DwmRegisterThumbnail(window, tile.window, &mut tile.thumbnail) }.is_err() {
                 continue;
             }
-            let (x, y, w, h) = PreviewView::rect(index);
+            let (x, y, w, _) = PreviewView::rect(index);
             let (mut width, mut height) = ((w - 14.0) * scale, 105.0 * scale);
             let mut source = SIZE::default();
             if unsafe { DwmQueryThumbnailSourceSize(tile.thumbnail, &mut source) }.is_ok()
@@ -1495,5 +1496,41 @@ mod tests {
         assert_eq!(hover_anchor(bar, 10).left, 0);
         assert_eq!(hover_anchor(bar, 1915).right, 1920);
         assert_eq!(center_anchor(bar).left, 936);
+    }
+
+    #[test]
+    fn folder_search_and_scroll_keep_original_tile_identity() {
+        let tiles = (0..12)
+            .map(|index| Tile {
+                target: Target::App(StackMember {
+                    app_id: format!("app-{index}"),
+                    name: format!("App {index}"),
+                    launch_path: None,
+                }),
+                label: format!("App {index}"),
+                icon: core::ptr::null_mut(),
+                running: false,
+                recent: false,
+            })
+            .collect();
+        let mut view = View {
+            owner: Owner::Stack { bar: 0, slot: 0, keyboard: false },
+            title: String::new(), subtitle: "", empty: "", count: 12, tiles,
+            matches: Vec::new(), query: String::new(), input: Vec::new(),
+            search_hint: "Search apps", search_empty: "No matching apps",
+            search_focused: false, scroll_row: 0,
+            palette: Palette { surface: 0, folder: 0, text: 0, muted: 0, edge: 0 },
+            mark: 0, hover: None, size: (0.0, 0.0),
+        };
+        view.search();
+        assert_eq!(view.matches.len(), 12);
+        assert!(view.scroll(2));
+        assert_eq!(view.hit(20.0, 95.0), Some(Hit::Tile(4)));
+        view.input = "APP 10".encode_utf16().collect();
+        view.search();
+        assert_eq!(view.matches, vec![10]);
+        assert_eq!(view.scroll_row, 0);
+        assert_eq!(view.hit(20.0, 95.0), Some(Hit::Tile(10)));
+        assert!(!view.scroll(1));
     }
 }
