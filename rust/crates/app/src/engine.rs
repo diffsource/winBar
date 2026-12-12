@@ -14,7 +14,7 @@ use crate::cycle::WindowCycle;
 use crate::hider::ProgramHider;
 use crate::media::Media;
 use crate::settings::{self, MonitorLayout, Settings, StackMember, Store};
-use crate::stacks::{self, Click, Owner, Popup};
+use crate::stacks::{self, Click, Owner, Popup, PreviewPopup};
 use crate::win::{self, Rect, Screen, Taskbar};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -94,6 +94,7 @@ pub struct Engine {
     pub media: Media,
     /// The open app folder or folder shelf.
     pub popup: Option<Popup>,
+    preview: Option<PreviewPopup>,
     /// Window pair undo state.
     pub pairing: crate::workspace::Pairing,
     /// The automatic scene in effect, and the settings from before it.
@@ -222,6 +223,7 @@ impl Engine {
             capsule: Capsule::default(),
             media: Media::default(),
             popup: None,
+            preview: None,
             pairing: Default::default(),
             active_scene: None,
             before_scene: None,
@@ -743,6 +745,7 @@ impl Engine {
         }
         if s.hide_taskbar || quiet {
             self.popup = None;
+            self.preview = None;
         }
         self.update_overlays(shell, &s, &bars, alt, pointer);
     }
@@ -818,7 +821,11 @@ impl Engine {
         if self.popup.as_mut().is_some_and(|p| p.expired(pointer)) {
             self.popup = None;
         }
+        if self.preview.as_mut().is_some_and(|p| p.expired(pointer)) {
+            self.preview = None;
+        }
         self.needs.hover_poll = self.popup.is_some()
+            || self.preview.is_some()
             || self.clock.card_possible()
             || self.media.shown()
             || self.capsule.visible()
@@ -836,6 +843,12 @@ impl Engine {
         if let Some(popup) = self.popup.as_mut().filter(|p| p.window() == window) {
             let click = popup.mouse(message, x, y)?;
             return self.popup_click(click);
+        }
+        if let Some(preview) = self.preview.as_mut().filter(|p| p.window() == window) {
+            if preview.mouse(message, x, y) {
+                self.preview = None;
+            }
+            return None;
         }
         if self.media.card_window() == Some(window) && message == 0x0202 {
             self.media.click(x, y);
@@ -856,7 +869,22 @@ impl Engine {
                     app_id: member.app_id,
                 });
             }
-            Click::App { slot, member } => {
+            Click::Extract { slot, member, point } => {
+                // Only commit a drag released over a visible taskbar. A canceled drag keeps
+                // the member in its folder. Starting a closed favorite gives it a taskbar tile.
+                let on_bar = win::taskbars().iter().any(|bar| {
+                    crate::clock::visible_bar(bar.bounds, bar.screen.bounds)
+                        .is_some_and(|rect| rect.contains(point.0, point.1))
+                });
+                if on_bar {
+                    self.remove_stack_member(slot, &member.app_id);
+                    if stacks::member_windows(&member, &crate::cycle::app_windows()).is_empty() {
+                        stacks::open_app(&member);
+                    }
+                }
+            }
+            Click::App { slot, member, anchor } => {
+                let palette = self.popup.as_ref().map(|p| p.palette());
                 self.popup = None;
                 let windows = crate::cycle::app_windows();
                 let mine = stacks::member_windows(&member, &windows);
@@ -868,11 +896,14 @@ impl Engine {
                     .get(slot)
                     .is_some_and(|g| g.app_click_mode == 1);
                 let followup = if overview && mine.len() > 1 {
-                    Some(Followup::Windows(
-                        mine.iter()
-                            .map(|w| (w.handle as isize, w.title.clone()))
-                            .collect(),
-                    ))
+                    self.preview = palette.and_then(|p| PreviewPopup::open(&mine,
+                        &member.name, p, anchor));
+                    if self.preview.is_none() {
+                        Some(Followup::Windows(mine.iter().map(|w| (w.handle as isize,
+                            w.title.clone())).collect()))
+                    } else {
+                        None
+                    }
                 } else if let Some(window) = mine.first() {
                     crate::cycle::bring(window.handle);
                     None
@@ -920,7 +951,9 @@ impl Engine {
     }
 
     pub fn close_popup(&mut self) -> bool {
-        self.popup.take().is_some()
+        let folder = self.popup.take().is_some();
+        let preview = self.preview.take().is_some();
+        folder || preview
     }
 
     /// `OnStackPreviewHover`: the helper reports the pointer on or off a folder tile.
@@ -941,6 +974,9 @@ impl Engine {
             } else if let Some(popup) = self.popup.as_mut().filter(|p| same(p)) {
                 popup.schedule_close();
             }
+            return;
+        }
+        if self.preview.is_some() {
             return;
         }
         // Explorer can deliver a queued move after the pointer left the taskbar.
@@ -1359,6 +1395,7 @@ impl Engine {
         self.clock.hide_all();
         self.capsule.hide();
         self.popup = None;
+        self.preview = None;
         self.workspace_stop.store(true, Ordering::Release);
         self.media.enable(false, core::ptr::null_mut());
         for &handle in self.applied.keys() {

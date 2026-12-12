@@ -5,9 +5,8 @@
 //! drops. This module builds the `WBS1` snapshot it draws from and shows an open folder or the
 //! folder shelf as a Direct2D surface.
 //!
-//! shortcut: no search box, no drag in or out of an open folder and no live window thumbnails.
-//! Folders grow instead of scrolling, "Remove from folder" is on the right-click menu and the
-//! window overview is a menu of window titles. Port the C# controls if users miss them.
+//! An open folder has an on-demand search field, a bounded scrollable grid and drag-out to the
+//! taskbar. No background scan is needed; the list is rebuilt only when a folder opens.
 
 use crate::bindings::*;
 use crate::cycle::{self, AppWindow};
@@ -274,8 +273,9 @@ pub enum Owner {
 
 /// What a click in a popup asks the caller to do.
 pub enum Click {
-    App { slot: usize, member: StackMember },
+    App { slot: usize, member: StackMember, anchor: Rect },
     Menu { slot: usize, member: StackMember },
+    Extract { slot: usize, member: StackMember, point: (i32, i32) },
     Folder(String),
     Close,
 }
@@ -283,6 +283,7 @@ pub enum Click {
 #[derive(Clone, Copy, PartialEq)]
 enum Hit {
     Tile(usize),
+    Search,
     Close,
 }
 
@@ -293,6 +294,13 @@ struct View {
     empty: &'static str,
     count: usize,
     tiles: Vec<Tile>,
+    matches: Vec<usize>,
+    query: String,
+    input: Vec<u16>,
+    search_hint: &'static str,
+    search_empty: &'static str,
+    search_focused: bool,
+    scroll_row: usize,
     palette: Palette,
     mark: u32,
     hover: Option<Hit>,
@@ -309,6 +317,8 @@ pub struct Popup {
     outside_since: Option<Instant>,
     close_at: Option<Instant>,
     opened: Instant,
+    pressed: Option<(usize, i32, i32)>,
+    dragging: bool,
 }
 
 // On the tile, so icons are also freed when a popup could not be created for its view.
@@ -327,6 +337,35 @@ impl View {
         self.tiles.len() <= 4
     }
 
+    fn search(&mut self) {
+        self.query = String::from_utf16_lossy(&self.input);
+        let needle = self.query.trim().to_lowercase();
+        self.matches = self.tiles.iter().enumerate()
+            .filter(|(_, tile)| needle.is_empty() || tile.label.to_lowercase().contains(&needle))
+            .map(|(index, _)| index)
+            .collect();
+        self.scroll_row = 0;
+        self.hover = None;
+    }
+
+    fn scroll(&mut self, rows: i32) -> bool {
+        if self.compact() {
+            return false;
+        }
+        let max = self.matches.len().div_ceil(2).saturating_sub(3);
+        let next = self.scroll_row.saturating_add_signed(rows as isize).min(max);
+        let changed = next != self.scroll_row;
+        self.scroll_row = next;
+        changed
+    }
+
+    fn visible(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let start = if self.compact() { 0 } else { self.scroll_row * 2 };
+        let count = if self.owner == Owner::Shelf { 20 } else if self.compact() { 4 } else { 6 };
+        self.matches.iter().skip(start).take(count)
+            .copied().enumerate()
+    }
+
     fn tile_rect(&self, i: usize) -> (f32, f32, f32, f32) {
         match self.owner {
             Owner::Shelf => (
@@ -341,7 +380,7 @@ impl View {
             }
             Owner::Stack { .. } => (
                 15.0 + (i % 2) as f32 * 189.0,
-                49.0 + (i / 2) as f32 * 71.0,
+                89.0 + (i / 2) as f32 * 71.0,
                 182.0,
                 63.0,
             ),
@@ -356,7 +395,7 @@ impl View {
                 let w = if n <= 2 { 144 } else { 128 };
                 ((34 + n * (w + 6)).max(260) as f32, 132.0)
             }
-            Owner::Stack { .. } => (420.0, (49 + n.div_ceil(2) * 71 + 12) as f32),
+            Owner::Stack { .. } => (420.0, (89 + n.div_ceil(2).min(3) * 71 + 12) as f32),
         };
     }
 
@@ -367,9 +406,13 @@ impl View {
         if self.owner == Owner::Shelf && inside(CLOSE_BUTTON) {
             return Some(Hit::Close);
         }
-        (0..self.tiles.len())
-            .find(|&i| inside(self.tile_rect(i)))
-            .map(Hit::Tile)
+        if matches!(self.owner, Owner::Stack { .. }) && !self.compact()
+            && inside((16.0, 49.0, 388.0, 31.0)) {
+            return Some(Hit::Search);
+        }
+        self.visible()
+            .find(|(position, _)| inside(self.tile_rect(*position)))
+            .map(|(_, index)| Hit::Tile(index))
     }
 
     fn paint(&self, c: &Canvas) {
@@ -415,6 +458,19 @@ impl View {
                 p.muted,
             );
         }
+        if !self.compact() {
+            c.fill_round((16.0, 49.0, 388.0, 31.0), 9.0, blend(p.surface, p.folder, 0.13));
+            c.outline_round((16.0, 49.0, 388.0, 31.0), 9.0, 1.0,
+                if self.search_focused { p.folder } else { p.edge });
+            c.glyph('\u{E721}', (24.0, 55.0, 20.0, 20.0), 14.0, p.muted);
+            c.text(if self.query.is_empty() { self.search_hint } else { &self.query },
+                (51.0, 51.0, 339.0, 27.0), 12.0, 400, Align::Left,
+                if self.query.is_empty() { p.muted } else { p.text });
+            if self.matches.is_empty() {
+                c.text(self.search_empty, (18.0, 93.0, w - 36.0, 74.0), 12.0, 400,
+                    Align::Center, p.muted);
+            }
+        }
         let light = luminance(p.surface) > 0.55;
         let mark = if light {
             blend(0, p.folder, 0.55)
@@ -422,9 +478,10 @@ impl View {
             p.folder
         };
         let compact = self.compact();
-        for (i, tile) in self.tiles.iter().enumerate() {
+        for (i, index) in self.visible() {
+            let tile = &self.tiles[index];
             let (x, y, tw, th) = self.tile_rect(i);
-            let hovered = self.hover == Some(Hit::Tile(i));
+            let hovered = self.hover == Some(Hit::Tile(index));
             let alpha = if hovered { 68.0 } else { 28.0 };
             let back = blend(p.surface, p.folder, alpha / 255.0);
             c.fill_round((x, y, tw, th), 6.5, back);
@@ -493,6 +550,13 @@ impl View {
             if tile.recent {
                 c.fill_rect((x + 10.0, y + th - 5.0, tw - 20.0, 2.0), mark);
             }
+        }
+        if !self.compact() && self.matches.len() > 6 {
+            let rows = self.matches.len().div_ceil(2);
+            let track = 3.0 * 71.0;
+            let handle = track * (3.0 / rows as f32);
+            let offset = (track - handle) * (self.scroll_row as f32 / (rows - 3) as f32);
+            c.fill_round((w - 7.0, 89.0 + offset, 3.0, handle), 1.5, p.edge);
         }
     }
 
@@ -603,6 +667,8 @@ impl Popup {
             outside_since: None,
             close_at: None,
             opened: Instant::now(),
+            pressed: None,
+            dragging: false,
         };
         popup.redraw();
         Some(popup)
@@ -616,6 +682,10 @@ impl Popup {
 
     pub fn owner(&self) -> Owner {
         self.view.owner
+    }
+
+    pub fn palette(&self) -> Palette {
+        self.view.palette
     }
 
     pub fn window(&self) -> HWND {
@@ -690,11 +760,27 @@ impl Popup {
             empty,
             count: group.members.len().max(group.launch_paths.len()),
             tiles,
+            matches: Vec::new(),
+            query: String::new(),
+            input: Vec::new(),
+            search_hint: if crate::language(&s.language) == crate::Language::Chinese {
+                crate::zh_cn::text("Search apps")
+            } else {
+                "Search apps"
+            },
+            search_empty: if crate::language(&s.language) == crate::Language::Chinese {
+                crate::zh_cn::text("No matching apps")
+            } else {
+                "No matching apps"
+            },
+            search_focused: false,
+            scroll_row: 0,
             palette: palette(s, group),
             mark: group.running_mark,
             hover: None,
             size: (0.0, 0.0),
         };
+        view.search();
         view.measure();
         Self::show(view, anchor, 8)
     }
@@ -728,6 +814,13 @@ impl Popup {
             empty,
             count: 0,
             tiles,
+            matches: Vec::new(),
+            query: String::new(),
+            input: Vec::new(),
+            search_hint: "",
+            search_empty: "",
+            search_focused: false,
+            scroll_row: 0,
             palette: Palette {
                 surface: 0,
                 folder: 0,
@@ -739,20 +832,65 @@ impl Popup {
             hover: None,
             size: (0.0, 0.0),
         };
+        view.search();
         view.measure();
         Self::show(view, anchor, 10)
     }
 
     /// Mouse input on the popup, in client pixels.
     pub fn mouse(&mut self, message: u32, x: i32, y: i32) -> Option<Click> {
+        if message == 0x0102 && self.view.search_focused {
+            // WM_CHAR carries one UTF-16 code unit. Keep pairs intact via from_utf16_lossy.
+            match x as u16 {
+                8 => {
+                    self.view.input.pop();
+                    if self.view.input.last().is_some_and(|c| (0xD800..=0xDBFF).contains(c)) {
+                        self.view.input.pop();
+                    }
+                }
+                c if c >= 32 && self.view.input.len() < 64 => self.view.input.push(c),
+                _ => return None,
+            }
+            self.view.search();
+            self.redraw();
+            return None;
+        }
+        if message == 0x020A {
+            if self.view.scroll(if x > 0 { -1 } else { 1 }) {
+                self.redraw();
+            }
+            return None;
+        }
         let hit = self.view.hit(x as f32 / self.scale, y as f32 / self.scale);
         match message {
             0x0200 => {
                 // WM_MOUSEMOVE
                 self.entered = true;
                 self.close_at = None;
+                if let Some((_, start_x, start_y)) = self.pressed {
+                    if (x - start_x).abs() + (y - start_y).abs() > 14 {
+                        self.dragging = true;
+                    }
+                }
                 if hit != self.view.hover {
                     self.view.hover = hit;
+                    self.redraw();
+                }
+                None
+            }
+            0x0201 => {
+                // WM_LBUTTONDOWN: capture lets a tile be dropped on the taskbar outside the popup.
+                if let Some(Hit::Tile(index)) = hit {
+                    if matches!(self.view.owner, Owner::Stack { .. }) {
+                        self.pressed = Some((index, x, y));
+                        self.dragging = false;
+                        let _ = unsafe { SetCapture(self.surface.window) };
+                    }
+                } else if hit == Some(Hit::Search) {
+                    self.view.search_focused = true;
+                    self.cancel_close();
+                    let _ = unsafe { SetForegroundWindow(self.surface.window) };
+                    let _ = unsafe { SetFocus(self.surface.window) };
                     self.redraw();
                 }
                 None
@@ -765,18 +903,38 @@ impl Popup {
                 self.schedule_close();
                 None
             }
-            0x0202 => match (hit?, self.view.owner) {
+            0x0202 => {
+                if self.pressed.is_some() {
+                    let _ = unsafe { ReleaseCapture() };
+                }
+                if let Some((index, _, _)) = self.pressed.take() {
+                    let dragging = std::mem::take(&mut self.dragging);
+                    if dragging {
+                        let Owner::Stack { slot, .. } = self.view.owner else { return None };
+                        let Target::App(member) = &self.view.tiles.get(index)?.target else { return None };
+                        return Some(Click::Extract {
+                            slot,
+                            member: member.clone(),
+                            point: (self.bounds.left + x, self.bounds.top + y),
+                        });
+                    }
+                    if hit != Some(Hit::Tile(index)) { return None; }
+                }
+                match (hit?, self.view.owner) {
                 // WM_LBUTTONUP
                 (Hit::Close, _) => Some(Click::Close),
                 (Hit::Tile(i), owner) => match (&self.view.tiles.get(i)?.target, owner) {
                     (Target::App(member), Owner::Stack { slot, .. }) => Some(Click::App {
                         slot,
                         member: member.clone(),
+                        anchor: self.bounds,
                     }),
                     (Target::Folder(path), _) => Some(Click::Folder(path.clone())),
                     _ => None,
                 },
-            },
+                (Hit::Search, _) => None,
+                }
+            }
             0x0205 => match (hit?, self.view.owner) {
                 // WM_RBUTTONUP
                 (Hit::Tile(i), Owner::Stack { slot, .. }) => {
@@ -809,6 +967,10 @@ impl Popup {
     /// pointer was outside the popup and its anchor for 450 ms. A popup opened from the keyboard
     /// waits for the pointer to come in first, at most 8 s.
     pub fn expired(&mut self, pointer: (i32, i32)) -> bool {
+        if self.pressed.is_some() || (self.view.search_focused &&
+            unsafe { GetForegroundWindow() } == self.surface.window) {
+            return false;
+        }
         let now = Instant::now();
         let on_popup = self.bounds.contains(pointer.0, pointer.1);
         if on_popup || self.anchor.contains(pointer.0, pointer.1) {
@@ -830,6 +992,227 @@ impl Popup {
             return now - self.opened >= Duration::from_secs(8);
         }
         now - since >= Duration::from_millis(450)
+    }
+}
+
+impl Drop for Popup {
+    fn drop(&mut self) {
+        if unsafe { GetCapture() } == self.surface.window {
+            let _ = unsafe { ReleaseCapture() };
+        }
+    }
+}
+
+/// A separate, non-layered top-level window lets DWM compose the app's actual windows into
+/// the overview. No screenshot copies or frame timer run in winBar.
+struct PreviewTile {
+    window: HWND,
+    title: String,
+    thumbnail: HTHUMBNAIL,
+}
+
+struct PreviewView {
+    tiles: Vec<PreviewTile>,
+    title: String,
+    palette: Palette,
+    scale: f32,
+    size: (i32, i32),
+    hover: Option<usize>,
+}
+
+impl PreviewView {
+    fn rect(index: usize) -> (f32, f32, f32, f32) {
+        (12.0 + (index % 3) as f32 * 207.0, 47.0 + (index / 3) as f32 * 161.0,
+            198.0, 151.0)
+    }
+
+    fn hit(&self, x: i32, y: i32) -> Option<usize> {
+        let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
+        (0..self.tiles.len()).find(|&index| {
+            let (left, top, width, height) = Self::rect(index);
+            x >= left && x < left + width && y >= top && y < top + height
+        })
+    }
+
+    fn paint(&self, c: &Canvas) {
+        let p = self.palette;
+        c.panel((self.size.0 as f32 / self.scale, self.size.1 as f32 / self.scale),
+            17.0, p.surface, p.edge);
+        c.text(&self.title, (18.0, 10.0, 600.0, 26.0), 14.0, 700, Align::Left, p.text);
+        for (index, tile) in self.tiles.iter().enumerate() {
+            let (x, y, w, h) = Self::rect(index);
+            c.fill_round((x, y, w, h), 9.0, blend(p.surface, p.folder,
+                if self.hover == Some(index) { 0.32 } else { 0.16 }));
+            c.fill_round((x + 7.0, y + 7.0, w - 14.0, 105.0), 5.0,
+                blend(p.surface, 0x000000, 0.13));
+            c.text(&tile.title, (x + 10.0, y + 117.0, w - 20.0, 24.0),
+                11.0, 500, Align::Left, p.text);
+        }
+    }
+}
+
+pub struct PreviewPopup {
+    window: HWND,
+    view: Box<PreviewView>,
+    bounds: Rect,
+    anchor: Rect,
+    outside_since: Option<Instant>,
+}
+
+impl PreviewPopup {
+    pub fn open(windows: &[&AppWindow], title: &str, palette: Palette, anchor: Rect) -> Option<Self> {
+        let count = windows.len().min(6);
+        if count == 0 { return None; }
+        let scale = crate::gfx::dpi_scale(anchor);
+        let size = ((633.0 * scale).round() as i32,
+            ((47 + count.div_ceil(3) * 161 + 12) as f32 * scale).round() as i32);
+        let bounds = place(anchor, size, 8);
+        let class = win::wide("winBar.Preview");
+        let instance = unsafe { GetModuleHandleW(PCWSTR::null()) };
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(preview_proc),
+            hInstance: instance,
+            lpszClassName: PCWSTR(class.as_ptr()),
+            ..Default::default()
+        };
+        unsafe { RegisterClassExW(&wc) };
+        let window = unsafe { CreateWindowExW(
+            0x80 | 0x0800_0000 | 0x8, // TOOLWINDOW | NOACTIVATE | TOPMOST
+            PCWSTR(class.as_ptr()), PCWSTR::null(), 0x8000_0000, // WS_POPUP
+            bounds.left, bounds.top, size.0, size.1,
+            core::ptr::null_mut(), core::ptr::null_mut(), instance, core::ptr::null_mut(),
+        ) };
+        if window.is_null() { return None; }
+        let tiles = windows.iter().take(count).map(|w| PreviewTile {
+            window: w.handle,
+            title: w.title.clone(),
+            thumbnail: core::ptr::null_mut(),
+        }).collect();
+        let mut popup = Self {
+            window,
+            view: Box::new(PreviewView { tiles, title: title.to_string(), palette, scale, size,
+                hover: None }),
+            bounds, anchor, outside_since: None,
+        };
+        unsafe {
+            SetWindowLongPtrW(window, -21, (&mut *popup.view as *mut PreviewView) as isize);
+            let region = CreateRoundRectRgn(0, 0, size.0 + 1, size.1 + 1,
+                (17.0 * scale) as i32, (17.0 * scale) as i32);
+            if SetWindowRgn(window, region, 0) == 0 {
+                let _ = DeleteObject(region as HGDIOBJ);
+            }
+            let _ = SetWindowPos(window, -1isize as HWND, bounds.left, bounds.top,
+                size.0, size.1, 0x0010 | 0x0040); // NOACTIVATE | SHOWWINDOW
+            let _ = InvalidateRect(window, core::ptr::null(), 0);
+        }
+        // DWM owns the live composition. Its source sizes determine letterboxed destinations.
+        for (index, tile) in popup.view.tiles.iter_mut().enumerate() {
+            if unsafe { DwmRegisterThumbnail(window, tile.window, &mut tile.thumbnail) }.is_err() {
+                continue;
+            }
+            let (x, y, w, h) = PreviewView::rect(index);
+            let (mut width, mut height) = ((w - 14.0) * scale, 105.0 * scale);
+            let mut source = SIZE::default();
+            if unsafe { DwmQueryThumbnailSourceSize(tile.thumbnail, &mut source) }.is_ok()
+                && source.cx > 0 && source.cy > 0 {
+                let fit = (width / source.cx as f32).min(height / source.cy as f32);
+                width = source.cx as f32 * fit;
+                height = source.cy as f32 * fit;
+            }
+            let left = ((x + 7.0) * scale + ((w - 14.0) * scale - width) / 2.0) as i32;
+            let top = ((y + 7.0) * scale + (105.0 * scale - height) / 2.0) as i32;
+            let properties = DWM_THUMBNAIL_PROPERTIES {
+                dwFlags: 0x1 | 0x4 | 0x8, // RECTDESTINATION | OPACITY | VISIBLE
+                rcDestination: RECT { left, top, right: left + width as i32,
+                    bottom: top + height as i32 },
+                opacity: 255,
+                fVisible: true.into(),
+                ..Default::default()
+            };
+            let _ = unsafe { DwmUpdateThumbnailProperties(tile.thumbnail, &properties) };
+        }
+        Some(popup)
+    }
+
+    pub fn window(&self) -> HWND { self.window }
+
+    pub fn mouse(&mut self, message: u32, x: i32, y: i32) -> bool {
+        match message {
+            0x0200 => {
+                self.outside_since = None;
+                let hover = self.view.hit(x, y);
+                if hover != self.view.hover {
+                    self.view.hover = hover;
+                    let _ = unsafe { InvalidateRect(self.window, core::ptr::null(), 0) };
+                }
+            }
+            0x0202 => {
+                if let Some(index) = self.view.hit(x, y) {
+                    cycle::bring(self.view.tiles[index].window);
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+
+    pub fn expired(&mut self, pointer: (i32, i32)) -> bool {
+        if self.bounds.contains(pointer.0, pointer.1)
+            || self.anchor.contains(pointer.0, pointer.1) {
+            self.outside_since = None;
+            return false;
+        }
+        Instant::now() - *self.outside_since.get_or_insert_with(Instant::now)
+            > Duration::from_millis(650)
+    }
+}
+
+impl Drop for PreviewPopup {
+    fn drop(&mut self) {
+        for tile in &self.view.tiles {
+            if !tile.thumbnail.is_null() {
+                let _ = unsafe { DwmUnregisterThumbnail(tile.thumbnail) };
+            }
+        }
+        unsafe {
+            SetWindowLongPtrW(self.window, -21, 0);
+            let _ = DestroyWindow(self.window);
+        }
+    }
+}
+
+unsafe extern "system" fn preview_proc(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match message {
+        0x000F => { // WM_PAINT
+            let mut paint = PAINTSTRUCT::default();
+            let dc = unsafe { BeginPaint(window, &mut paint) };
+            let view = unsafe { GetWindowLongPtrW(window, -21) as *const PreviewView };
+            if !view.is_null() {
+                let view = unsafe { &*view };
+                crate::gfx::paint_dc(dc, RECT { left: 0, top: 0, right: view.size.0,
+                    bottom: view.size.1 }, view.scale, |c| view.paint(c));
+            }
+            let _ = unsafe { EndPaint(window, &paint) };
+            0
+        }
+        0x0200 | 0x0202 | 0x02A3 => {
+            if message == 0x0200 {
+                let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: 0x2, hwndTrack: window, dwHoverTime: 0 };
+                let _ = unsafe { TrackMouseEvent(&mut track) };
+            }
+            let shell = crate::gfx::SHELL.load(std::sync::atomic::Ordering::Acquire);
+            if !shell.is_null() {
+                let packed = (i64::from(message) << 32) | ((l as u32) as i64);
+                let _ = unsafe { PostMessageW(shell, crate::gfx::WM_SURFACE_MOUSE,
+                    window as usize, packed as isize) };
+            }
+            0
+        }
+        0x0021 => 3, // MA_NOACTIVATE
+        _ => unsafe { DefWindowProcW(window, message, w, l) },
     }
 }
 

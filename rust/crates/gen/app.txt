@@ -36,6 +36,8 @@ WINDOWPLACEMENT
 IsWindow
 SendMessageW
 SetWindowTextW
+SetCapture ReleaseCapture GetCapture
+SetWindowLongPtrW DwmRegisterThumbnail DwmUpdateThumbnailProperties DwmUnregisterThumbnail DwmQueryThumbnailSourceSize DWM_THUMBNAIL_PROPERTIES
 GetWindowTextLengthW
 EnableWindow
 SetFocus

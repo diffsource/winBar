@@ -563,6 +563,11 @@ unsafe extern "system" fn surface_proc(
             );
             0
         }
+        0x0102 => {
+            // WM_CHAR, sent when the folder search explicitly receives keyboard focus.
+            forward(window, message, w as i64);
+            0
+        }
         0x0021 => 3, // WM_MOUSEACTIVATE: MA_NOACTIVATE
         _ => unsafe { DefWindowProcW(window, message, w, l) },
     }
@@ -581,6 +586,9 @@ pub fn unpack(l: LPARAM) -> (u32, i32, i32) {
     let low = l as u32;
     if message == 0x020A {
         return (message, low as u16 as i16 as i32, 0);
+    }
+    if message == 0x0102 {
+        return (message, low as i32, 0);
     }
     (
         message,
