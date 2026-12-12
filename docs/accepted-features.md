@@ -1,6 +1,6 @@
 # Accepted feature checklist
 
-This is the historical feature checklist from before the Rust-only source switch. Its “Shipped” and “Partial” labels describe earlier releases and are not a current Rust parity claim. Check the current [README](../README.md) and Rust source for supported behavior; in particular, the Rust folder popup does not yet include search, drag-out, or live window thumbnails.
+This is the historical feature checklist from before the Rust-only source switch. Its “Shipped” and “Partial” labels describe earlier releases and are not a current Rust parity claim. Check the current [README](../README.md) and Rust source for supported behavior.
 
 | # | Idea | Status |
 | --- | --- | --- |
