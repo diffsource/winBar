@@ -869,7 +869,11 @@ impl Engine {
                     app_id: member.app_id,
                 });
             }
-            Click::Extract { slot, member, point } => {
+            Click::Extract {
+                slot,
+                member,
+                point,
+            } => {
                 // Only commit a drag released over a visible taskbar. A canceled drag keeps
                 // the member in its folder. Starting a closed favorite gives it a taskbar tile.
                 let on_bar = win::taskbars().iter().any(|bar| {
@@ -883,7 +887,11 @@ impl Engine {
                     }
                 }
             }
-            Click::App { slot, member, anchor } => {
+            Click::App {
+                slot,
+                member,
+                anchor,
+            } => {
                 let palette = self.popup.as_ref().map(|p| p.palette());
                 self.popup = None;
                 let windows = crate::cycle::app_windows();
@@ -896,11 +904,14 @@ impl Engine {
                     .get(slot)
                     .is_some_and(|g| g.app_click_mode == 1);
                 let followup = if overview && mine.len() > 1 {
-                    self.preview = palette.and_then(|p| PreviewPopup::open(&mine,
-                        &member.name, p, anchor));
+                    self.preview =
+                        palette.and_then(|p| PreviewPopup::open(&mine, &member.name, p, anchor));
                     if self.preview.is_none() {
-                        Some(Followup::Windows(mine.iter().map(|w| (w.handle as isize,
-                            w.title.clone())).collect()))
+                        Some(Followup::Windows(
+                            mine.iter()
+                                .map(|w| (w.handle as isize, w.title.clone()))
+                                .collect(),
+                        ))
                     } else {
                         None
                     }
