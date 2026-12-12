@@ -1128,7 +1128,7 @@ impl PreviewView {
         );
         c.text(
             &self.title,
-            (18.0, 10.0, 600.0, 26.0),
+            (18.0, 10.0, self.size.0 as f32 / self.scale - 36.0, 26.0),
             14.0,
             700,
             Align::Left,
@@ -1187,7 +1187,7 @@ impl PreviewPopup {
         }
         let scale = crate::gfx::dpi_scale(anchor);
         let size = (
-            (633.0 * scale).round() as i32,
+            ((12 + count.min(3) * 207) as f32 * scale).round() as i32,
             ((47 + count.div_ceil(3) * 161 + 12) as f32 * scale).round() as i32,
         );
         let bounds = place(anchor, size, 8);
@@ -1268,10 +1268,12 @@ impl PreviewPopup {
             let _ = InvalidateRect(window, core::ptr::null(), false.into());
         }
         // DWM owns the live composition. Its source sizes determine letterboxed destinations.
+        let mut registered = 0;
         for (index, tile) in popup.view.tiles.iter_mut().enumerate() {
             if unsafe { DwmRegisterThumbnail(window, tile.window, &mut tile.thumbnail) }.is_err() {
                 continue;
             }
+            registered += 1;
             let (x, y, w, _) = PreviewView::rect(index);
             let (mut width, mut height) = ((w - 14.0) * scale, 105.0 * scale);
             let mut source = SIZE::default();
@@ -1298,6 +1300,9 @@ impl PreviewPopup {
                 ..Default::default()
             };
             let _ = unsafe { DwmUpdateThumbnailProperties(tile.thumbnail, &properties) };
+        }
+        if registered == 0 {
+            return None;
         }
         Some(popup)
     }
@@ -1514,13 +1519,33 @@ mod tests {
             })
             .collect();
         let mut view = View {
-            owner: Owner::Stack { bar: 0, slot: 0, keyboard: false },
-            title: String::new(), subtitle: "", empty: "", count: 12, tiles,
-            matches: Vec::new(), query: String::new(), input: Vec::new(),
-            search_hint: "Search apps", search_empty: "No matching apps",
-            search_focused: false, scroll_row: 0,
-            palette: Palette { surface: 0, folder: 0, text: 0, muted: 0, edge: 0 },
-            mark: 0, hover: None, size: (0.0, 0.0),
+            owner: Owner::Stack {
+                bar: 0,
+                slot: 0,
+                keyboard: false,
+            },
+            title: String::new(),
+            subtitle: "",
+            empty: "",
+            count: 12,
+            tiles,
+            matches: Vec::new(),
+            query: String::new(),
+            input: Vec::new(),
+            search_hint: "Search apps",
+            search_empty: "No matching apps",
+            search_focused: false,
+            scroll_row: 0,
+            palette: Palette {
+                surface: 0,
+                folder: 0,
+                text: 0,
+                muted: 0,
+                edge: 0,
+            },
+            mark: 0,
+            hover: None,
+            size: (0.0, 0.0),
         };
         view.search();
         assert_eq!(view.matches.len(), 12);
