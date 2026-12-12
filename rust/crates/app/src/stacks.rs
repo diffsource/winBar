@@ -363,7 +363,7 @@ impl View {
     }
 
     fn scroll(&mut self, rows: i32) -> bool {
-        if self.compact() {
+        if self.owner == Owner::Shelf || self.compact() {
             return false;
         }
         let max = self.matches.len().div_ceil(2).saturating_sub(3);
@@ -1557,5 +1557,10 @@ mod tests {
         assert_eq!(view.scroll_row, 0);
         assert_eq!(view.hit(20.0, 95.0), Some(Hit::Tile(10)));
         assert!(!view.scroll(1));
+        view.owner = Owner::Shelf;
+        view.input.clear();
+        view.search();
+        assert!(!view.scroll(1));
+        assert_eq!(view.hit(30.0, 285.0), Some(Hit::Tile(8)));
     }
 }
