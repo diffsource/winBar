@@ -1556,6 +1556,7 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
                 ENGINE.with_borrow_mut(|e| e.as_mut().and_then(|e| e.surface_mouse(w as HWND, l)));
             match followup {
                 Some(engine::Followup::Capsule(action)) => capsule_action(shell, action),
+                Some(engine::Followup::Refresh) => refresh(shell, false),
                 Some(engine::Followup::RemoveMenu { slot, app_id }) => {
                     remove_menu(shell, slot, &app_id)
                 }

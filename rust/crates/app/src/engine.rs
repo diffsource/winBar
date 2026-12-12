@@ -74,6 +74,8 @@ struct Sent {
 /// What the shell does after input on a surface; menus run there, outside the engine borrow.
 pub enum Followup {
     Capsule(crate::capsule::Action),
+    /// A folder member changed, so publish the new Explorer snapshot after the engine borrow.
+    Refresh,
     /// Right-click on an app in a folder: offer "Remove from folder".
     RemoveMenu {
         slot: usize,
@@ -885,6 +887,7 @@ impl Engine {
                     if stacks::member_windows(&member, &crate::cycle::app_windows()).is_empty() {
                         stacks::open_app(&member);
                     }
+                    return Some(Followup::Refresh);
                 }
             }
             Click::App {
