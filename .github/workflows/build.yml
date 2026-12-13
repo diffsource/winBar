@@ -28,10 +28,16 @@ jobs:
         run: |
           cargo build --workspace
           cargo test --workspace
-      - run: cargo build --release --workspace
+      - name: Package final release
+        run: ./release.ps1 -Final
       - uses: actions/upload-artifact@v4
         with:
           name: winBar-win-x64
           path: |
             rust/target/x86_64-pc-windows-msvc/release/TaskbarTweaker.exe
             rust/target/x86_64-pc-windows-msvc/release/TaskbarTap.dll
+      - uses: actions/upload-artifact@v4
+        with:
+          name: winBar-release-zip
+          path: rust/target/release-asset/TaskbarTweaker.zip
+          if-no-files-found: error
