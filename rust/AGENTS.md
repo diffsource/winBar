@@ -15,7 +15,7 @@ The Rust app and Rust Explorer helper are the only build and release path. The s
 | `crates/app/src/pages.rs`, `ui.rs` | Native settings pages, dialogs, controls and localized labels. |
 | `crates/app/src/zh_cn.rs`, `../localization/zh-CN.json` | Simplified Chinese text; `../localization/check.py` checks fixed UI strings. |
 | `crates/app/src/clock.rs`, `media.rs`, `capsule.rs`, `stacks.rs` | Taskbar overlays and app folders. |
-| `crates/app/src/update.rs`, `holm.rs`, `net.rs` | Background update and optional Holm download. Network work stays on worker threads. |
+| `crates/app/src/update.rs`, `companion.rs`, `net.rs` | Background update and optional Holm and Spotlite downloads. Network work stays on worker threads. |
 | `crates/tap` | DLL running inside Explorer. Handles taskbar XAML, hover motion and folder tiles. |
 | `crates/gen` | Windows binding generator. |
 | `../tests/fixtures` | Historical C# settings fixtures used by Rust compatibility tests. Keep them. |

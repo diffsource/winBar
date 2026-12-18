@@ -1,5 +1,5 @@
 //! HTTPS downloads through WinHTTP, SHA-256 through CNG and file version info: what the updater
-//! and the Holm installer need, without an HTTP or crypto crate. Everything here blocks, so it
+//! and the companion installer need, without an HTTP or crypto crate. Everything here blocks, so it
 //! runs on worker threads only.
 
 use crate::bindings::*;

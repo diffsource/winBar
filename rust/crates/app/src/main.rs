@@ -17,11 +17,11 @@ mod bindings;
 mod capsule;
 mod clock;
 mod colors;
+mod companion;
 mod cycle;
 mod engine;
 mod gfx;
 mod hider;
-mod holm;
 mod media;
 mod net;
 mod pages;
@@ -1593,15 +1593,17 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
             }
             return Some(0);
         }
-        holm::WM_HOLM => {
-            match w {
-                1 => {
-                    if let Some(release) = holm::take_pending() {
-                        pages::confirm_holm(release, current_language());
+        companion::WM_COMPANION => {
+            if let Some(&app) = companion::ALL.get(l as usize) {
+                match w {
+                    1 => {
+                        if let Some(release) = app.take_pending() {
+                            pages::confirm_companion(app, release, current_language());
+                        }
                     }
+                    2 => pages::companion_installed(app, current_language()),
+                    _ => {}
                 }
-                2 => pages::holm_installed(current_language()),
-                _ => {}
             }
             ui::sync();
             return Some(0);
