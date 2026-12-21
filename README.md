@@ -42,7 +42,7 @@ The native settings window has 14 pages with short explanations and grouped cont
 | **Clock and media** | Show a styled clock with a hover card for up to three remote time zones and battery status. An optional slim media line opens a compact player with playback and click-to-seek controls. |
 | **Folder shelf** | Open up to 20 selected folders from a compact popup with **Ctrl + Alt + O**, the tray menu, or your own pinned taskbar button. |
 | **Scenes** | Save taskbar arrangements and switch manually or with day and time rules. Work and Personal profiles remain available. |
-| **Keyboard shortcuts** | Change the shortcuts for Settings, the folder shelf, presentation mode, and Work/Personal profiles under **Settings → Help and maintenance**. |
+| **Keyboard shortcuts** | Change the shortcuts for Settings, the folder shelf, presentation mode, and Work/Personal profiles under **Settings → Actions**. |
 | **Power mode** | Choose Windows efficiency, balanced, or performance from the winBar tray menu. |
 | **Presentation mode** | Hide the right side and selected private app buttons with **Ctrl + Alt + P** while sharing your screen. |
 | **Hide app buttons** | Choose running programs or EXE files whose taskbar buttons should be hidden. The apps keep running; remove them from the hidden list to restore their buttons. |
@@ -66,7 +66,7 @@ Drag one taskbar icon onto another to create a folder. The icon you drop onto be
 | **Ctrl + Alt + P** | Toggle presentation mode |
 | **Win + A / Win + N** | Open Windows Quick Settings / notifications directly |
 
-The winBar shortcuts above are defaults; change them under **Settings → Help and maintenance → Keyboard shortcuts**.
+Change the default winBar shortcuts under **Settings → Actions → Keyboard shortcuts**.
 
 ## A few practical details
 
@@ -92,8 +92,8 @@ The winBar shortcuts above are defaults; change them under **Settings → Help a
 - **Presentation mode** changes taskbar visibility only. It does not hide open windows or replace your screen-sharing app's privacy controls.
 - **Scenes** apply one taskbar arrangement at a time. Automatic rules currently use days and local time windows. The music line and folder shelf are optional and do no media or folder work while disabled.
 - **Automatic updates** download from this repository's stable GitHub Releases. They are enabled by default and can be switched off in Settings. The first release with this feature is v1.0.2; earlier versions need one manual update. A staged update starts next time you launch winBar, so the current session is uninterrupted.
-- **Holm notch (optional):** **Settings → Help and maintenance → Holm notch** can install [Holm](https://github.com/ademerci/Holm), a separate MIT-licensed Dynamic Island-style notch by another developer. winBar downloads `Holm.exe` from Holm's latest stable GitHub release only when you click **Install Holm**, checks it against GitHub's SHA-256 checksum and the release version, installs it to `%LocalAppData%\Programs\Holm`, adds a Start menu shortcut and starts it. The file keeps its download mark, so Windows SmartScreen may ask before the first start. Holm updates itself after that; to remove it, quit Holm and delete that folder and the shortcut.
-- **Spotlite search (optional):** **Settings → Help and maintenance → Spotlite search** installs [Spotlite](https://github.com/diffsource/spotlite), a Spotlight-style launcher from the winBar team (Alt+Space). It uses the same checks as Holm and installs to `%LocalAppData%\Programs\Spotlite`. Spotlite does not update itself: use **Check for update…** there, after quitting Spotlite from its tray icon.
+- **Holm notch (optional)** — **Settings → Updates → Holm notch** can install [Holm](https://github.com/ademerci/Holm), a separate MIT-licensed Dynamic Island-style notch by another developer. winBar downloads `Holm.exe` from Holm's latest stable GitHub release only when you click **Install Holm**, checks it against GitHub's SHA-256 checksum and the release version, installs it to `%LocalAppData%\Programs\Holm`, adds a Start menu shortcut and starts it. The file keeps its download mark, so Windows SmartScreen may ask before the first start. Holm updates itself. To remove it, quit Holm and delete that folder and the shortcut.
+- **Spotlite search (optional)** — Go to **Settings → Updates → Spotlite search** and choose **Install Spotlite…**. Once you confirm, winBar downloads [Spotlite](https://github.com/diffsource/spotlite), checks the SHA-256 checksum, product name and version, and installs it to `%LocalAppData%\Programs\Spotlite`. Press **Alt + Space** to search for apps, files and folders. Spotlite runs separately and can update itself. To update it through winBar, quit Spotlite from its tray icon first and choose **Check for update…** in the same section.
 - Settings are stored in `%AppData%\TaskbarTweaker\settings.json`. Exported profiles and scenes can include full EXE paths; review them before sharing. Exported **themes** contain appearance values only.
 
 ## Build from source
