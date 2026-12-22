@@ -30,6 +30,13 @@ jobs:
           cargo test --workspace
       - name: Package final release
         run: ./release.ps1 -Final
+      # A static import this Windows lacks stops the EXE before main. The runner is older than Windows 11.
+      - name: The EXE starts
+        run: |
+          $exe = Start-Process target\x86_64-pc-windows-msvc\release\TaskbarTweaker.exe -ArgumentList --exit -PassThru
+          $null = $exe.Handle
+          if (-not $exe.WaitForExit(30000)) { $exe.Kill(); throw 'TaskbarTweaker.exe --exit did not finish' }
+          if ($exe.ExitCode -ne 0) { throw ('TaskbarTweaker.exe --exit returned 0x{0:X8}' -f $exe.ExitCode) }
       - uses: actions/upload-artifact@v4
         with:
           name: winBar-win-x64
