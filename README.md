@@ -21,6 +21,12 @@ Settings open in **English** on new installations. In **Settings → Behavior �
 
 The native settings window has 14 pages with short explanations and grouped controls. Changes apply immediately. Use the slider or arrow keys to adjust opacity.
 
+### If winBar does not start
+
+- **"Entry Point Not Found"** naming `PowerGetUserConfiguredACPowerMode` or a similar function: versions 1.17.0 to 1.19.0 need a Windows function that some versions lack. Use a newer release.
+- **"Windows protected your PC"**: the EXE is not code-signed, so SmartScreen warns about it. If you downloaded it from this repository's releases, choose **More info → Run anyway**. Smart App Control can block unsigned apps completely and has no exception for a single app.
+- Extract the ZIP first. Starting the EXE from inside the ZIP leaves `TaskbarTap.dll` behind.
+
 ## What you can customize
 
 | Feature | What it does |
@@ -87,7 +93,7 @@ Change the default winBar shortcuts under **Settings → Actions → Keyboard sh
 - **Hiding an app** affects its running taskbar buttons by full EXE path. It does not unpin the app, and some programs manage their own buttons.
 - **Individual tray app icons** still follow Windows Taskbar Settings. winBar controls the clock, Quick Settings cluster, app-icon area, and language indicator as groups; Windows does not expose the Wi-Fi, volume, and battery icons there as separate controls.
 - **The clock** sits over the Windows clock and lets clicks reach Windows. It scales with each monitor's display setting and stays hidden while an auto-hidden taskbar is offscreen or during full-screen use. World times and battery information appear only on hover; remaining battery time depends on what Windows reports.
-- **Power modes** use the Windows 11 power-mode API, which is separate from the active power plan. Vendor-specific thermal and performance modes remain in the manufacturer's tools.
+- **Power modes** use the Windows 11 power-mode API, which is separate from the active power plan. If your Windows version lacks it, only this menu does not work. Vendor-specific thermal and performance modes remain in the manufacturer's tools.
 - **Sound and mic quick actions** use the current Windows default audio endpoints. The capsule does not poll audio while hidden. A device's own hardware mute switch can still take priority over software mute.
 - **Presentation mode** changes taskbar visibility only. It does not hide open windows or replace your screen-sharing app's privacy controls.
 - **Scenes** apply one taskbar arrangement at a time. Automatic rules currently use days and local time windows. The music line and folder shelf are optional and do no media or folder work while disabled.

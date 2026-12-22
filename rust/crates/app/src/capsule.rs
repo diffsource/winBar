@@ -10,7 +10,7 @@ use crate::bindings::*;
 use crate::gfx::{Align, Surface};
 use crate::win::{self, Rect};
 use std::time::{Duration, Instant};
-use windows_core::GUID;
+use windows_core::{GUID, PCSTR, PCWSTR};
 
 /// Logical size; segments end at these x positions: settings, focus, power, volume, mic,
 /// workspaces.
@@ -325,34 +325,46 @@ fn on_battery() -> bool {
     unsafe { GetSystemPowerStatus(&mut status) }.as_bool() && status.ACLineStatus == 0
 }
 
+/// Calls one of the user-configured power mode functions in powrprof.dll. Not every Windows
+/// version has them, and a static import would stop winBar from starting there at all.
+fn power_mode_call(name: &core::ffi::CStr, mode: &mut GUID) -> bool {
+    type Call = unsafe extern "system" fn(*mut GUID) -> u32;
+    let library = win::wide("powrprof.dll");
+    let module = unsafe { LoadLibraryW(PCWSTR(library.as_ptr())) };
+    if module.is_null() {
+        return false;
+    }
+    let Some(address) = (unsafe { GetProcAddress(module, PCSTR(name.as_ptr().cast())) }) else {
+        return false;
+    };
+    let call: Call = unsafe { core::mem::transmute(address) };
+    unsafe { call(mode) == 0 }
+}
+
 /// Index into `POWER_MODES` of the mode for the current power source.
 pub fn power_mode() -> Option<usize> {
-    let mut mode = GUID::zeroed();
-    let result = unsafe {
-        if on_battery() {
-            PowerGetUserConfiguredDCPowerMode(&mut mode)
-        } else {
-            PowerGetUserConfiguredACPowerMode(&mut mode)
-        }
+    let name = if on_battery() {
+        c"PowerGetUserConfiguredDCPowerMode"
+    } else {
+        c"PowerGetUserConfiguredACPowerMode"
     };
-    (result == 0)
+    let mut mode = GUID::zeroed();
+    power_mode_call(name, &mut mode)
         .then(|| POWER_MODES.iter().position(|m| *m == mode))
         .flatten()
 }
 
 /// shortcut: no Samsung Settings entry (PowerMode.SamsungAvailable); add it if asked.
 pub fn set_power_mode(index: usize) -> bool {
-    let Some(mode) = POWER_MODES.get(index) else {
+    let Some(mut mode) = POWER_MODES.get(index).copied() else {
         return false;
     };
-    let result = unsafe {
-        if on_battery() {
-            PowerSetUserConfiguredDCPowerMode(mode)
-        } else {
-            PowerSetUserConfiguredACPowerMode(mode)
-        }
+    let name = if on_battery() {
+        c"PowerSetUserConfiguredDCPowerMode"
+    } else {
+        c"PowerSetUserConfiguredACPowerMode"
     };
-    result == 0
+    power_mode_call(name, &mut mode)
 }
 
 #[cfg(test)]
@@ -368,5 +380,19 @@ mod tests {
         assert_eq!(segment(260.0), 4);
         assert_eq!(segment(300.0), 5);
         assert_eq!(segment(400.0), 5);
+    }
+
+    #[test]
+    fn missing_power_mode_function_only_fails_the_call() {
+        let mut mode = GUID::zeroed();
+        assert!(!power_mode_call(
+            c"PowerModeFunctionWindowsLacks",
+            &mut mode
+        ));
+    }
+
+    #[test]
+    fn power_mode_functions_are_not_static_imports() {
+        assert!(!include_str!("bindings.rs").contains("UserConfigured"));
     }
 }
