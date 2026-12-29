@@ -1225,8 +1225,27 @@ impl windows_core::imp::TypeKind for AgileHandler {
     type TypeKind = windows_core::imp::InterfaceType;
 }
 impl windows_core::RuntimeType for AgileHandler {
-    const SIGNATURE: windows_core::imp::ConstBuffer =
-        <PointerEventHandler as windows_core::RuntimeType>::SIGNATURE;
+    // IReference<T> hashes this signature to derive its WinRT IID. A delegate needs
+    // delegate({IID}); the generated interface's bare {IID} makes AddHandler reject the box.
+    const SIGNATURE: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::new()
+        .push_slice(b"delegate(")
+        .push_other(<PointerEventHandler as windows_core::RuntimeType>::SIGNATURE)
+        .push_slice(b")");
+}
+
+#[cfg(test)]
+mod delegate_tests {
+    use super::AgileHandler;
+
+    #[test]
+    fn boxed_pointer_delegate_has_the_expected_winrt_iid() {
+        // UUIDv5 for IReference<delegate({e4385929-c004-4bcf-8970-359486e39f88})>.
+        // A bare interface signature produces a different IID.
+        assert_eq!(
+            <windows_reference::IReference<AgileHandler> as windows_core::Interface>::IID,
+            windows_core::GUID::from_u128(0xe33644c8_e0e0_5645_8722_60066c85873c)
+        );
+    }
 }
 
 /// Subscribes `f` to a routed pointer event of `element`. The handler holds `item` weakly: a
