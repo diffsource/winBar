@@ -1392,7 +1392,7 @@ fn watch_drag_root(button: &UIElement, root: usize) {
             &content,
             UIElement::PointerCaptureLostEvent(),
             root,
-            clear_released_drag_from_root,
+            finish_drag_after_capture_loss,
         );
     if moved || released || canceled || capture_lost {
         let mut state = lock(&STATE);
@@ -1438,6 +1438,16 @@ fn finish_drag_from_root(root: usize) {
 }
 
 fn clear_released_drag_from_root(_: usize) {
+    clear_released_drag();
+}
+
+fn finish_drag_after_capture_loss(root: usize) {
+    if stacks::primary_button_down() {
+        return;
+    }
+    // Explorer may replace the routed release with capture loss. Keep a valid folder drop before
+    // clearing a stranded cue; finish_drag itself still requires the pointer inside one target.
+    finish_drag_from_root(root);
     clear_released_drag();
 }
 
