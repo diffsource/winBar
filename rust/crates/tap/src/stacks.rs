@@ -213,6 +213,92 @@ pub(crate) fn build_badge(identity: bool) -> Result<Border> {
     Ok(hit)
 }
 
+fn drop_cue_colors(accent_color: u32) -> (u8, u8, u8, u8, u8, u8) {
+    let (r, g, b) = if accent_color == 0 {
+        (47, 76, 110)
+    } else {
+        (
+            (accent_color >> 16) as u8,
+            (accent_color >> 8) as u8,
+            accent_color as u8,
+        )
+    };
+    let light = u32::from(r) * 2126 + u32::from(g) * 7152 + u32::from(b) * 722 > 1_430_000;
+    let (ink_r, ink_g, ink_b) = if light { (23, 39, 57) } else { (240, 249, 255) };
+    (r, g, b, ink_r, ink_g, ink_b)
+}
+
+/// A quiet folder drop cue over an app icon. It never receives input: Explorer keeps its native
+/// click and between-icon reorder gesture, while the central folder zone has a visible target.
+/// The tint follows the taskbar color, with a neutral fallback for Windows' default style.
+pub(crate) fn build_drop_cue(accent_color: u32) -> Result<Border> {
+    let (r, g, b, ink_r, ink_g, ink_b) = drop_cue_colors(accent_color);
+    let cue = activate::<Border>()?;
+    let frame = cue.cast::<FrameworkElement>()?;
+    // Keep the cue inside Explorer's existing 32-DIP icon panel so it cannot change taskbar
+    // measurement or make neighboring buttons shift on its own.
+    frame.SetWidth(32.0)?;
+    frame.SetHeight(32.0)?;
+    align(&cue, CENTER, CENTER)?;
+    cue.SetCornerRadius(corners(10.0))?;
+    cue.SetBackground(&brush(58, r, g, b)?)?;
+    cue.SetBorderBrush(&brush(218, ink_r, ink_g, ink_b)?)?;
+    cue.SetBorderThickness(Thickness {
+        left: 1.0,
+        top: 1.0,
+        right: 1.0,
+        bottom: 1.0,
+    })?;
+    cue.cast::<UIElement>()?.SetIsHitTestVisible(false)?;
+
+    let canvas = Canvas::new()?;
+    let plus = activate::<Border>()?;
+    let plus_frame = plus.cast::<FrameworkElement>()?;
+    plus_frame.SetWidth(13.0)?;
+    plus_frame.SetHeight(13.0)?;
+    plus.SetCornerRadius(corners(6.5))?;
+    plus.SetBackground(&brush(238, r, g, b)?)?;
+    plus.SetBorderBrush(&brush(170, ink_r, ink_g, ink_b)?)?;
+    plus.SetBorderThickness(Thickness {
+        left: 0.5,
+        top: 0.5,
+        right: 0.5,
+        bottom: 0.5,
+    })?;
+    let glyph = activate::<TextBlock>()?;
+    glyph.SetText("+")?;
+    glyph.SetFontSize(10.5)?;
+    glyph.SetForeground(&brush(255, ink_r, ink_g, ink_b)?)?;
+    align(&glyph, CENTER, CENTER)?;
+    plus.SetChild(&glyph)?;
+    Canvas::SetLeft(&plus, 18.0)?;
+    Canvas::SetTop(&plus, 18.0)?;
+    canvas
+        .cast::<Panel>()?
+        .Children()?
+        .Append(&plus.cast::<UIElement>()?)?;
+    cue.SetChild(&canvas)?;
+    Ok(cue)
+}
+
+/// Refresh the cached cue after a theme/color change. Called only when a new drag target appears.
+pub(crate) fn paint_drop_cue(cue: &Border, accent_color: u32) -> Result<()> {
+    let (r, g, b, ink_r, ink_g, ink_b) = drop_cue_colors(accent_color);
+    cue.SetBackground(&brush(58, r, g, b)?)?;
+    cue.SetBorderBrush(&brush(218, ink_r, ink_g, ink_b)?)?;
+    let plus = cue
+        .Child()?
+        .cast::<Panel>()?
+        .Children()?
+        .GetAt(0)?
+        .cast::<Border>()?;
+    plus.SetBackground(&brush(238, r, g, b)?)?;
+    plus.SetBorderBrush(&brush(170, ink_r, ink_g, ink_b)?)?;
+    plus.Child()?
+        .cast::<TextBlock>()?
+        .SetForeground(&brush(255, ink_r, ink_g, ink_b)?)
+}
+
 /// Positional badge text: the number of apps in the stack.
 pub(crate) fn paint_count(badge: &Border, size: u32) -> Result<()> {
     badge

@@ -315,6 +315,8 @@ struct PinnedUi {
     hidden_by_us: bool,
     /// Count badge or folder tile on the anchor's `IconPanel`.
     badge: Option<UiWeak<Border>>,
+    /// Decorative folder-drop cue; it never receives pointer input.
+    drop_cue: Option<UiWeak<Border>>,
     /// The badge is a folder tile (identity stack) rather than a count.
     folder_tile: bool,
 }
@@ -1934,8 +1936,10 @@ fn in_icon_center(point: POINT, rect: &RECT) -> bool {
     if width < 16 || height < 16 {
         return false;
     }
-    let inset_x = (width / 4).max(4);
-    let inset_y = (height / 4).max(4);
+    // The central 60% is a forgiving folder target; the outer 20% on each side remains the
+    // native between-icon reorder region.
+    let inset_x = (width / 5).max(4);
+    let inset_y = (height / 5).max(4);
     point.x >= rect.left + inset_x
         && point.x < rect.right - inset_x
         && point.y >= rect.top + inset_y
@@ -2163,14 +2167,40 @@ fn observe_drag_motion(root: usize) {
         }
     }
     let live = live_target_at(root, point, &source, &snapshot, peer_offset);
-    let mut state = lock(&STATE);
-    if let Some(drag) = state
-        .drag
-        .as_mut()
-        .filter(|drag| drag.root == root && drag.started == started)
-    {
-        drag.snapshot = snapshot;
-        update_drag_candidate(drag, point, now, live);
+    let (previous, current) = {
+        let mut state = lock(&STATE);
+        let change = state
+            .drag
+            .as_mut()
+            .filter(|drag| drag.root == root && drag.started == started)
+            .and_then(|drag| {
+                let before = drag.candidate.clone();
+                drag.snapshot = snapshot;
+                update_drag_candidate(drag, point, now, live);
+                (!proto::same_id(&before, &drag.candidate))
+                    .then(|| (before, drag.candidate.clone()))
+            });
+        let find = |id: &[u16]| {
+            (!id.is_empty())
+                .then(|| {
+                    state
+                        .pinned
+                        .iter()
+                        .find(|item| item.root == root && proto::same_id(&item.app_id, id))
+                        .cloned()
+                })
+                .flatten()
+        };
+        change.map_or((None, None), |(before, after)| {
+            (find(&before), find(&after))
+        })
+    };
+    // Routed events for this root run on its XAML thread. Neither visual call holds STATE.
+    if let Some(previous) = previous {
+        drag_target(&previous, false);
+    }
+    if let Some(current) = current {
+        drag_target(&current, true);
     }
 }
 
@@ -2199,7 +2229,7 @@ fn remember_drag_target(item: &Pinned) {
     };
     let pointer = cursor();
     let now = unsafe { GetTickCount64() };
-    let previous = {
+    let (previous, from_folder_tile) = {
         let mut state = lock(&STATE);
         let Some(drag) = &mut state.drag else {
             return;
@@ -2219,7 +2249,8 @@ fn remember_drag_target(item: &Pinned) {
         drag.last_target = item.app_id.clone();
         drag.last_target_ms = now;
         drag.last_target_point = pointer;
-        if pointer.is_some_and(|point| in_icon_center(point, &target)) {
+        let center_hit = pointer.is_some_and(|point| in_icon_center(point, &target));
+        if center_hit {
             if changed || drag.entered_center_since == 0 {
                 drag.entered_center_since = now;
             }
@@ -2228,19 +2259,25 @@ fn remember_drag_target(item: &Pinned) {
             drag.entered_center_since = 0;
             drag.entered_center_point = None;
         }
-        previous_id.and_then(|id| {
+        // A regular app drag uses the sampled center-zone candidate for its cue. The original
+        // folder-tile path keeps its hover cue without changing its merge gesture.
+        let from_folder_tile = drag.from_folder_tile;
+        let previous = previous_id.filter(|_| from_folder_tile).and_then(|id| {
             state
                 .pinned
                 .iter()
                 .find(|other| other.root == item.root && proto::same_id(&other.app_id, &id))
                 .cloned()
-        })
+        });
+        (previous, from_folder_tile)
     };
     if let Some(previous) = previous {
         let queue = previous.queue.clone();
         enqueue(&queue, move || drag_target(&previous, false));
     }
-    drag_target(item, true);
+    if from_folder_tile {
+        drag_target(item, true);
+    }
 }
 
 fn near_bounds(point: POINT, bounds: &RECT, x: i32, y: i32) -> bool {
@@ -2356,7 +2393,7 @@ fn finish_drag(released: &Pinned) -> bool {
     let Some(point) = cursor() else {
         return false;
     };
-    let (drag, receiver, previous, release_on_bar) = {
+    let (drag, receiver, previous, candidate, release_on_bar) = {
         let mut state = lock(&STATE);
         let Some(drag) = state.drag.take() else {
             return false;
@@ -2372,8 +2409,20 @@ fn finish_drag(released: &Pinned) -> bool {
                     && state.owner(item.root) == drag.bar
             })
             .cloned();
-        (drag, state.receiver, previous, release_on_bar)
+        let candidate = state
+            .pinned
+            .iter()
+            .find(|item| {
+                !drag.candidate.is_empty()
+                    && item.root == drag.root
+                    && proto::same_id(&item.app_id, &drag.candidate)
+            })
+            .cloned();
+        (drag, state.receiver, previous, candidate, release_on_bar)
     };
+    if let Some(candidate) = candidate {
+        drag_target(&candidate, false);
+    }
     if let Some(previous) = &previous {
         let queue = previous.queue.clone();
         let previous = Arc::clone(previous);
@@ -2473,6 +2522,7 @@ fn hover(item: &Pinned, hovering: Option<bool>) {
 }
 
 fn drag_target(item: &Pinned, active: bool) {
+    set_drop_cue(item, active);
     let mode = lock(&STATE).hover_mode;
     let (Some(panel), Ok(mut state)) = (item.panel.get(), item.motion.try_lock()) else {
         return;
@@ -2480,12 +2530,65 @@ fn drag_target(item: &Pinned, active: bool) {
     motion::drag_target(&panel, &mut state, mode, active);
 }
 
+/// A decorative glass outline plus a tiny add mark communicates the folder zone without
+/// intercepting Explorer's pointer stream. Create it only for a real candidate, then reuse it.
+fn set_drop_cue(item: &Pinned, active: bool) {
+    let accent = if active {
+        let config = lock(&STATE).config(item.root);
+        if (2..=4).contains(&config.accent_state) {
+            config.accent_color
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    let Ok(mut ui) = item.ui.try_lock() else {
+        return;
+    };
+    let mut cue = ui.drop_cue.as_ref().and_then(UiWeak::get);
+    let mut created_now = false;
+    if cue.is_none()
+        && active
+        && let Some(panel) = item.panel.get()
+        && panel.cast::<Grid>().is_ok()
+        && let Ok(children) = panel.cast::<Panel>().and_then(|panel| panel.Children())
+        && let Ok(created) = stacks::build_drop_cue(accent)
+        && let Ok(element) = created.cast::<UIElement>()
+        && children.Append(&element).is_ok()
+    {
+        ui.drop_cue = UiWeak::new(&created);
+        cue = Some(created);
+        created_now = true;
+    }
+    if let Some(cue) = cue {
+        if active && !created_now {
+            let _ = stacks::paint_drop_cue(&cue, accent);
+        }
+        let _ = cue.cast::<UIElement>().and_then(|element| {
+            element.SetVisibility(if active { VISIBLE } else { COLLAPSED })
+        });
+    }
+}
+
 fn leave(item: &Pinned) {
     let mode = lock(&STATE).hover_mode;
+    let keep_cue = lock(&STATE).drag.as_ref().is_some_and(|drag| {
+        drag.root == item.root
+            && !drag.candidate.is_empty()
+            && proto::same_id(&drag.candidate, &item.app_id)
+    });
+    if !keep_cue {
+        set_drop_cue(item, false);
+    }
     let (Some(panel), Ok(mut state)) = (item.panel.get(), item.motion.try_lock()) else {
         return;
     };
-    motion::leave(&panel, &mut state, mode);
+    if keep_cue {
+        motion::hover(&panel, &mut state, mode, false);
+    } else {
+        motion::leave(&panel, &mut state, mode);
+    }
 }
 
 fn on_wheel(item: &Arc<Pinned>, args: &PointerRoutedEventArgs) {
@@ -2745,6 +2848,11 @@ pub(crate) fn restore_all() {
                             .cast::<UIElement>()
                             .and_then(|b| b.SetVisibility(COLLAPSED));
                     }
+                    if let Some(cue) = ui.drop_cue.as_ref().and_then(UiWeak::get) {
+                        let _ = cue
+                            .cast::<UIElement>()
+                            .and_then(|element| element.SetVisibility(COLLAPSED));
+                    }
                 }
                 if let (Some(panel), Ok(mut state)) = (item.panel.get(), item.motion.try_lock()) {
                     let hovering = state.hovering;
@@ -2946,10 +3054,20 @@ mod drag_tests {
         let id = |name: &str| name.encode_utf16().collect::<Vec<_>>();
         assert!(center_target(POINT { x: 124, y: 524 }, &drag.source, &drag.snapshot).is_empty());
         assert!(center_target(POINT { x: 151, y: 524 }, &drag.source, &drag.snapshot).is_empty());
+        assert!(center_target(POINT { x: 156, y: 524 }, &drag.source, &drag.snapshot).is_empty());
+        assert_eq!(
+            center_target(POINT { x: 157, y: 524 }, &drag.source, &drag.snapshot),
+            id("b")
+        );
         assert_eq!(
             center_target(POINT { x: 172, y: 524 }, &drag.source, &drag.snapshot),
             id("b")
         );
+        assert_eq!(
+            center_target(POINT { x: 186, y: 524 }, &drag.source, &drag.snapshot),
+            id("b")
+        );
+        assert!(center_target(POINT { x: 187, y: 524 }, &drag.source, &drag.snapshot).is_empty());
 
         let mut ambiguous = drag.snapshot.clone();
         ambiguous.push((id("d"), icon(148)));
