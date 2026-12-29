@@ -1405,6 +1405,13 @@ fn change_settings(shell: HWND, change: impl FnOnce(&mut Engine)) {
     ui::sync();
 }
 
+/// Apply a trackbar's intermediate value without rebuilding its live control or writing a file
+/// for every pointer move. The final value goes through change_settings on release.
+fn preview_settings(shell: HWND, change: impl FnOnce(&mut Engine)) {
+    ENGINE.with_borrow_mut(|engine| engine.as_mut().map(change));
+    refresh(shell, false);
+}
+
 fn exit_app(shell: HWND) {
     ENGINE.with_borrow_mut(|engine| {
         if let Some(engine) = engine.as_mut() {
