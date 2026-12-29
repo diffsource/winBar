@@ -341,7 +341,12 @@ fn set_text(window: HWND, text: &str) {
     let _ = unsafe { SetWindowTextW(window, PCWSTR(text.as_ptr())) };
 }
 
-fn show_choice_menu(button: HWND, owner: HWND, options: &[String], selected: usize) -> Option<usize> {
+fn show_choice_menu(
+    button: HWND,
+    owner: HWND,
+    options: &[String],
+    selected: usize,
+) -> Option<usize> {
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
         return None;
@@ -361,7 +366,16 @@ fn show_choice_menu(button: HWND, owner: HWND, options: &[String], selected: usi
     }
     // The Windows menu supplies keyboard navigation, type-ahead, and a checked current value.
     let command = unsafe {
-        TrackPopupMenu(menu, 0x100, bounds.left, bounds.bottom, 0, owner, core::ptr::null()).0
+        TrackPopupMenu(
+            menu,
+            0x100,
+            bounds.left,
+            bounds.bottom,
+            0,
+            owner,
+            core::ptr::null(),
+        )
+        .0
     }; // TPM_RETURNCMD
     let _ = unsafe { DestroyMenu(menu) };
     usize::try_from(command)
@@ -949,7 +963,8 @@ impl Ui {
                     for (options, selected, act) in lists {
                         let id = FIRST_ID + self.controls.len();
                         if !options.is_empty() && options.len() <= 14 {
-                            let selected_text = options.get(selected).map(String::as_str).unwrap_or("");
+                            let selected_text =
+                                options.get(selected).map(String::as_str).unwrap_or("");
                             let button = self.create(
                                 "BUTTON",
                                 selected_text,
@@ -971,7 +986,9 @@ impl Ui {
                             );
                             for option in &options {
                                 let option = win::wide(option);
-                                unsafe { SendMessageW(combo, 0x0143, 0, option.as_ptr() as LPARAM) }; // CB_ADDSTRING
+                                unsafe {
+                                    SendMessageW(combo, 0x0143, 0, option.as_ptr() as LPARAM)
+                                }; // CB_ADDSTRING
                             }
                             unsafe {
                                 SendMessageW(combo, 0x014E, selected, 0); // CB_SETCURSEL
@@ -1680,8 +1697,8 @@ fn host_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRES
                 let (window, kind) = (control.window, control.kind);
                 let focus = match kind {
                     Kind::Check | Kind::Button | Kind::MenuChoice => code == 6, // BN_SETFOCUS
-                    Kind::Combo => code == 3,                // CBN_SETFOCUS
-                    Kind::Edit => code == 0x100,             // EN_SETFOCUS
+                    Kind::Combo => code == 3,                                   // CBN_SETFOCUS
+                    Kind::Edit => code == 0x100,                                // EN_SETFOCUS
                 };
                 if focus {
                     ui.ensure_visible(index);
@@ -1743,7 +1760,10 @@ fn paint_brand(window: HWND) {
     };
     gfx::paint_dc(dc, area, s, |c| {
         c.fill_rect((0.0, 0.0, side, client.bottom as f32 / s), SIDEBAR);
-        c.fill_rect((side - 1.0, 0.0, 1.0, client.bottom as f32 / s), CARD_BORDER);
+        c.fill_rect(
+            (side - 1.0, 0.0, 1.0, client.bottom as f32 / s),
+            CARD_BORDER,
+        );
         c.text(
             "winBar",
             (18.0, 14.0, (side - 36.0).max(0.0), 29.0),
@@ -1803,7 +1823,11 @@ fn draw_nav(item: &DRAWITEMSTRUCT) {
         }
         if active {
             c.fill_round((0.0, 1.0, w, pill), 7.0, SIDEBAR_ACTIVE);
-            c.fill_round((0.0, (pill - 14.0) / 2.0 + 1.0, 2.0, 14.0), 1.0, SIDEBAR_ACCENT);
+            c.fill_round(
+                (0.0, (pill - 14.0) / 2.0 + 1.0, 2.0, 14.0),
+                1.0,
+                SIDEBAR_ACCENT,
+            );
         } else if selected {
             // A search result may be keyboard selected before it is opened.
             c.fill_round(
