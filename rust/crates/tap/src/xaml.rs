@@ -100,6 +100,7 @@ struct Drag {
     started: u64,
     last_target: Vec<u16>,
     last_target_ms: u64,
+    last_target_point: Option<POINT>,
 }
 
 struct State {
@@ -1549,6 +1550,7 @@ fn begin_drag(item: &Pinned) -> bool {
         started: unsafe { GetTickCount64() },
         last_target: Vec::new(),
         last_target_ms: 0,
+        last_target_point: None,
     });
     true
 }
@@ -1565,6 +1567,7 @@ fn remember_drag_target(item: &Pinned) {
         x: (target.left + target.right) / 2,
         y: (target.top + target.bottom) / 2,
     };
+    let pointer = cursor();
     let previous = {
         let mut state = lock(&STATE);
         let Some(drag) = &mut state.drag else {
@@ -1584,6 +1587,7 @@ fn remember_drag_target(item: &Pinned) {
         };
         drag.last_target = item.app_id.clone();
         drag.last_target_ms = unsafe { GetTickCount64() };
+        drag.last_target_point = pointer;
         previous_id.and_then(|id| {
             state
                 .pinned
@@ -1619,6 +1623,20 @@ fn recent_drag_target(point: POINT, bounds: &RECT, remembered: u64, now: u64) ->
         || (age <= 2_000 && near_bounds(point, bounds, 0, 0))
 }
 
+/// Explorer may slide the intended icon away to make room for a native reorder. If the pointer
+/// stayed where it hovered that icon, keep its identity even though its current bounds moved.
+fn shifted_drag_target(point: POINT, hovered: Option<POINT>, remembered: u64, now: u64) -> bool {
+    let Some(hovered) = hovered else { return false };
+    if remembered == 0 || now.wrapping_sub(remembered) > 2_000 {
+        return false;
+    }
+    let (dx, dy) = (
+        i64::from(point.x) - i64::from(hovered.x),
+        i64::from(point.y) - i64::from(hovered.y),
+    );
+    dx * dx + dy * dy <= 24 * 24
+}
+
 /// A release checks only its own element and the last remembered target. Explorer may reorder
 /// buttons during a drag, so a remembered AppId is valid only when its live element still has it.
 /// Ambiguous or unknown targets are left to the app's bounded UI Automation hit test.
@@ -1629,6 +1647,7 @@ fn drop_target_at(
     remembered: Option<&(Vec<u16>, RECT)>,
     remembered_id: &[u16],
     remembered_at: u64,
+    remembered_point: Option<POINT>,
     now: u64,
 ) -> Vec<u16> {
     let release_hit = release.filter(|(id, rect)| {
@@ -1648,7 +1667,10 @@ fn drop_target_at(
         _ => {}
     }
     remembered
-        .filter(|(_, rect)| recent_drag_target(point, rect, remembered_at, now))
+        .filter(|(_, rect)| {
+            recent_drag_target(point, rect, remembered_at, now)
+                || shifted_drag_target(point, remembered_point, remembered_at, now)
+        })
         .map_or_else(Vec::new, |(id, _)| id.clone())
 }
 
@@ -1754,6 +1776,7 @@ fn finish_drag(released: &Pinned) -> bool {
         remembered,
         &drag.last_target,
         drag.last_target_ms,
+        drag.last_target_point,
         unsafe { GetTickCount64() },
     );
     // The app gets one last bounded UI Automation hit test if the target is still unknown.
@@ -2139,6 +2162,7 @@ mod drag_tests {
                 Some(&remembered),
                 &id("b"),
                 1000,
+                None,
                 1200
             ),
             id("c")
@@ -2151,6 +2175,7 @@ mod drag_tests {
                 Some(&remembered),
                 &id("b"),
                 1000,
+                None,
                 1200
             ),
             id("b")
@@ -2163,6 +2188,7 @@ mod drag_tests {
                 Some(&remembered),
                 &id("b"),
                 1000,
+                None,
                 1200
             ),
             id("b")
@@ -2176,10 +2202,49 @@ mod drag_tests {
                 Some(&overlapping),
                 &id("b"),
                 1000,
+                None,
                 1200
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn shifted_target_still_accepts_a_stationary_drop() {
+        let id = |name: &str| name.encode_utf16().collect::<Vec<_>>();
+        let source = id("a");
+        let moved = (
+            id("b"),
+            RECT {
+                left: 200,
+                top: 500,
+                right: 248,
+                bottom: 548,
+            },
+        );
+        let hovered = POINT { x: 124, y: 524 };
+        let target = drop_target_at(
+            POINT { x: 125, y: 524 },
+            &source,
+            None,
+            Some(&moved),
+            &id("b"),
+            1000,
+            Some(hovered),
+            1200,
+        );
+        assert_eq!(target, id("b"));
+        assert!(drop_target_at(
+            POINT { x: 180, y: 524 },
+            &source,
+            None,
+            Some(&moved),
+            &id("b"),
+            1000,
+            Some(hovered),
+            1200,
+        )
+        .is_empty());
     }
 
     #[test]
@@ -2202,14 +2267,16 @@ mod drag_tests {
                 Some(&recycled_remembered),
                 &id("b"),
                 1000,
+                None,
                 1200
             )
             .is_empty()
         );
-        assert!(drop_target_at(point, &source, None, None, &id("b"), 1000, 1200).is_empty());
+        assert!(drop_target_at(point, &source, None, None, &id("b"), 1000, None, 1200).is_empty());
         let source_button = (source.clone(), rect);
         assert!(
-            drop_target_at(point, &source, Some(&source_button), None, &[], 0, 1200).is_empty()
+            drop_target_at(point, &source, Some(&source_button), None, &[], 0, None, 1200)
+                .is_empty()
         );
     }
 }
