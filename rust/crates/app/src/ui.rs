@@ -352,7 +352,7 @@ fn show_choice_menu(
         return None;
     }
     for (index, option) in options.iter().enumerate() {
-        let label = win::wide(option);
+        let label = win::wide(&option.replace('&', "&&"));
         let flags = if index == selected { 0x8 } else { 0 }; // MF_CHECKED
         if !unsafe { AppendMenuW(menu, flags, index + 1, PCWSTR(label.as_ptr())) }.as_bool() {
             let _ = unsafe { DestroyMenu(menu) };
@@ -466,6 +466,8 @@ pub fn open(page: Option<usize>) {
         }
         let dpi = GetDpiForWindow(window).max(96) as i32;
         // The title bar and Settings use one light neutral surface.
+        let light_mode = 0u32;
+        let _ = DwmSetWindowAttribute(window, 20, &light_mode as *const u32 as LPCVOID, 4);
         for (attribute, rgb) in [(35u32, SIDEBAR), (34, SIDEBAR), (36, INK)] {
             let value = colorref(rgb);
             let _ = DwmSetWindowAttribute(window, attribute, &value as *const u32 as LPCVOID, 4);
