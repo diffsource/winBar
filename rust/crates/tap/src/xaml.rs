@@ -277,12 +277,14 @@ struct ItemUi {
     changed: bool,
 }
 
-/// A taskbar app button, tracked through its `IconPanel`.
+/// A taskbar app button, tracked even when a Windows template omits `IconPanel` or its state group.
 struct Pinned {
     handle: InstanceHandle,
+    button_identity: usize,
+    panel_quality: u8,
     button: UiWeak<FrameworkElement>,
     panel: UiWeak<FrameworkElement>,
-    states: UiWeak<VisualStateGroup>,
+    states: Option<UiWeak<VisualStateGroup>>,
     parent: usize,
     queue: DispatcherQueue,
     root: usize,
@@ -660,11 +662,12 @@ fn pinned_only(states: &VisualStateGroup) -> bool {
 }
 
 fn apply_pinned(item: &Arc<Pinned>) {
-    let (Some(button), Some(states)) = (item.button.get(), item.states.get()) else {
+    let Some(button) = item.button.get() else {
         return;
     };
+    let states = item.states.as_ref().and_then(UiWeak::get);
     // A button still being created has no running state yet (C++ returns here too).
-    if states.CurrentState().is_err() {
+    if states.as_ref().is_some_and(|states| states.CurrentState().is_err()) {
         return;
     }
     let Ok(mut ui) = item.ui.try_lock() else {
@@ -694,7 +697,7 @@ fn apply_pinned(item: &Arc<Pinned>) {
         let hovered = state.hovered.as_ref().map(|h| (h.slot, h.parent));
         (config, groups, hovered, siblings)
     };
-    let pinned_only = pinned_only(&states);
+    let pinned_only = states.as_ref().is_some_and(pinned_only);
     let (position, pinned_before) = position_in_row(&button, &siblings);
     let mut stack = position
         .filter(|_| config.collapse_stacks)
@@ -775,7 +778,8 @@ fn position_in_row(button: &FrameworkElement, siblings: &[Arc<Pinned>]) -> (Opti
         position += 1;
         if sibling
             .states
-            .get()
+            .as_ref()
+            .and_then(UiWeak::get)
             .is_some_and(|states| pinned_only(&states))
         {
             before += 1;
@@ -861,8 +865,19 @@ fn element_from(diag: &IXamlDiagnostics, handle: InstanceHandle) -> Option<IInsp
 
 /// A XAML element was added somewhere in Explorer. Called for every element: keep the miss path cheap.
 pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
-    if equals(&element.Name, "IconPanel") {
-        track_pinned(diag, element.Handle);
+    crate::diag::visual_added();
+    let icon_panel = equals(&element.Name, "IconPanel");
+    if icon_panel {
+        crate::diag::icon_panel_seen();
+    }
+    if icon_panel
+        || equals(&element.Type, "Taskbar.TaskListButton")
+        || equals(&element.Type, "Taskbar.TaskListLabeledButton")
+        || equals(&element.Type, "Windows.UI.Xaml.Controls.Grid")
+    {
+        track_pinned(diag, element.Handle, icon_panel);
+    }
+    if icon_panel {
         return;
     }
     let bit =
@@ -953,27 +968,13 @@ fn hidden(item: &Item) -> bool {
     }
 }
 
-fn track_pinned(diag: &IXamlDiagnostics, handle: InstanceHandle) {
-    let Some(panel) = element_from(diag, handle).and_then(|o| o.cast::<FrameworkElement>().ok())
-    else {
-        return;
-    };
-    let mut ancestor = panel.cast::<DependencyObject>().ok();
-    let mut button = None;
-    for _ in 0..6 {
-        ancestor = ancestor.as_ref().and_then(parent);
-        let Some(object) = &ancestor else { return };
-        let name = class_name(object);
-        if name == "Taskbar.TaskListButton" || name == "Taskbar.TaskListLabeledButton" {
-            button = object.cast::<FrameworkElement>().ok();
-            break;
-        }
-    }
-    let Some(button) = button else { return };
-    let Ok(groups) = VisualStateManager::GetVisualStateGroups(&panel) else {
-        return;
-    };
-    for index in 0..groups.Size().unwrap_or(0) {
+fn is_task_button(name: &str) -> bool {
+    name == "Taskbar.TaskListButton" || name == "Taskbar.TaskListLabeledButton"
+}
+
+fn running_group(panel: &FrameworkElement) -> Option<VisualStateGroup> {
+    let groups = VisualStateManager::GetVisualStateGroups(panel).ok()?;
+    for index in 0..groups.Size().ok()?.min(8) {
         let Ok(group) = groups.GetAt(index) else {
             continue;
         };
@@ -981,66 +982,187 @@ fn track_pinned(diag: &IXamlDiagnostics, handle: InstanceHandle) {
             .Name()
             .is_ok_and(|name| name == "RunningIndicatorStates")
         {
-            let (Some(weak_button), Some(weak_panel), Some(weak_group), Ok(queue)) = (
-                UiWeak::new(&button),
-                UiWeak::new(&panel),
-                UiWeak::new(&group),
-                DispatcherQueue::GetForCurrentThread(),
-            ) else {
-                return;
-            };
-            let Ok(ui) = button.cast::<UIElement>() else {
-                return;
-            };
-            let parent_identity = button
-                .cast::<DependencyObject>()
-                .ok()
-                .as_ref()
-                .and_then(parent)
-                .map_or(0, |p| identity(&p));
-            let item = Arc::new(Pinned {
-                handle,
-                button: weak_button,
-                panel: weak_panel,
-                states: weak_group,
-                parent: parent_identity,
-                queue,
-                root: root_identity(&ui),
-                app_id: app_id(&button),
-                stack: AtomicI32::new(-1),
-                last_stack_move_ms: AtomicU64::new(0),
-                tile_pressed: AtomicBool::new(false),
-                ui: Mutex::new(PinnedUi::default()),
-                motion: Mutex::new(Motion::default()),
-            });
-            let owner = owner_from_element(&ui);
-            {
-                let mut state = lock(&STATE);
-                if state.pinned.iter().any(|p| p.handle == handle) {
-                    return;
-                }
-                state.pinned.push(item.clone());
-            }
-            if remember_owner(item.root, owner) {
-                refresh(Some(item.root));
-            }
-            let target = Arc::downgrade(&item);
-            if let Ok(revoker) = group.CurrentStateChanged(move |_, _| {
-                guard((), || {
-                    if let Some(target) = target.upgrade() {
-                        apply_pinned(&target);
-                    }
-                })
-            }) {
-                // Dropping the revoker would remove the handler; Explorer owns the element's lifetime.
-                core::mem::forget(revoker);
-            }
-            watch_pointer(&ui, &item);
-            watch_drag_root(&ui, item.root);
-            apply_pinned(&item);
-            return;
+            return Some(group);
         }
     }
+    None
+}
+
+fn tracking_upgrade(
+    old_quality: u8,
+    old_has_id: bool,
+    old_has_states: bool,
+    quality: u8,
+    has_id: bool,
+    has_states: bool,
+) -> bool {
+    quality > old_quality
+        || (!old_has_id && has_id)
+        || (!old_has_states && has_states)
+}
+
+/// A retired observer keeps no strong XAML reference. Restore its visual changes before the
+/// replacement observer applies the current settings to the same button.
+fn retire_pinned(item: &Pinned) {
+    if let Ok(mut ui) = item.ui.try_lock() {
+        if ui.hidden_by_us {
+            if let Some(button) = item.button.get() {
+                let _ = set_visibility(&button, VISIBLE);
+            }
+            ui.hidden_by_us = false;
+        }
+        if let Some(badge) = ui.badge.take().and_then(|badge| badge.get())
+            && let Some(panel) = item.panel.get()
+            && let Ok(children) = panel.cast::<Panel>().and_then(|panel| panel.Children())
+            && let Ok(badge) = badge.cast::<UIElement>()
+        {
+            let mut index = 0;
+            if children.IndexOf(&badge, &mut index).unwrap_or(false) {
+                let _ = children.RemoveAt(index);
+            }
+        }
+    }
+    if let (Some(panel), Ok(mut state)) = (item.panel.get(), item.motion.try_lock()) {
+        motion::drag_target(&panel, &mut state, 0, false);
+        motion::hover(&panel, &mut state, 0, false);
+    }
+}
+
+fn track_pinned(diag: &IXamlDiagnostics, handle: InstanceHandle, icon_panel: bool) {
+    let Some(candidate) = element_from(diag, handle).and_then(|o| o.cast::<FrameworkElement>().ok())
+    else {
+        return;
+    };
+    let mut ancestor = candidate.cast::<DependencyObject>().ok();
+    let mut button = None;
+    for _ in 0..8 {
+        let Some(object) = &ancestor else { return };
+        if is_task_button(&class_name(object)) {
+            button = object.cast::<FrameworkElement>().ok();
+            break;
+        }
+        ancestor = parent(object);
+    }
+    let Some(button) = button else { return };
+    crate::diag::button_candidate();
+    let button_identity = identity(&button);
+    let existing = lock(&STATE)
+        .pinned
+        .iter()
+        .find(|item| item.button_identity == button_identity)
+        .cloned();
+    let mut panel = candidate;
+    let mut quality = if icon_panel {
+        3
+    } else if panel == button {
+        0
+    } else {
+        1
+    };
+    let mut states = running_group(&panel);
+    if states.is_some() {
+        crate::diag::state_group_seen();
+        if quality == 1 {
+            quality = 2;
+        }
+    }
+    if let Some(old) = &existing {
+        if old.panel_quality > quality
+            && let Some(previous_panel) = old.panel.get()
+        {
+            panel = previous_panel;
+            quality = old.panel_quality;
+        }
+        if states.is_none() {
+            states = old.states.as_ref().and_then(UiWeak::get);
+        }
+    }
+    let mut id = app_id(&button);
+    if id.is_empty()
+        && let Some(old) = &existing
+    {
+        id = old.app_id.clone();
+    }
+    if existing.as_ref().is_some_and(|old| {
+        !tracking_upgrade(
+            old.panel_quality,
+            !old.app_id.is_empty(),
+            old.states.is_some(),
+            quality,
+            !id.is_empty(),
+            states.is_some(),
+        ) && old.panel.get().is_some()
+    }) {
+        return;
+    }
+    let (Some(weak_button), Some(weak_panel), Ok(queue), Ok(ui)) = (
+        UiWeak::new(&button),
+        UiWeak::new(&panel),
+        DispatcherQueue::GetForCurrentThread(),
+        button.cast::<UIElement>(),
+    ) else {
+        return;
+    };
+    let parent_identity = button
+        .cast::<DependencyObject>()
+        .ok()
+        .as_ref()
+        .and_then(parent)
+        .map_or(0, |parent| identity(&parent));
+    let item = Arc::new(Pinned {
+        handle,
+        button_identity,
+        panel_quality: quality,
+        button: weak_button,
+        panel: weak_panel,
+        states: states.as_ref().and_then(UiWeak::new),
+        parent: parent_identity,
+        queue,
+        root: root_identity(&ui),
+        app_id: id,
+        stack: AtomicI32::new(-1),
+        last_stack_move_ms: AtomicU64::new(0),
+        tile_pressed: AtomicBool::new(false),
+        ui: Mutex::new(PinnedUi::default()),
+        motion: Mutex::new(Motion::default()),
+    });
+    let owner = owner_from_element(&ui);
+    let replaced = {
+        let mut state = lock(&STATE);
+        let replaced = state
+            .pinned
+            .iter()
+            .position(|old| old.button_identity == button_identity)
+            .map(|index| state.pinned.remove(index));
+        state.pinned.push(item.clone());
+        crate::diag::set_tracked(
+            state.pinned.len(),
+            state.pinned.iter().filter(|item| !item.app_id.is_empty()).count(),
+        );
+        replaced
+    };
+    if let Some(old) = replaced {
+        retire_pinned(&old);
+    }
+    if remember_owner(item.root, owner) {
+        refresh(Some(item.root));
+    }
+    if let Some(group) = states {
+        let target = Arc::downgrade(&item);
+        if let Ok(revoker) = group.CurrentStateChanged(move |_, _| {
+            guard((), || {
+                if let Some(target) = target.upgrade() {
+                    apply_pinned(&target);
+                }
+            })
+        }) {
+            // Dropping the revoker would remove the handler; Explorer owns the element's lifetime.
+            core::mem::forget(revoker);
+        }
+    }
+    watch_pointer(&ui, &item);
+    watch_drag_root(&ui, item.root);
+    apply_pinned(&item);
 }
 
 pub(crate) fn on_removed(handle: InstanceHandle) {
@@ -1080,6 +1202,10 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
         owners.retain(|(root, _)| {
             items.iter().any(|i| i.root == *root) || pinned.iter().any(|p| p.root == *root)
         });
+        crate::diag::set_tracked(
+            pinned.len(),
+            pinned.iter().filter(|item| !item.app_id.is_empty()).count(),
+        );
     }
     if let Some(leave) = leave {
         leave.post(false, false);
@@ -1212,6 +1338,15 @@ pub(crate) fn on_message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> 
     }
 }
 
+pub(crate) fn diagnostic_config() -> (u32, usize, bool) {
+    let state = lock(&STATE);
+    (
+        state.hover_mode,
+        state.groups.iter().filter(|group| !group.ids.is_empty()).count(),
+        state.receiver != 0,
+    )
+}
+
 /// `PointerEventHandler` boxed as `IReference<T>`, the form C++/WinRT's `box_value` gives
 /// `UIElement::AddHandler`. The newtype only adds `Send + Sync`, which the stock
 /// `IReference::from` asks for: WinRT delegates are agile.
@@ -1252,7 +1387,9 @@ fn on_pointer(
     if let Ok(boxed) =
         windows_reference::IReference::from(AgileHandler(handler)).cast::<IInspectable>()
     {
-        let _ = element.AddHandler(&event, &boxed, handled_too);
+        if element.AddHandler(&event, &boxed, handled_too).is_ok() {
+            crate::diag::handler_attached();
+        }
     }
 }
 
@@ -1271,7 +1408,11 @@ fn on_root_pointer(
     else {
         return false;
     };
-    element.AddHandler(&event, &boxed, true).is_ok()
+    let attached = element.AddHandler(&event, &boxed, true).is_ok();
+    if attached {
+        crate::diag::handler_attached();
+    }
+    attached
 }
 
 fn watch_drag_root(button: &UIElement, root: usize) {
@@ -1386,6 +1527,7 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
         true,
         item,
         |item, _| {
+            crate::diag::pointer_pressed();
             begin_drag(item, false);
         },
     );
@@ -1411,6 +1553,7 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
         true,
         item,
         |item, _| {
+            crate::diag::pointer_entered();
             if stacks::primary_button_down() {
                 observe_drag_motion(item.root);
                 remember_drag_target(item);
@@ -2121,6 +2264,7 @@ fn finish_drag(released: &Pinned) -> bool {
     };
     if let Some(payload) = proto::encode_drop(&drop) {
         motion::send_copy_data(receiver, None, proto::WBD1, payload);
+        crate::diag::drop_queued();
     }
     true
 }
@@ -2722,5 +2866,27 @@ mod drag_tests {
             )
             .is_empty()
         );
+    }
+}
+
+#[cfg(test)]
+mod tracking_tests {
+    use super::*;
+
+    #[test]
+    fn both_known_taskbar_button_templates_are_candidates() {
+        assert!(is_task_button("Taskbar.TaskListButton"));
+        assert!(is_task_button("Taskbar.TaskListLabeledButton"));
+        assert!(!is_task_button("SystemTray.OmniButton"));
+    }
+
+    #[test]
+    fn tracking_upgrades_panel_identity_and_late_app_id_without_repeating_same_candidate() {
+        assert!(tracking_upgrade(0, false, false, 1, false, false));
+        assert!(tracking_upgrade(1, false, false, 1, true, false));
+        assert!(tracking_upgrade(1, true, false, 1, true, true));
+        assert!(tracking_upgrade(1, true, true, 3, true, true));
+        assert!(!tracking_upgrade(3, true, true, 1, true, true));
+        assert!(!tracking_upgrade(3, true, true, 3, true, true));
     }
 }
