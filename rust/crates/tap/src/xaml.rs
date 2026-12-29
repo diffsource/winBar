@@ -667,7 +667,10 @@ fn apply_pinned(item: &Arc<Pinned>) {
     };
     let states = item.states.as_ref().and_then(UiWeak::get);
     // A button still being created has no running state yet (C++ returns here too).
-    if states.as_ref().is_some_and(|states| states.CurrentState().is_err()) {
+    if states
+        .as_ref()
+        .is_some_and(|states| states.CurrentState().is_err())
+    {
         return;
     }
     let Ok(mut ui) = item.ui.try_lock() else {
@@ -870,12 +873,32 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
     if icon_panel {
         crate::diag::icon_panel_seen();
     }
-    if icon_panel
-        || equals(&element.Type, "Taskbar.TaskListButton")
-        || equals(&element.Type, "Taskbar.TaskListLabeledButton")
-        || equals(&element.Type, "Windows.UI.Xaml.Controls.Grid")
-    {
+    let task_button = equals(&element.Type, "Taskbar.TaskListButton")
+        || equals(&element.Type, "Taskbar.TaskListLabeledButton");
+    if icon_panel || task_button {
         track_pinned(diag, element.Handle, icon_panel);
+    }
+    if task_button
+        && let Some(button) = element_from(diag, element.Handle)
+            .and_then(|object| object.cast::<FrameworkElement>().ok())
+        && let (Some(weak), Ok(queue)) = (
+            UiWeak::new(&button),
+            DispatcherQueue::GetForCurrentThread(),
+        )
+    {
+        let handle = element.Handle;
+        enqueue(&queue, move || {
+            if let Some(button) = weak.get()
+                && button
+                    .cast::<DependencyObject>()
+                    .ok()
+                    .as_ref()
+                    .and_then(parent)
+                    .is_some()
+            {
+                track_pinned_element(button, handle, false);
+            }
+        });
     }
     if icon_panel {
         return;
@@ -988,6 +1011,49 @@ fn running_group(panel: &FrameworkElement) -> Option<VisualStateGroup> {
     None
 }
 
+/// A task button may be reported before its template children. A second queued pass sees the
+/// completed tree. Scan only that button, never every Explorer Grid; stop after a small budget.
+fn button_panel(button: &FrameworkElement) -> (FrameworkElement, Option<VisualStateGroup>, u8) {
+    let mut panel = button.clone();
+    let mut states = running_group(button);
+    let mut quality = 0;
+    let Ok(root) = button.cast::<DependencyObject>() else {
+        return (panel, states, quality);
+    };
+    let mut pending = vec![(root, 0u8)];
+    let mut visited = 0;
+    while let Some((node, depth)) = pending.pop() {
+        visited += 1;
+        if visited > 48 {
+            break;
+        }
+        if class_name(&node) == "Windows.UI.Xaml.Controls.Grid"
+            && let Ok(grid) = node.cast::<FrameworkElement>()
+        {
+            let group = running_group(&grid);
+            let candidate_quality = if group.is_some() { 2 } else { 1 };
+            if candidate_quality > quality {
+                panel = grid;
+                quality = candidate_quality;
+            }
+            if states.is_none() {
+                states = group;
+            }
+        }
+        if depth < 6 {
+            let count = VisualTreeHelper::GetChildrenCount(&node)
+                .unwrap_or(0)
+                .clamp(0, 12);
+            for index in (0..count).rev() {
+                if let Ok(child) = VisualTreeHelper::GetChild(&node, index) {
+                    pending.push((child, depth + 1));
+                }
+            }
+        }
+    }
+    (panel, states, quality)
+}
+
 fn tracking_upgrade(
     old_quality: u8,
     old_has_id: bool,
@@ -996,9 +1062,7 @@ fn tracking_upgrade(
     has_id: bool,
     has_states: bool,
 ) -> bool {
-    quality > old_quality
-        || (!old_has_id && has_id)
-        || (!old_has_states && has_states)
+    quality > old_quality || (!old_has_id && has_id) || (!old_has_states && has_states)
 }
 
 /// A retired observer keeps no strong XAML reference. Restore its visual changes before the
@@ -1029,13 +1093,23 @@ fn retire_pinned(item: &Pinned) {
 }
 
 fn track_pinned(diag: &IXamlDiagnostics, handle: InstanceHandle, icon_panel: bool) {
-    let Some(candidate) = element_from(diag, handle).and_then(|o| o.cast::<FrameworkElement>().ok())
+    let Some(candidate) =
+        element_from(diag, handle).and_then(|o| o.cast::<FrameworkElement>().ok())
     else {
         return;
     };
+    track_pinned_element(candidate, handle, icon_panel);
+}
+
+fn track_pinned_element(candidate: FrameworkElement, handle: InstanceHandle, icon_panel: bool) {
     let mut ancestor = candidate.cast::<DependencyObject>().ok();
-    let mut button = None;
+    // The VisualTree callback already identified a task button by its Type. Its runtime class
+    // name may be a base XAML type on some Explorer builds.
+    let mut button = (!icon_panel).then(|| candidate.clone());
     for _ in 0..8 {
+        if button.is_some() {
+            break;
+        }
         let Some(object) = &ancestor else { return };
         if is_task_button(&class_name(object)) {
             button = object.cast::<FrameworkElement>().ok();
@@ -1051,15 +1125,12 @@ fn track_pinned(diag: &IXamlDiagnostics, handle: InstanceHandle, icon_panel: boo
         .iter()
         .find(|item| item.button_identity == button_identity)
         .cloned();
-    let mut panel = candidate;
-    let mut quality = if icon_panel {
-        3
-    } else if panel == button {
-        0
+    let (mut panel, mut states, mut quality) = if icon_panel {
+        let states = running_group(&candidate);
+        (candidate, states, 3)
     } else {
-        1
+        button_panel(&button)
     };
-    let mut states = running_group(&panel);
     if states.is_some() {
         crate::diag::state_group_seen();
         if quality == 1 {
@@ -1137,7 +1208,11 @@ fn track_pinned(diag: &IXamlDiagnostics, handle: InstanceHandle, icon_panel: boo
         state.pinned.push(item.clone());
         crate::diag::set_tracked(
             state.pinned.len(),
-            state.pinned.iter().filter(|item| !item.app_id.is_empty()).count(),
+            state
+                .pinned
+                .iter()
+                .filter(|item| !item.app_id.is_empty())
+                .count(),
         );
         replaced
     };
@@ -1342,7 +1417,11 @@ pub(crate) fn diagnostic_config() -> (u32, usize, bool) {
     let state = lock(&STATE);
     (
         state.hover_mode,
-        state.groups.iter().filter(|group| !group.ids.is_empty()).count(),
+        state
+            .groups
+            .iter()
+            .filter(|group| !group.ids.is_empty())
+            .count(),
         state.receiver != 0,
     )
 }
