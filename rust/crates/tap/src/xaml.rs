@@ -2794,10 +2794,10 @@ mod drag_tests {
             source,
         );
         assert_eq!(offset, Some(POINT { x: 0, y: -70 }));
-        let mut snapshot = vec![
-            ("a".encode_utf16().collect(), source),
+        let mut snapshot: Vec<(Vec<u16>, RECT)> = vec![
+            ("a".encode_utf16().collect::<Vec<_>>(), source),
             (
-                "b".encode_utf16().collect(),
+                "b".encode_utf16().collect::<Vec<_>>(),
                 RECT {
                     left: 966,
                     right: 1032,
