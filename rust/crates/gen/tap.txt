@@ -32,7 +32,7 @@ Windows.System.DispatcherQueue::{GetForCurrentThread, TryEnqueue}
 Windows.UI.Xaml.RoutedEvent::{}
 Windows.UI.Xaml.Input.PointerEventHandler
 Windows.UI.Xaml.Input.PointerRoutedEventArgs::{GetCurrentPoint, Handled}
-Windows.UI.Input.PointerPoint::{Properties}
+Windows.UI.Input.PointerPoint::{Position, Properties}
 Windows.UI.Input.PointerPointProperties::{IsHorizontalMouseWheel, MouseWheelDelta}
 Windows.UI.Xaml.Hosting.ElementCompositionPreview::{GetElementVisual, SetIsTranslationEnabled}
 Windows.UI.Composition.CompositionObject::{Compositor, StartAnimation, StopAnimation, Properties}

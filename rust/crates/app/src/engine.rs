@@ -541,11 +541,15 @@ impl Engine {
             self.next_density = now + Duration::from_secs(2);
             self.stack_collapse = stack_collapse(&s, &bars, self.stack_collapse);
         }
-        let stack_flags = if has_stacks {
+        let stack_flags = (if has_stacks {
             alt as usize
                 | (on_bar as usize) << 1
                 | (self.stack_collapse as usize) << 2
                 | (identity_mask as usize) << 3
+        } else {
+            0
+        }) | if s.app_stacks.enabled {
+            proto::STACKS_ALLOW_CREATE
         } else {
             0
         };

@@ -39,6 +39,8 @@ const COLLAPSED: Visibility = Visibility(1);
 const AMBIGUOUS: isize = -1;
 const DRAG_SNAPSHOT_THRESHOLD: i64 = 8 * 8;
 const DRAG_SNAPSHOT_LIMIT: usize = 64;
+const PRESS_SNAPSHOT_LIMIT: usize = 32;
+const LIVE_TARGET_LIMIT: usize = 3;
 const DRAG_SAMPLE_INTERVAL_MS: u64 = 32;
 const MAX_DRAG_ROOT_WATCHES: usize = 16;
 const STACK_DROP_DWELL_MS: u64 = 180;
@@ -104,6 +106,8 @@ struct Drag {
     root: usize,
     from_folder_tile: bool,
     start: POINT,
+    /// Translation from Explorer's automation-peer rectangles to displayed screen pixels.
+    peer_offset: POINT,
     started: u64,
     last_target: Vec<u16>,
     last_target_ms: u64,
@@ -115,6 +119,9 @@ struct Drag {
     candidate: Vec<u16>,
     candidate_since: u64,
     last_sample_ms: u64,
+    last_live_target: Vec<u16>,
+    last_live_point: Option<POINT>,
+    last_live_ms: u64,
 }
 
 struct RootDragWatch {
@@ -134,6 +141,8 @@ struct State {
     /// Icon hover motion: 0 off, 1 magnify, 2 lift, 3 quick pop.
     hover_mode: u32,
     wheel_cycle: bool,
+    /// AppStacks.Enabled, carried separately from folder count so an empty setup can create one.
+    can_create_folder: bool,
     /// App window that receives stack hover, drops (`proto::WBD1`) and wheel notches (`proto::WBC1`), or 0.
     receiver: isize,
     /// AppId groups from `proto::WBS1`; empty until the app sends them.
@@ -166,6 +175,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     pinned: Vec::new(),
     hover_mode: 0,
     wheel_cycle: false,
+    can_create_folder: false,
     receiver: 0,
     groups: Vec::new(),
     hovered: None,
@@ -1185,6 +1195,7 @@ pub(crate) fn on_message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> 
                 let previous = state.config(root);
                 state.global.stack_ranges = stacks::sanitize_spans(w as u64);
                 state.global.identity_mask = ((l as u32) >> 3) & 15;
+                state.can_create_folder = (l as usize) & proto::STACKS_ALLOW_CREATE != 0;
                 state.global.reveal_stacks = l & 1 != 0;
                 state.global.collapse_stacks = l & 4 != 0;
                 let effective = state.config(root);
@@ -1398,14 +1409,18 @@ fn finish_drag_from_root(root: usize) {
 /// class-handle press, move and wheel input before ordinary subscribers, so those handlers also
 /// see handled events.
 fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
-    // Keep the drag origin even when a folder tile owns the press.
+    // The child folder tile has its own press handler on this routed event.
     on_pointer(
         button,
         UIElement::PointerPressedEvent(),
         true,
         item,
-        |item, _| {
-            begin_drag(item, false);
+        |item, args| {
+            // A press on the child folder tile bubbles here too. Keep its drag origin.
+            if item.tile_pressed.load(Ordering::Relaxed) {
+                return;
+            }
+            begin_drag(item, false, Some(args));
         },
     );
     on_pointer(
@@ -1603,7 +1618,7 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
                 return;
             }
             item.tile_pressed.store(true, Ordering::Relaxed);
-            begin_drag(item, true);
+            begin_drag(item, true, None);
             if let Some(notice) = item.stack_hover() {
                 notice.post(false, false);
             }
@@ -1689,9 +1704,166 @@ fn bounds(button: &FrameworkElement) -> Option<RECT> {
     })
 }
 
-fn begin_drag(item: &Pinned, from_folder_tile: bool) -> bool {
+/// Capture the original icon positions before Explorer starts its native reorder. This only
+/// runs for an enabled folder gesture, on the owning XAML thread, and never holds STATE during
+/// UI Automation calls. Crowded bars retain the existing move-time snapshot fallback.
+fn press_snapshot(root: usize, source: &[u16]) -> Vec<(Vec<u16>, RECT)> {
+    let buttons = {
+        let state = lock(&STATE);
+        if !state.can_create_folder || state.receiver == 0 {
+            return Vec::new();
+        }
+        state
+            .pinned
+            .iter()
+            .filter(|item| item.root == root)
+            .take(PRESS_SNAPSHOT_LIMIT + 1)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    if buttons.len() > PRESS_SNAPSHOT_LIMIT {
+        return Vec::new();
+    }
+    let snapshot = buttons
+        .iter()
+        .filter_map(|item| visible_button_snapshot(item))
+        .collect::<Vec<_>>();
+    if snapshot.len() < 2 || !snapshot.iter().any(|(id, _)| proto::same_id(id, source)) {
+        return Vec::new();
+    }
+    snapshot
+}
+
+/// Explorer may report taskbar automation bounds in XAML-local coordinates or park the auto-hide
+/// HWND below the screen. The press event maps the source button to actual screen coordinates.
+/// Accept the mapping only when the translated button remains near its owning taskbar.
+fn peer_offset_from_pointer(
+    screen: POINT,
+    local: (f64, f64),
+    element: (f64, f64),
+    peer: RECT,
+    taskbar: RECT,
+) -> Option<POINT> {
+    let (width, height) = (
+        f64::from(peer.right) - f64::from(peer.left),
+        f64::from(peer.bottom) - f64::from(peer.top),
+    );
+    let (element_width, element_height) = element;
+    let (local_x, local_y) = local;
+    if width < 16.0
+        || height < 16.0
+        || ![element_width, element_height, local_x, local_y]
+            .iter()
+            .all(|value| value.is_finite())
+        || element_width < 8.0
+        || element_height < 8.0
+        || local_x < -2.0
+        || local_y < -2.0
+        || local_x > element_width + 2.0
+        || local_y > element_height + 2.0
+    {
+        return None;
+    }
+    let (scale_x, scale_y) = (width / element_width, height / element_height);
+    if !(0.75..=4.0).contains(&scale_x)
+        || !(0.75..=4.0).contains(&scale_y)
+        || (scale_x - scale_y).abs() > 0.3
+    {
+        return None;
+    }
+    let dx = f64::from(screen.x) - (f64::from(peer.left) + local_x * scale_x);
+    let dy = f64::from(screen.y) - (f64::from(peer.top) + local_y * scale_y);
+    if !dx.is_finite() || !dy.is_finite() || dx.abs() > 32768.0 || dy.abs() > 32768.0 {
+        return None;
+    }
+    let offset = POINT {
+        x: dx.round() as i32,
+        y: dy.round() as i32,
+    };
+    let source = translated_rect(peer, offset)?;
+    let bar_width = i64::from(taskbar.right) - i64::from(taskbar.left);
+    let bar_height = i64::from(taskbar.bottom) - i64::from(taskbar.top);
+    if !(16..=256).contains(&bar_height) || bar_width < bar_height * 2 {
+        return None;
+    }
+    let vertical_margin = bar_height + 8;
+    let horizontal_margin = 24;
+    (i64::from(source.left) >= i64::from(taskbar.left) - horizontal_margin
+        && i64::from(source.right) <= i64::from(taskbar.right) + horizontal_margin
+        && i64::from(source.top) >= i64::from(taskbar.top) - vertical_margin
+        && i64::from(source.bottom) <= i64::from(taskbar.bottom) + vertical_margin)
+        .then_some(offset)
+}
+
+fn translated_rect(rect: RECT, offset: POINT) -> Option<RECT> {
+    Some(RECT {
+        left: rect.left.checked_add(offset.x)?,
+        top: rect.top.checked_add(offset.y)?,
+        right: rect.right.checked_add(offset.x)?,
+        bottom: rect.bottom.checked_add(offset.y)?,
+    })
+}
+
+fn translate_snapshot(snapshot: &mut [(Vec<u16>, RECT)], offset: POINT) -> bool {
+    if snapshot
+        .iter()
+        .any(|(_, rect)| translated_rect(*rect, offset).is_none())
+    {
+        return false;
+    }
+    for (_, rect) in snapshot {
+        if let Some(shifted) = translated_rect(*rect, offset) {
+            *rect = shifted;
+        }
+    }
+    true
+}
+
+fn press_peer_offset(
+    item: &Pinned,
+    args: &PointerRoutedEventArgs,
+    screen: POINT,
+    snapshot: &[(Vec<u16>, RECT)],
+    bar: isize,
+) -> Option<POINT> {
+    let mut source = snapshot
+        .iter()
+        .filter(|(id, _)| proto::same_id(id, &item.app_id));
+    let peer = source.next()?.1;
+    if source.next().is_some() {
+        return None;
+    }
+    let button = item.button.get()?;
+    let ui = button.cast::<UIElement>().ok()?;
+    let local = args.GetCurrentPoint(&ui).ok()?.Position().ok()?;
+    let mut bar_rect = RECT::default();
+    if !unsafe { GetWindowRect(bar as HWND, &mut bar_rect) }.as_bool() {
+        return None;
+    }
+    peer_offset_from_pointer(
+        screen,
+        (f64::from(local.x), f64::from(local.y)),
+        (button.ActualWidth().ok()?, button.ActualHeight().ok()?),
+        peer,
+        bar_rect,
+    )
+}
+
+fn begin_drag(
+    item: &Pinned,
+    from_folder_tile: bool,
+    args: Option<&PointerRoutedEventArgs>,
+) -> bool {
     if item.app_id.is_empty() || !stacks::primary_button_down() {
         return false;
+    }
+    // Keep ordinary taskbar presses and native reorders free of UI Automation work when
+    // app-on-app folder creation is off. Folder tiles keep their separate merge path.
+    if !from_folder_tile {
+        let state = lock(&STATE);
+        if !state.can_create_folder || state.receiver == 0 {
+            return false;
+        }
     }
     let Some(point) = cursor() else {
         return false;
@@ -1710,23 +1882,40 @@ fn begin_drag(item: &Pinned, from_folder_tile: bool) -> bool {
     if bar == 0 || bar == AMBIGUOUS {
         return false;
     }
+    let mut snapshot = if from_folder_tile {
+        Vec::new()
+    } else {
+        press_snapshot(item.root, &item.app_id)
+    };
+    let mut peer_offset = args
+        .filter(|_| !from_folder_tile && !snapshot.is_empty())
+        .and_then(|args| press_peer_offset(item, args, point, &snapshot, bar))
+        .unwrap_or_default();
+    if !translate_snapshot(&mut snapshot, peer_offset) {
+        peer_offset = POINT::default();
+    }
+    let snapshot_tried = !snapshot.is_empty();
     lock(&STATE).drag = Some(Drag {
         source: item.app_id.clone(),
         bar,
         root: item.root,
         from_folder_tile,
         start: point,
+        peer_offset,
         started: unsafe { GetTickCount64() },
         last_target: Vec::new(),
         last_target_ms: 0,
         last_target_point: None,
         entered_center_since: 0,
         entered_center_point: None,
-        snapshot_tried: false,
-        snapshot: Vec::new(),
+        snapshot_tried,
+        snapshot,
         candidate: Vec::new(),
         candidate_since: 0,
         last_sample_ms: 0,
+        last_live_target: Vec::new(),
+        last_live_point: None,
+        last_live_ms: 0,
     });
     true
 }
@@ -1777,54 +1966,150 @@ fn entered_center_armed(drag: &Drag, point: POINT, now: u64) -> bool {
             .is_some_and(|center| drag_distance_squared(point, center) <= 16 * 16)
 }
 
-fn app_drop_intent(drag: &Drag, point: POINT, now: u64) -> Vec<u16> {
+fn app_drop_intent(drag: &Drag, point: POINT, now: u64, live: Option<Vec<u16>>) -> Vec<u16> {
     if !drag.snapshot.is_empty() {
-        return armed_drag_target(drag, point, now);
+        return armed_drag_target(drag, point, now, live);
     }
-    // With no snapshot, only an observed Enter/Move at the target center can establish intent.
-    // Elapsed time since pressing the source alone would misclassify Explorer's native reorder.
-    if !drag.snapshot_tried
-        && !drag.last_target.is_empty()
-        && entered_center_armed(drag, point, now)
-    {
+    // With no usable snapshot, only an observed Enter/Move at the target center can establish
+    // intent, even if a snapshot attempt failed. Elapsed time on its own is insufficient.
+    if !drag.last_target.is_empty() && entered_center_armed(drag, point, now) {
         drag.last_target.clone()
     } else {
         Vec::new()
     }
 }
 
-fn update_drag_candidate(drag: &mut Drag, point: POINT, now: u64) {
-    let target = center_target(point, &drag.source, &drag.snapshot);
+fn resolved_drag_target(drag: &Drag, point: POINT, live: Option<Vec<u16>>) -> Vec<u16> {
+    live.unwrap_or_else(|| center_target(point, &drag.source, &drag.snapshot))
+}
+
+fn update_drag_candidate(drag: &mut Drag, point: POINT, now: u64, live: Option<Vec<u16>>) {
+    if let Some(target) = &live {
+        if target.is_empty() {
+            drag.last_live_target.clear();
+            drag.last_live_point = None;
+            drag.last_live_ms = 0;
+        } else {
+            drag.last_live_target = target.clone();
+            drag.last_live_point = Some(point);
+            drag.last_live_ms = now;
+        }
+    }
+    let target = resolved_drag_target(drag, point, live);
     if !proto::same_id(&target, &drag.candidate) {
         drag.candidate_since = if target.is_empty() { 0 } else { now };
         drag.candidate = target;
     }
 }
 
-fn armed_drag_target(drag: &Drag, point: POINT, now: u64) -> Vec<u16> {
+fn armed_drag_target(drag: &Drag, point: POINT, now: u64, live: Option<Vec<u16>>) -> Vec<u16> {
     if drag.candidate.is_empty()
         || drag.candidate_since == 0
         || now.wrapping_sub(drag.candidate_since) < STACK_DROP_DWELL_MS
     {
         return Vec::new();
     }
-    let at_release = center_target(point, &drag.source, &drag.snapshot);
+    let live_missing = live.is_none();
+    let at_release = resolved_drag_target(drag, point, live);
     if proto::same_id(&at_release, &drag.candidate) {
         at_release
+    } else if live_missing
+        && proto::same_id(&drag.last_live_target, &drag.candidate)
+        && drag.last_live_ms != 0
+        && now.wrapping_sub(drag.last_live_ms) <= 150
+        && drag
+            .last_live_point
+            .is_some_and(|last| drag_distance_squared(point, last) <= 16 * 16)
+    {
+        drag.candidate.clone()
     } else {
         Vec::new()
     }
 }
 
-/// One bounded XAML snapshot per actual drag, before Explorer slides the destination aside.
-/// Source-button capture and root bubbling both feed this observer; scans are throttled to 32 ms.
+/// A native reorder can shift the visible destination one icon slot from its press position.
+/// Inspect only a few originally nearby buttons, and accept exactly one live center hit. None
+/// means the immutable press snapshot remains authoritative; Some(empty) means an ambiguous hit.
+fn unique_live_center(point: POINT, source: &[u16], live: &[(Vec<u16>, RECT)]) -> Option<Vec<u16>> {
+    let mut found = None;
+    for (id, rect) in live {
+        if proto::same_id(id, source) || !in_icon_center(point, rect) {
+            continue;
+        }
+        if found.is_some() {
+            return Some(Vec::new());
+        }
+        found = Some(id.clone());
+    }
+    found
+}
+
+fn live_target_at(
+    root: usize,
+    point: POINT,
+    source: &[u16],
+    snapshot: &[(Vec<u16>, RECT)],
+    peer_offset: POINT,
+) -> Option<Vec<u16>> {
+    if snapshot.is_empty() {
+        return None;
+    }
+    let near = snapshot
+        .iter()
+        .filter(|(id, rect)| {
+            let width = i64::from(rect.right) - i64::from(rect.left);
+            let height = i64::from(rect.bottom) - i64::from(rect.top);
+            let center_x = (i64::from(rect.left) + i64::from(rect.right)) / 2;
+            let center_y = (i64::from(rect.top) + i64::from(rect.bottom)) / 2;
+            !proto::same_id(id, source)
+                && width >= 16
+                && height >= 16
+                && (i64::from(point.x) - center_x).abs() <= width * 3 / 2
+                && (i64::from(point.y) - center_y).abs() <= height
+        })
+        .map(|(id, _)| id)
+        .collect::<Vec<_>>();
+    if near.is_empty() {
+        return None;
+    }
+    if near.len() > LIVE_TARGET_LIMIT {
+        return Some(Vec::new());
+    }
+    let buttons = {
+        let state = lock(&STATE);
+        state
+            .pinned
+            .iter()
+            .filter(|item| {
+                item.root == root && near.iter().any(|id| proto::same_id(id, &item.app_id))
+            })
+            .take(LIVE_TARGET_LIMIT + 1)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    if buttons.len() > LIVE_TARGET_LIMIT {
+        return Some(Vec::new());
+    }
+    let live = buttons
+        .iter()
+        .filter_map(|item| {
+            visible_button_snapshot(item)
+                .filter(|(id, _)| proto::same_id(id, &item.app_id))
+                .and_then(|(id, rect)| translated_rect(rect, peer_offset).map(|rect| (id, rect)))
+        })
+        .collect::<Vec<_>>();
+    unique_live_center(point, source, &live)
+}
+
+/// Press-time positions take precedence. If the early snapshot was unavailable, take one bounded
+/// snapshot on motion. Source-button capture and root bubbling feed the 32 ms candidate samples.
 fn observe_drag_motion(root: usize) {
     if root == 0 || !stacks::primary_button_down() {
         return;
     }
     let Some(point) = cursor() else { return };
     let now = unsafe { GetTickCount64() };
-    let (started, buttons) = {
+    let (started, source, mut snapshot, buttons, peer_offset) = {
         let mut state = lock(&STATE);
         if state.receiver == 0 {
             return;
@@ -1836,33 +2121,48 @@ fn observe_drag_motion(root: usize) {
             return;
         }
         if drag.snapshot_tried {
-            if now.wrapping_sub(drag.last_sample_ms) >= DRAG_SAMPLE_INTERVAL_MS {
-                drag.last_sample_ms = now;
-                update_drag_candidate(drag, point, now);
+            if now.wrapping_sub(drag.last_sample_ms) < DRAG_SAMPLE_INTERVAL_MS {
+                return;
             }
-            return;
+            drag.last_sample_ms = now;
+            (
+                drag.started,
+                drag.source.clone(),
+                drag.snapshot.clone(),
+                Vec::new(),
+                drag.peer_offset,
+            )
+        } else {
+            drag.snapshot_tried = true;
+            drag.last_sample_ms = now;
+            let started = drag.started;
+            let source = drag.source.clone();
+            let peer_offset = drag.peer_offset;
+            let buttons = state
+                .pinned
+                .iter()
+                .filter(|item| item.root == root)
+                .take(DRAG_SNAPSHOT_LIMIT + 1)
+                .cloned()
+                .collect::<Vec<_>>();
+            (started, source, Vec::new(), buttons, peer_offset)
         }
-        drag.snapshot_tried = true;
-        drag.last_sample_ms = now;
-        let started = drag.started;
-        let buttons = state
-            .pinned
-            .iter()
-            .filter(|item| item.root == root)
-            .take(DRAG_SNAPSHOT_LIMIT + 1)
-            .cloned()
-            .collect::<Vec<_>>();
-        (started, buttons)
     };
     // Every object belongs to this XAML root and is read on its UI thread, outside STATE.
-    let snapshot = if buttons.len() <= DRAG_SNAPSHOT_LIMIT {
-        buttons
-            .iter()
-            .filter_map(|item| visible_button_snapshot(item))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    if !buttons.is_empty() {
+        snapshot = if buttons.len() <= DRAG_SNAPSHOT_LIMIT {
+            buttons
+                .iter()
+                .filter_map(|item| visible_button_snapshot(item))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !translate_snapshot(&mut snapshot, peer_offset) {
+            snapshot.clear();
+        }
+    }
+    let live = live_target_at(root, point, &source, &snapshot, peer_offset);
     let mut state = lock(&STATE);
     if let Some(drag) = state
         .drag
@@ -1870,7 +2170,7 @@ fn observe_drag_motion(root: usize) {
         .filter(|drag| drag.root == root && drag.started == started)
     {
         drag.snapshot = snapshot;
-        update_drag_candidate(drag, point, now);
+        update_drag_candidate(drag, point, now, live);
     }
 }
 
@@ -1879,7 +2179,18 @@ fn remember_drag_target(item: &Pinned) {
     if item.app_id.is_empty() || !stacks::primary_button_down() {
         return;
     }
-    let Some(target) = item.button.get().as_ref().and_then(bounds) else {
+    let peer_offset = lock(&STATE)
+        .drag
+        .as_ref()
+        .filter(|drag| drag.root == item.root)
+        .map_or(POINT::default(), |drag| drag.peer_offset);
+    let Some(target) = item
+        .button
+        .get()
+        .as_ref()
+        .and_then(bounds)
+        .and_then(|rect| translated_rect(rect, peer_offset))
+    else {
         return;
     };
     let center = POINT {
@@ -2115,7 +2426,14 @@ fn finish_drag(released: &Pinned) -> bool {
         if released.root != drag.root {
             return true;
         }
-        let target = app_drop_intent(&drag, point, now);
+        let live = live_target_at(
+            drag.root,
+            point,
+            &drag.source,
+            &drag.snapshot,
+            drag.peer_offset,
+        );
+        let target = app_drop_intent(&drag, point, now, live);
         if target.is_empty() {
             return true;
         }
@@ -2459,6 +2777,7 @@ mod drag_tests {
             root: 1,
             from_folder_tile: false,
             start: POINT { x: 124, y: 524 },
+            peer_offset: POINT::default(),
             started: 1000,
             last_target: Vec::new(),
             last_target_ms: 0,
@@ -2474,7 +2793,151 @@ mod drag_tests {
             candidate: Vec::new(),
             candidate_since: 0,
             last_sample_ms: 0,
+            last_live_target: Vec::new(),
+            last_live_point: None,
+            last_live_ms: 0,
         }
+    }
+
+    #[test]
+    fn parked_peer_rectangles_are_aligned_to_the_visible_press() {
+        let source = RECT {
+            left: 900,
+            top: 1078,
+            right: 966,
+            bottom: 1150,
+        };
+        let taskbar = RECT {
+            left: 0,
+            top: 1078,
+            right: 1920,
+            bottom: 1150,
+        };
+        let offset = peer_offset_from_pointer(
+            POINT { x: 933, y: 1044 },
+            (22.0, 24.0),
+            (44.0, 48.0),
+            source,
+            taskbar,
+        );
+        assert_eq!(offset, Some(POINT { x: 0, y: -70 }));
+        let source_id = "a".encode_utf16().collect::<Vec<_>>();
+        let mut snapshot: Vec<(Vec<u16>, RECT)> = vec![
+            (source_id.clone(), source),
+            (
+                "b".encode_utf16().collect::<Vec<_>>(),
+                RECT {
+                    left: 966,
+                    right: 1032,
+                    ..source
+                },
+            ),
+        ];
+        let drop_point = POINT { x: 999, y: 1044 };
+        assert!(center_target(drop_point, &source_id, &snapshot).is_empty());
+        assert!(translate_snapshot(
+            &mut snapshot,
+            offset.unwrap_or_default()
+        ));
+        assert_eq!(
+            center_target(drop_point, &source_id, &snapshot),
+            "b".encode_utf16().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn taskbar_local_peer_bounds_are_aligned_with_the_visible_button() {
+        let source = RECT {
+            left: 900,
+            top: 0,
+            right: 966,
+            bottom: 72,
+        };
+        let taskbar = RECT {
+            left: 0,
+            top: 1078,
+            right: 1920,
+            bottom: 1150,
+        };
+        let offset = peer_offset_from_pointer(
+            POINT { x: 933, y: 1033 },
+            (22.0, 16.666_666_666_7),
+            (44.0, 48.0),
+            source,
+            taskbar,
+        );
+        assert_eq!(offset, Some(POINT { x: 0, y: 1008 }));
+        assert_eq!(
+            offset.and_then(|offset| translated_rect(source, offset)),
+            Some(RECT {
+                top: 1008,
+                bottom: 1080,
+                ..source
+            })
+        );
+        let source_id = "a".encode_utf16().collect::<Vec<_>>();
+        let target_id = "b".encode_utf16().collect::<Vec<_>>();
+        let mut snapshot = vec![
+            (source_id.clone(), source),
+            (
+                target_id.clone(),
+                RECT {
+                    left: 966,
+                    right: 1032,
+                    ..source
+                },
+            ),
+        ];
+        let release = POINT { x: 999, y: 1032 };
+        assert!(center_target(release, &source_id, &snapshot).is_empty());
+        assert!(translate_snapshot(
+            &mut snapshot,
+            offset.unwrap_or_default()
+        ));
+        assert_eq!(center_target(release, &source_id, &snapshot), target_id);
+    }
+
+    #[test]
+    fn invalid_pointer_geometry_does_not_shift_taskbar_buttons() {
+        let source = icon(100);
+        let taskbar = RECT {
+            left: 0,
+            top: 500,
+            right: 1920,
+            bottom: 548,
+        };
+        let unchanged = peer_offset_from_pointer(
+            POINT { x: 124, y: 524 },
+            (24.0, 24.0),
+            (48.0, 48.0),
+            source,
+            taskbar,
+        );
+        assert_eq!(unchanged, Some(POINT::default()));
+        let outside = peer_offset_from_pointer(
+            POINT { x: 124, y: 524 },
+            (100.0, 24.0),
+            (48.0, 48.0),
+            source,
+            taskbar,
+        );
+        assert!(outside.is_none());
+        let excessive = peer_offset_from_pointer(
+            POINT { x: 124, y: 524 },
+            (24.0, 24.0),
+            (48.0, 48.0),
+            RECT {
+                top: -1000,
+                bottom: -952,
+                ..source
+            },
+            RECT {
+                top: 900,
+                bottom: 948,
+                ..taskbar
+            },
+        );
+        assert!(excessive.is_none());
     }
 
     #[test]
@@ -2497,14 +2960,49 @@ mod drag_tests {
     fn held_original_center_survives_native_reorder_but_quick_release_does_not() {
         let mut drag = drag_with_snapshot();
         let point = POINT { x: 172, y: 524 };
-        update_drag_candidate(&mut drag, point, 1100);
-        assert!(armed_drag_target(&drag, point, 1279).is_empty());
+        update_drag_candidate(&mut drag, point, 1100, None);
+        assert!(armed_drag_target(&drag, point, 1279, None).is_empty());
         // The live icon may have slid to x=220. The frozen hit still names the intended app.
         assert_eq!(
-            armed_drag_target(&drag, point, 1280),
+            armed_drag_target(&drag, point, 1280, None),
             "b".encode_utf16().collect::<Vec<_>>()
         );
-        assert!(armed_drag_target(&drag, POINT { x: 151, y: 524 }, 1400).is_empty());
+        assert!(armed_drag_target(&drag, POINT { x: 151, y: 524 }, 1400, None).is_empty());
+    }
+
+    #[test]
+    fn shifted_visible_target_requires_unique_center_and_dwell() {
+        let id = |name: &str| name.encode_utf16().collect::<Vec<_>>();
+        let point = POINT { x: 124, y: 524 };
+        let b = id("b");
+        let live = vec![(b.clone(), icon(100))];
+        assert_eq!(unique_live_center(point, &id("a"), &live), Some(b.clone()));
+
+        let mut drag = drag_with_snapshot();
+        update_drag_candidate(&mut drag, point, 1100, Some(b.clone()));
+        assert!(armed_drag_target(&drag, point, 1279, Some(b.clone())).is_empty());
+        update_drag_candidate(&mut drag, point, 1250, Some(b.clone()));
+        assert_eq!(armed_drag_target(&drag, point, 1280, Some(b.clone())), b);
+        // Explorer can snap the icon away during release; a recent verified center survives.
+        assert_eq!(armed_drag_target(&drag, point, 1280, None), id("b"));
+
+        let overlap = vec![(id("b"), icon(100)), (id("c"), icon(100))];
+        assert_eq!(
+            unique_live_center(point, &id("a"), &overlap),
+            Some(Vec::new())
+        );
+        assert!(armed_drag_target(&drag, point, 1280, Some(Vec::new())).is_empty());
+
+        // The frozen position may belong to another app after a shift; the last unique live
+        // center still identifies what the user held, provided release stays at that point.
+        let mut shifted = drag_with_snapshot();
+        let original_b_center = POINT { x: 172, y: 524 };
+        update_drag_candidate(&mut shifted, original_b_center, 1100, Some(id("c")));
+        update_drag_candidate(&mut shifted, original_b_center, 1250, Some(id("c")));
+        assert_eq!(
+            armed_drag_target(&shifted, original_b_center, 1280, None),
+            id("c")
+        );
     }
 
     #[test]
@@ -2512,16 +3010,16 @@ mod drag_tests {
         let mut drag = drag_with_snapshot();
         let b = POINT { x: 172, y: 524 };
         let c = POINT { x: 220, y: 524 };
-        update_drag_candidate(&mut drag, b, 1100);
-        update_drag_candidate(&mut drag, c, 1200);
-        assert!(armed_drag_target(&drag, c, 1279).is_empty());
+        update_drag_candidate(&mut drag, b, 1100, None);
+        update_drag_candidate(&mut drag, c, 1200, None);
+        assert!(armed_drag_target(&drag, c, 1279, None).is_empty());
         assert_eq!(
-            armed_drag_target(&drag, c, 1380),
+            armed_drag_target(&drag, c, 1380, None),
             "c".encode_utf16().collect::<Vec<_>>()
         );
-        update_drag_candidate(&mut drag, POINT { x: 192, y: 524 }, 1400);
+        update_drag_candidate(&mut drag, POINT { x: 192, y: 524 }, 1400, None);
         assert!(drag.candidate.is_empty());
-        assert!(armed_drag_target(&drag, c, 1800).is_empty());
+        assert!(armed_drag_target(&drag, c, 1800, None).is_empty());
     }
 
     #[test]
@@ -2532,15 +3030,17 @@ mod drag_tests {
         drag.last_target = "b".encode_utf16().collect();
         let center = POINT { x: 172, y: 524 };
         // A long press followed by native reordering does not establish a folder target.
-        assert!(app_drop_intent(&drag, center, 5000).is_empty());
+        assert!(app_drop_intent(&drag, center, 5000, None).is_empty());
         drag.entered_center_since = 4800;
         drag.entered_center_point = Some(center);
-        assert!(app_drop_intent(&drag, center, 4979).is_empty());
-        assert_eq!(app_drop_intent(&drag, center, 4980), drag.last_target);
-        assert!(app_drop_intent(&drag, POINT { x: 200, y: 524 }, 5000).is_empty());
-        // A failed snapshot is not replaced with the now-shifted live icon rectangle.
+        assert!(app_drop_intent(&drag, center, 4979, None).is_empty());
+        assert_eq!(app_drop_intent(&drag, center, 4980, None), drag.last_target);
+        assert!(app_drop_intent(&drag, POINT { x: 200, y: 524 }, 5000, None).is_empty());
+        // A failed snapshot still permits the separately observed target-center hold.
         drag.snapshot_tried = true;
-        assert!(app_drop_intent(&drag, center, 5000).is_empty());
+        assert_eq!(app_drop_intent(&drag, center, 5000, None), drag.last_target);
+        drag.entered_center_point = Some(POINT { x: 120, y: 524 });
+        assert!(app_drop_intent(&drag, center, 5000, None).is_empty());
     }
 
     #[test]
