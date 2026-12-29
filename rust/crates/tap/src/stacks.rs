@@ -215,7 +215,9 @@ pub(crate) fn build_badge(identity: bool) -> Result<Border> {
 
 fn drop_cue_colors(accent_color: u32) -> (u8, u8, u8, u8, u8, u8) {
     let (r, g, b) = if accent_color == 0 {
-        (47, 76, 110)
+        // A calm blue-gray keeps the dark outline legible on a light Windows taskbar and the
+        // translucent fill legible on a dark one when no custom tint is available.
+        (127, 164, 196)
     } else {
         (
             (accent_color >> 16) as u8,
