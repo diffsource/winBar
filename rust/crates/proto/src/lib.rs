@@ -20,9 +20,11 @@ pub const MSG_TRAY: u32 = WM_APP + 1;
 /// wParam bit 0 hides pinned-only buttons, bits 1.. are the number of pinned buttons to keep (max 10).
 pub const MSG_PINNED: u32 = WM_APP + 2;
 /// wParam four 10-bit stack spans (5-bit start, 5-bit count), lParam bit 0 reveal all, bit 1
-/// pointer over a taskbar, bit 2 collapse stacks, bits 3..6 the identity folder slots. The app
-/// sends zeros to clear an earlier app's state.
+/// pointer over a taskbar, bit 2 collapse stacks, bits 3..6 the identity folder slots, bit 7
+/// allows creating folders by dragging apps. The app sends zeros to clear an earlier app's state.
 pub const MSG_STACKS: u32 = WM_APP + 3;
+/// Old helpers ignore this spare `MSG_STACKS` lParam bit.
+pub const STACKS_ALLOW_CREATE: usize = 1 << 7;
 /// wParam is the receiver HWND for stack hover, WBD1 drops and WBC1 wheel events; 0 clears it.
 pub const MSG_HOVER_RECEIVER: u32 = WM_APP + 4;
 /// DLL to app: wParam owning taskbar HWND (0 if unresolved), lParam see stack_hover.
