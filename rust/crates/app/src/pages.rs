@@ -843,21 +843,23 @@ impl Page<'_> {
         }
         let automatic = s.auto_contrast || s.wallpaper_accent || s.app_accent;
         if tinted && !automatic {
-            rows.push(button(
-                format!(
-                    "{} #{:06X} – {}",
-                    self.l("Color", "Farbe", "Farb"),
-                    s.color & 0xFF_FFFF,
-                    self.l("change…", "ändern…", "ändere…")
-                ),
-                act(|shell, _| {
-                    let current =
-                        ENGINE.with_borrow(|e| e.as_ref().map(|e| e.store.settings.color));
-                    if let Some(color) = current.and_then(pick_color) {
-                        save(shell, |e| set_color(e, color));
-                    }
-                }),
-            ));
+            rows.push(Row::Item {
+                label: self.l("Color", "Farbe", "Farb"),
+                buttons: vec![(
+                    format!(
+                        "#{:06X} · {}",
+                        s.color & 0xFF_FFFF,
+                        self.l("change…", "ändern…", "ändere…")
+                    ),
+                    act(|shell, _| {
+                        let current =
+                            ENGINE.with_borrow(|e| e.as_ref().map(|e| e.store.settings.color));
+                        if let Some(color) = current.and_then(pick_color) {
+                            save(shell, |e| set_color(e, color));
+                        }
+                    }),
+                )],
+            });
         } else if tinted {
             rows.push(Row::Hint(self.l(
                 "The color is chosen automatically while a tint below is on.",
