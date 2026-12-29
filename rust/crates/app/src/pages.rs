@@ -126,9 +126,9 @@ pub fn search_text(page: usize, lang: Language) -> String {
             Row::Header(text) | Row::Section(text) | Row::Hint(text) | Row::ChoiceHint(text) => {
                 parts.push(text)
             }
-            Row::Check { label, .. }
-            | Row::Field { label, .. }
-            | Row::Slider { label, .. } => parts.push(label),
+            Row::Check { label, .. } | Row::Field { label, .. } | Row::Slider { label, .. } => {
+                parts.push(label)
+            }
             Row::Choice { label, lists, .. } => {
                 parts.push(label);
                 for (options, _, _) in lists {
