@@ -972,6 +972,8 @@ impl Ui {
                                 0,
                                 id,
                             );
+                            // Custom draw may run while Ui::replace holds the UI borrow.
+                            let _ = unsafe { SetWindowLongPtrW(button, -21, 1) }; // GWLP_USERDATA
                             let index = self.add(button, Kind::MenuChoice, Some(act), selected);
                             self.controls[index].menu_options = Some(options);
                             controls.push((index, 0));
@@ -1891,13 +1893,7 @@ fn draw_control(draw: &NMCUSTOMDRAW) -> LRESULT {
     }
     let window = draw.hdr.hwndFrom;
     let check = unsafe { GetWindowLongPtrW(window, -16) } & 0xF == 0x3; // GWL_STYLE: BS_AUTOCHECKBOX
-    let id = unsafe { GetWindowLongPtrW(window, -12) } as usize; // GWL_ID
-    let menu_choice = with_ui(|ui| {
-        ui.controls
-            .get(id.wrapping_sub(FIRST_ID))
-            .is_some_and(|control| control.window == window && control.kind == Kind::MenuChoice)
-    })
-    .unwrap_or(false);
+    let menu_choice = unsafe { GetWindowLongPtrW(window, -21) } == 1; // GWLP_USERDATA
     let state = draw.uItemState;
     // CDIS_HOT, CDIS_SELECTED (pressed), CDIS_FOCUS with CDIS_SHOWKEYBOARDCUES
     let (hot, pressed) = (state & 0x40 != 0, state & 0x1 != 0);
