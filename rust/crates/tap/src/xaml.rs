@@ -2218,7 +2218,7 @@ fn live_target_at(
     peer_offset: POINT,
 ) -> Option<Vec<u16>> {
     let started = unsafe { GetTickCount64() };
-    let target = live_target_at_inner(root, point, source, snapshot);
+    let target = live_target_at_inner(root, point, source, snapshot, peer_offset);
     crate::live_diag::record_live_query_ms(unsafe { GetTickCount64() }.wrapping_sub(started));
     match target.as_ref() {
         None => crate::live_diag::live_missing(),
@@ -2233,6 +2233,7 @@ fn live_target_at_inner(
     point: POINT,
     source: &[u16],
     snapshot: &[(Vec<u16>, RECT)],
+    peer_offset: POINT,
 ) -> Option<Vec<u16>> {
     crate::live_diag::record_live_peer_count(0);
     if snapshot.is_empty() {
