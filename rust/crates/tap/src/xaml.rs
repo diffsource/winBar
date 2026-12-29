@@ -1407,13 +1407,17 @@ fn finish_drag_from_root(root: usize) {
 /// class-handle press, move and wheel input before ordinary subscribers, so those handlers also
 /// see handled events.
 fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
-    // Keep the drag origin even when a folder tile owns the press.
+    // The child folder tile has its own press handler on this routed event.
     on_pointer(
         button,
         UIElement::PointerPressedEvent(),
         true,
         item,
         |item, _| {
+            // A press on the child folder tile bubbles here too. Keep its drag origin.
+            if item.tile_pressed.load(Ordering::Relaxed) {
+                return;
+            }
             begin_drag(item, false);
         },
     );
