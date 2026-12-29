@@ -577,7 +577,7 @@ impl View {
                 } else {
                     18.0 + i as f32 * (w + 8.0)
                 };
-                (left, 52.0, w, 68.0)
+                (left, 52.0, w, 72.0)
             }
             Owner::Stack { .. } => (
                 18.0 + (i % 3) as f32 * 124.0,
@@ -645,7 +645,7 @@ impl View {
             glass.light,
             glass.mark,
         );
-        let shell_radius = if self.compact() { 27.0 } else { 25.0 };
+        let shell_radius = if self.compact() { 32.0 } else { 25.0 };
         // One translucent surface with a bright rim; the dense tint keeps labels readable
         // even over a bright application window.
         c.fill_round_alpha((0.0, 0.0, w, h), shell_radius, painted, alpha as f32);
@@ -656,7 +656,7 @@ impl View {
             blend(p.edge, p.folder, 0.14),
             if light { 0.6 } else { 0.42 },
         );
-        c.fill_round((19.0, 22.0, 3.0, 14.0), 1.5, mark);
+        c.ellipse((22.0, 29.0), 3.0, mark);
         c.text_ellipsis(
             &self.title,
             (30.0, 16.0, w - 50.0, 27.0),
@@ -680,20 +680,20 @@ impl View {
                 STACK_SEARCH,
                 17.0,
                 if light { 0xFFFFFF } else { 0xE8F4FF },
-                if light { 0.47 } else { 0.035 },
+                if light { 0.24 } else { 0.035 },
             );
             c.outline_round_alpha(
                 STACK_SEARCH,
                 17.0,
                 1.0,
                 if self.search_focused {
-                    p.folder
+                    mark
                 } else {
                     p.edge
                 },
                 if self.search_focused { 0.8 } else { 0.3 },
             );
-            c.glyph('\u{E721}', (27.0, 63.0, 16.0, 18.0), 13.0, text);
+            c.glyph('\u{E721}', (27.0, 63.0, 16.0, 18.0), 13.0, muted);
             c.text(
                 if self.query.is_empty() {
                     self.search_hint
@@ -704,7 +704,7 @@ impl View {
                 12.0,
                 400,
                 Align::Left,
-                text,
+                if self.query.is_empty() { muted } else { text },
             );
             if self.matches.is_empty() {
                 c.text(
@@ -717,40 +717,40 @@ impl View {
                 );
             }
         }
+        let icon_back = blend(painted, 0xFFFFFF, if light { 0.22 } else { 0.13 });
         for (i, index) in self.visible() {
             let tile = &self.tiles[index];
             let (x, y, tw, th) = self.tile_rect(i);
             let hovered = self.hover == Some(Hit::Tile(index));
             let held = pressed == Some(index);
-            c.fill_round_alpha(
-                (x, y, tw, th),
-                17.0,
-                if light { 0xFFFFFF } else { 0xDCEEFF },
-                if held {
-                    if light { 0.30 } else { 0.12 }
-                } else if hovered {
-                    if light { 0.19 } else { 0.05 }
-                } else if light {
-                    0.035
-                } else {
-                    0.01
-                },
-            );
+            if hovered || held {
+                c.fill_round_alpha(
+                    (x, y, tw, th),
+                    17.0,
+                    if light { 0xFFFFFF } else { 0xDCEEFF },
+                    if held {
+                        if light { 0.30 } else { 0.12 }
+                    } else if light {
+                        0.19
+                    } else {
+                        0.05
+                    },
+                );
+            }
             if hovered {
                 c.outline_round_alpha((x, y, tw, th), 17.0, 1.0, p.edge, 0.48);
             }
             let (ix, iy, size) = (x + (tw - 39.0) / 2.0, y + 5.0, 39.0);
-            let icon_back = blend(painted, 0xFFFFFF, if light { 0.22 } else { 0.13 });
-            // The small opaque icon island keeps GDI icons with unusual alpha masks intact.
+            // A tight opaque base keeps GDI icons with unusual alpha masks intact.
             c.fill_round(
-                (ix - 3.0, iy - 3.0, size + 6.0, size + 6.0),
-                13.0,
+                (ix, iy, size, size),
+                11.0,
                 icon_back,
             );
             if tile.running && self.mark == 2 {
                 c.outline_round_alpha(
-                    (ix - 3.0, iy - 3.0, size + 6.0, size + 6.0),
-                    13.0,
+                    (ix, iy, size, size),
+                    11.0,
                     1.5,
                     mark,
                     0.9,
@@ -789,7 +789,7 @@ impl View {
                 }
             }
             if tile.recent {
-                c.fill_round((x + (tw - 16.0) / 2.0, y + th - 3.0, 16.0, 2.0), 1.0, mark);
+                c.fill_round((x + (tw - 14.0) / 2.0, y + 47.0, 14.0, 2.0), 1.0, mark);
             }
         }
         if !self.compact() && self.matches.len() > self.visible_rows * 3 {
