@@ -2820,12 +2820,8 @@ mod drag_tests {
     #[test]
     fn invalid_pointer_geometry_does_not_shift_taskbar_buttons() {
         let source = icon(100);
-        let unchanged = peer_offset_from_pointer(
-            POINT { x: 124, y: 524 },
-            (24.0, 24.0),
-            (48.0, 48.0),
-            source,
-        );
+        let unchanged =
+            peer_offset_from_pointer(POINT { x: 124, y: 524 }, (24.0, 24.0), (48.0, 48.0), source);
         assert_eq!(unchanged, Some(POINT::default()));
         let outside = peer_offset_from_pointer(
             POINT { x: 124, y: 524 },
