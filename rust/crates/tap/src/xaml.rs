@@ -2104,8 +2104,7 @@ fn finish_drag(released: &Pinned) -> bool {
         // AppId in this root; recycled buttons must not make folders for a different app.
         if drag.snapshot.is_empty()
             && !previous.as_ref().is_some_and(|item| {
-                visible_button_snapshot(item)
-                    .is_some_and(|(id, _)| proto::same_id(&id, &target))
+                visible_button_snapshot(item).is_some_and(|(id, _)| proto::same_id(&id, &target))
             })
         {
             return true;
