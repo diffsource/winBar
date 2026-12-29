@@ -1736,6 +1736,14 @@ fn begin_drag(item: &Pinned, from_folder_tile: bool) -> bool {
     if item.app_id.is_empty() || !stacks::primary_button_down() {
         return false;
     }
+    // Keep ordinary taskbar presses and native reorders free of UI Automation work when
+    // app-on-app folder creation is off. Folder tiles keep their separate merge path.
+    if !from_folder_tile {
+        let state = lock(&STATE);
+        if !state.can_create_folder || state.receiver == 0 {
+            return false;
+        }
+    }
     let Some(point) = cursor() else {
         return false;
     };
