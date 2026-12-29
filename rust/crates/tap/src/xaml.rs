@@ -1263,7 +1263,7 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
     on_pointer(
         button,
         UIElement::PointerEnteredEvent(),
-        false,
+        true,
         item,
         |item, _| {
             if stacks::primary_button_down() {
@@ -1318,7 +1318,16 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
                 }
                 return;
             }
-            if item.stack_slot().is_none() || !move_due(item) {
+            if !move_due(item) {
+                return;
+            }
+            // Some Explorer templates handle Enter before our observer sees it. A handled move
+            // still reaches this button, so recover hover once without restarting its spring on
+            // every pointer update.
+            if item.motion.try_lock().is_ok_and(|state| !state.hovering) {
+                hover(item, Some(true));
+            }
+            if item.stack_slot().is_none() {
                 return;
             }
             if let Some(notice) = item.stack_hover() {
@@ -1826,13 +1835,22 @@ fn on_wheel(item: &Arc<Pinned>, args: &PointerRoutedEventArgs) {
 }
 
 /// Taskbar AppId from the button's automation id `Appid: <id>`; stable across reorder and
-/// open/close. Empty when the button has none.
+/// open/close. Explorer varies the prefix casing across templates. Empty when the button has none.
 fn parse_app_id(id: &str) -> Vec<u16> {
-    match id.strip_prefix("Appid: ") {
-        Some(id) if !id.is_empty() && id.encode_utf16().count() <= 256 => {
-            id.encode_utf16().collect()
-        }
-        _ => Vec::new(),
+    let Some(value) = id
+        .get(..7)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("Appid: "))
+        .and_then(|_| id.get(7..))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Vec::new();
+    };
+    let value: Vec<u16> = value.encode_utf16().collect();
+    if value.len() <= 256 {
+        value
+    } else {
+        Vec::new()
     }
 }
 
@@ -2049,6 +2067,15 @@ pub(crate) fn restore_all() {
 #[cfg(test)]
 mod drag_tests {
     use super::*;
+
+    #[test]
+    fn app_id_prefix_matches_explorers_button_variants() {
+        let expected: Vec<u16> = "Vendor.App!Main".encode_utf16().collect();
+        for id in ["Appid: Vendor.App!Main", "AppId: Vendor.App!Main"] {
+            assert_eq!(parse_app_id(id), expected);
+        }
+        assert!(parse_app_id("PinnedButton: Vendor.App!Main").is_empty());
+    }
 
     #[test]
     fn remembered_target_only_applies_near_a_recent_real_icon() {
