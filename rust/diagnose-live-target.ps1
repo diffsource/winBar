@@ -51,7 +51,12 @@ $names = @(
     'release cursor y', 'release nearest rect top', 'release nearest rect bottom',
     'peer calibration attempted', 'peer calibration accepted',
     'peer calibration rejected', 'last peer offset x', 'last peer offset y',
-    'translated source contains press'
+    'translated source contains press',
+    'drop send thread spawned', 'drop send thread spawn failed',
+    'drop send worker started', 'drop send receiver valid',
+    'drop send receiver invalid', 'drop SendMessageTimeout completed',
+    'drop SendMessageTimeout failed', 'drop app accepted WBD1',
+    'drop app rejected WBD1', 'last failed drop send OS error'
 )
 for ($selector = 0; $selector -lt $names.Count; $selector++) {
     $reply = [UIntPtr]::Zero

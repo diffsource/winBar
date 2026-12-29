@@ -64,6 +64,16 @@ static PEER_CALIBRATION_REJECTED: AtomicU32 = AtomicU32::new(0);
 static LAST_PEER_OFFSET_X: AtomicI32 = AtomicI32::new(0);
 static LAST_PEER_OFFSET_Y: AtomicI32 = AtomicI32::new(0);
 static TRANSLATED_SOURCE_PRESS_HIT: AtomicU32 = AtomicU32::new(0);
+static DROP_SEND_SPAWNED: AtomicU32 = AtomicU32::new(0);
+static DROP_SEND_SPAWN_FAILED: AtomicU32 = AtomicU32::new(0);
+static DROP_SEND_WORKER_STARTED: AtomicU32 = AtomicU32::new(0);
+static DROP_SEND_RECEIVER_VALID: AtomicU32 = AtomicU32::new(0);
+static DROP_SEND_RECEIVER_INVALID: AtomicU32 = AtomicU32::new(0);
+static DROP_SEND_COMPLETED: AtomicU32 = AtomicU32::new(0);
+static DROP_SEND_FAILED: AtomicU32 = AtomicU32::new(0);
+static DROP_SEND_REPLY_ACCEPTED: AtomicU32 = AtomicU32::new(0);
+static DROP_SEND_REPLY_REJECTED: AtomicU32 = AtomicU32::new(0);
+static DROP_SEND_LAST_ERROR: AtomicU32 = AtomicU32::new(0);
 
 macro_rules! event {
     ($name:ident, $counter:ident) => {
@@ -107,6 +117,19 @@ event!(press_without_receiver, PRESS_WITHOUT_RECEIVER);
 event!(motion_original_center, MOTION_ORIGINAL_CENTER);
 event!(release_original_center, RELEASE_ORIGINAL_CENTER);
 event!(near_prefilter_nonempty, NEAR_PREFILTER_NONEMPTY);
+event!(drop_send_spawned, DROP_SEND_SPAWNED);
+event!(drop_send_spawn_failed, DROP_SEND_SPAWN_FAILED);
+event!(drop_send_worker_started, DROP_SEND_WORKER_STARTED);
+event!(drop_send_receiver_valid, DROP_SEND_RECEIVER_VALID);
+event!(drop_send_receiver_invalid, DROP_SEND_RECEIVER_INVALID);
+event!(drop_send_completed, DROP_SEND_COMPLETED);
+event!(drop_send_failed, DROP_SEND_FAILED);
+event!(drop_send_reply_accepted, DROP_SEND_REPLY_ACCEPTED);
+event!(drop_send_reply_rejected, DROP_SEND_REPLY_REJECTED);
+
+pub(crate) fn drop_send_error(code: u32) {
+    DROP_SEND_LAST_ERROR.store(code, Ordering::Relaxed);
+}
 
 pub(crate) fn record_press_source_geometry(dx: i32, dy: i32, width: i32, height: i32) {
     PRESS_SOURCE_DX.store(dx, Ordering::Relaxed);
@@ -240,6 +263,16 @@ pub(crate) fn read(selector: usize, dormant: bool) -> isize {
         63 => LAST_PEER_OFFSET_X.load(Ordering::Relaxed) as isize,
         64 => LAST_PEER_OFFSET_Y.load(Ordering::Relaxed) as isize,
         65 => TRANSLATED_SOURCE_PRESS_HIT.load(Ordering::Relaxed) as isize,
+        66 => DROP_SEND_SPAWNED.load(Ordering::Relaxed) as isize,
+        67 => DROP_SEND_SPAWN_FAILED.load(Ordering::Relaxed) as isize,
+        68 => DROP_SEND_WORKER_STARTED.load(Ordering::Relaxed) as isize,
+        69 => DROP_SEND_RECEIVER_VALID.load(Ordering::Relaxed) as isize,
+        70 => DROP_SEND_RECEIVER_INVALID.load(Ordering::Relaxed) as isize,
+        71 => DROP_SEND_COMPLETED.load(Ordering::Relaxed) as isize,
+        72 => DROP_SEND_FAILED.load(Ordering::Relaxed) as isize,
+        73 => DROP_SEND_REPLY_ACCEPTED.load(Ordering::Relaxed) as isize,
+        74 => DROP_SEND_REPLY_REJECTED.load(Ordering::Relaxed) as isize,
+        75 => DROP_SEND_LAST_ERROR.load(Ordering::Relaxed) as isize,
         _ => 0,
     }
 }
