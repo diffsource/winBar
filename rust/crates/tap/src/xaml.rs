@@ -1876,7 +1876,6 @@ fn armed_drag_target(drag: &Drag, point: POINT, now: u64, live: Option<Vec<u16>>
     if proto::same_id(&at_release, &drag.candidate) {
         at_release
     } else if live_missing
-        && at_release.is_empty()
         && proto::same_id(&drag.last_live_target, &drag.candidate)
         && drag.last_live_ms != 0
         && now.wrapping_sub(drag.last_live_ms) <= 150
@@ -1942,7 +1941,9 @@ fn live_target_at(
         state
             .pinned
             .iter()
-            .filter(|item| item.root == root && near.iter().any(|id| proto::same_id(id, &item.app_id)))
+            .filter(|item| {
+                item.root == root && near.iter().any(|id| proto::same_id(id, &item.app_id))
+            })
             .take(LIVE_TARGET_LIMIT + 1)
             .cloned()
             .collect::<Vec<_>>()
@@ -1953,8 +1954,7 @@ fn live_target_at(
     let live = buttons
         .iter()
         .filter_map(|item| {
-            visible_button_snapshot(item)
-                .filter(|(id, _)| proto::same_id(id, &item.app_id))
+            visible_button_snapshot(item).filter(|(id, _)| proto::same_id(id, &item.app_id))
         })
         .collect::<Vec<_>>();
     unique_live_center(point, source, &live)
@@ -1984,7 +1984,12 @@ fn observe_drag_motion(root: usize) {
                 return;
             }
             drag.last_sample_ms = now;
-            (drag.started, drag.source.clone(), drag.snapshot.clone(), Vec::new())
+            (
+                drag.started,
+                drag.source.clone(),
+                drag.snapshot.clone(),
+                Vec::new(),
+            )
         } else {
             drag.snapshot_tried = true;
             drag.last_sample_ms = now;
@@ -2677,8 +2682,19 @@ mod drag_tests {
         assert_eq!(armed_drag_target(&drag, point, 1280, None), id("b"));
 
         let overlap = vec![(id("b"), icon(100)), (id("c"), icon(100))];
-        assert_eq!(unique_live_center(point, &id("a"), &overlap), Some(Vec::new()));
+        assert_eq!(
+            unique_live_center(point, &id("a"), &overlap),
+            Some(Vec::new())
+        );
         assert!(armed_drag_target(&drag, point, 1280, Some(Vec::new())).is_empty());
+
+        // The frozen position may belong to another app after a shift; the last unique live
+        // center still identifies what the user held, provided release stays at that point.
+        let mut shifted = drag_with_snapshot();
+        let original_b_center = POINT { x: 172, y: 524 };
+        update_drag_candidate(&mut shifted, original_b_center, 1100, Some(id("c")));
+        update_drag_candidate(&mut shifted, original_b_center, 1250, Some(id("c")));
+        assert_eq!(armed_drag_target(&shifted, original_b_center, 1280, None), id("c"));
     }
 
     #[test]
