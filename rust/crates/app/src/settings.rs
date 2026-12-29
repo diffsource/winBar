@@ -1003,6 +1003,8 @@ pub struct Settings {
     pub language: String,
     /// Click-through cue at the screen edge while auto-hide hides the bar.
     pub edge_handle: bool,
+    /// 0 accent cue, 1 neutral home indicator. Ignored while EdgeHandle is off.
+    pub edge_handle_style: u32,
     /// Scroll over an app icon to cycle its windows.
     pub wheel_cycle: bool,
     /// 0 off, 1 magnify, 2 lift, 3 quick pop.
@@ -1396,6 +1398,15 @@ impl Store {
         ] {
             self.doc.insert(key.to_string(), flag(&p, key).into());
         }
+        // Legacy profiles have no style and should restore the original accent cue.
+        if p.contains_key("EdgeHandleStyle") {
+            self.doc.insert(
+                "EdgeHandleStyle".to_string(),
+                clamp(&p, "EdgeHandleStyle", 0, 0, 1).into(),
+            );
+        } else {
+            self.doc.remove("EdgeHandleStyle");
+        }
         self.settings = Settings::from_document(&self.doc);
         let saved = p.get("Tweaks").and_then(Value::as_object);
         let tweaks = TWEAKS
@@ -1465,6 +1476,9 @@ impl Store {
         put("RightModes", s.right_modes.to_vec().into());
         put("AutoHide", auto_hide.into());
         put("EdgeHandle", s.edge_handle.into());
+        if d.contains_key("EdgeHandleStyle") {
+            put("EdgeHandleStyle", s.edge_handle_style.into());
+        }
         put(
             "Tweaks",
             tweaks
@@ -1667,6 +1681,7 @@ impl Settings {
             monitor_layouts,
             language: text(doc, "Language", "English"),
             edge_handle: flag(doc, "EdgeHandle"),
+            edge_handle_style: clamp(doc, "EdgeHandleStyle", 0, 0, 1),
             wheel_cycle: flag(doc, "WheelCycleWindows"),
             hover_animation: clamp(doc, "HoverAnimation", 0, 0, 3),
             entrance_animation: clamp(doc, "EntranceAnimation", 0, 0, 3),
@@ -1871,6 +1886,26 @@ mod tests {
 
     fn parse(json: &str) -> Settings {
         Settings::from_document(&parse_document(json).unwrap())
+    }
+
+    #[test]
+    fn home_indicator_style_is_clamped_and_saved_in_profiles() {
+        assert_eq!(parse("{}").edge_handle_style, 0);
+        assert_eq!(parse(r#"{"EdgeHandleStyle": 7}"#).edge_handle_style, 1);
+        let mut store = Store {
+            path: PathBuf::new(),
+            doc: Map::new(),
+            invalid: false,
+            unreadable: false,
+            settings: parse("{}"),
+        };
+        store.set("EdgeHandle", true.into());
+        store.set("EdgeHandleStyle", 1.into());
+        store.save_profile(0, &[], true);
+        store.set("EdgeHandleStyle", 0.into());
+        store.apply_profile(0).unwrap();
+        assert!(store.settings.edge_handle);
+        assert_eq!(store.settings.edge_handle_style, 1);
     }
 
     #[test]

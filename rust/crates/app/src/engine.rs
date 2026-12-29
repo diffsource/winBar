@@ -689,6 +689,7 @@ impl Engine {
             s.edge_handle && !s.hide_taskbar && !self.presentation,
             &bars,
             accent,
+            s.edge_handle_style,
         );
         let watch_fullscreen = self.autohide.fullscreen_watch(s.hide_taskbar, &bars);
 
@@ -1178,7 +1179,8 @@ impl Engine {
         }
         if edge {
             let accent = self.store.theme_match().map_or(0x8BB8E8, |t| t.accent);
-            self.autohide.update_pills(true, &win::taskbars(), accent);
+            self.autohide
+                .update_pills(true, &win::taskbars(), accent, s.edge_handle_style);
         }
     }
 
