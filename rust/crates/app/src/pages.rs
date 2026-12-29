@@ -825,8 +825,15 @@ impl Page<'_> {
                 _ => self.l("Transparent, with a contrast layer that follows the wallpaper so icons stay readable.", "Transparent, mit einer Kontrastschicht nach dem Hintergrundbild, damit Symbole lesbar bleiben.", "Transparänt, mit ere Kontrascht-Schicht nach em Hintergrundbild, damit d Symbol läsbar bliibet."),
             }),
         ]);
-        let tinted =
-            (2..=4).contains(&s.style) || (s.context_style && (2..=4).contains(&s.maximized_style));
+        let main_tinted = (2..=4).contains(&s.style);
+        let tinted = main_tinted || (s.context_style && (2..=4).contains(&s.maximized_style));
+        if tinted && !main_tinted {
+            rows.push(Row::Hint(self.l(
+                "These color controls apply while a window is maximized.",
+                "Diese Farbregler gelten, solange ein Fenster maximiert ist.",
+                "Die Farbregler gälted, solang es Fänschter maximiert isch.",
+            )));
+        }
         let automatic = s.auto_contrast || s.wallpaper_accent || s.app_accent;
         if tinted && !automatic {
             rows.push(button(

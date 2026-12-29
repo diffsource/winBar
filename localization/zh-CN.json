@@ -39,6 +39,7 @@
   "change…": "更改…",
   "The color is chosen automatically while a tint below is on.": "当下方色调开启时，颜色将自动选择。",
   "Color and tint controls appear with Tinted color, Blur or Acrylic, including when used for maximized windows.": "选择“着色”“模糊”或“亚克力”样式时会显示颜色和色调选项；最大化窗口使用这些样式时也是如此。",
+  "These color controls apply while a window is maximized.": "这些颜色选项仅在窗口最大化时生效。",
   "Opacity": "不透明度",
   "Automatic tint": "自动色调",
   "Adapt to the Windows accent color and light or dark mode": "适应 Windows 主题色以及浅色或深色模式",
