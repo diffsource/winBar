@@ -1124,7 +1124,7 @@ impl Engine {
     /// `CreateStackFromDrag`: an app icon was dropped on another one in the taskbar.
     pub fn stack_drop(&mut self, drop: &proto::Drop) {
         let s = &self.store.settings;
-        if s.hide_taskbar || self.presentation {
+        if !s.app_stacks.enabled || s.hide_taskbar || self.presentation {
             return;
         }
         let bars = win::taskbars();
