@@ -129,6 +129,8 @@ struct RootDragWatch {
     content: Arc<UiWeak<UIElement>>,
     moved: bool,
     released: bool,
+    canceled: bool,
+    capture_lost: bool,
 }
 
 struct State {
@@ -149,7 +151,7 @@ struct State {
     groups: Vec<proto::StackGroup>,
     hovered: Option<Hovered>,
     drag: Option<Drag>,
-    /// One handled-too move/release observer per XAML root. Weak references do not retain roots.
+    /// One handled-too pointer observer per XAML root. Weak references do not retain roots.
     drag_roots: Vec<RootDragWatch>,
 }
 
@@ -1321,14 +1323,25 @@ fn watch_drag_root(button: &UIElement, root: usize) {
         .drag_roots
         .iter()
         .find(|watch| watch.root == root)
-        .map(|watch| (Arc::clone(&watch.content), watch.moved, watch.released));
-    let (had_move, had_release) = existing
-        .filter(|(weak, _, _)| {
+        .map(|watch| {
+            (
+                Arc::clone(&watch.content),
+                watch.moved,
+                watch.released,
+                watch.canceled,
+                watch.capture_lost,
+            )
+        });
+    let (had_move, had_release, had_cancel, had_capture_lost) = existing
+        .filter(|(weak, _, _, _, _)| {
             weak.get()
                 .is_some_and(|previous| identity(&previous) == identity(&content))
         })
-        .map_or((false, false), |(_, moved, released)| (moved, released));
-    if had_move && had_release {
+        .map_or(
+            (false, false, false, false),
+            |(_, moved, released, cancel, lost)| (moved, released, cancel, lost),
+        );
+    if had_move && had_release && had_cancel && had_capture_lost {
         return;
     }
     // Weak XAML references can only be resolved on their owning UI thread. Prune expired roots
@@ -1366,7 +1379,23 @@ fn watch_drag_root(button: &UIElement, root: usize) {
             root,
             finish_drag_from_root,
         );
-    if moved || released {
+    // Explorer can end a press through cancellation or capture loss without a routed release.
+    // A held primary button still belongs to Explorer's native drag, so leave that gesture alone.
+    let canceled = had_cancel
+        || on_root_pointer(
+            &content,
+            UIElement::PointerCanceledEvent(),
+            root,
+            clear_released_drag_from_root,
+        );
+    let capture_lost = had_capture_lost
+        || on_root_pointer(
+            &content,
+            UIElement::PointerCaptureLostEvent(),
+            root,
+            finish_drag_after_capture_loss,
+        );
+    if moved || released || canceled || capture_lost {
         let mut state = lock(&STATE);
         state.drag_roots.retain(|watch| watch.root != root);
         state.drag_roots.push(RootDragWatch {
@@ -1374,6 +1403,8 @@ fn watch_drag_root(button: &UIElement, root: usize) {
             content: Arc::new(weak),
             moved,
             released,
+            canceled,
+            capture_lost,
         });
         if state.drag_roots.len() > MAX_DRAG_ROOT_WATCHES {
             let active = state
@@ -1405,6 +1436,20 @@ fn finish_drag_from_root(root: usize) {
     if let Some(item) = item {
         finish_drag(&item);
     }
+}
+
+fn clear_released_drag_from_root(_: usize) {
+    clear_released_drag();
+}
+
+fn finish_drag_after_capture_loss(root: usize) {
+    if stacks::primary_button_down() {
+        return;
+    }
+    // Explorer may replace the routed release with capture loss. Keep a valid folder drop before
+    // clearing a stranded cue; finish_drag itself still requires the pointer inside one target.
+    finish_drag_from_root(root);
+    clear_released_drag();
 }
 
 /// Hover springs, wheel notches, stack hover and drags on an app button. Explorer may
@@ -1452,6 +1497,7 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
                 remember_drag_target(item);
                 return;
             }
+            clear_released_drag();
             hover(item, Some(true));
             let Some(slot) = item.stack_slot() else {
                 return;
@@ -1504,6 +1550,7 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
             if !move_due(item) {
                 return;
             }
+            clear_released_drag();
             // Some Explorer templates handle Enter before our observer sees it. A handled move
             // still reaches this button, so recover hover once without restarting its spring on
             // every pointer update.
@@ -1524,6 +1571,7 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
         true,
         item,
         |item, _| {
+            clear_released_drag();
             leave(item);
             let Some(slot) = item.stack_slot() else {
                 return;
@@ -1557,6 +1605,7 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
                 remember_drag_target(item);
                 return;
             }
+            clear_released_drag();
             hover(item, Some(true));
             if let Some(notice) = item.stack_hover() {
                 notice.post(true, false);
@@ -1582,10 +1631,11 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
                 }
                 return;
             }
-            if move_due(item)
-                && let Some(notice) = item.stack_hover()
-            {
-                notice.post(true, false);
+            if move_due(item) {
+                clear_released_drag();
+                if let Some(notice) = item.stack_hover() {
+                    notice.post(true, false);
+                }
             }
         },
     );
@@ -1597,6 +1647,7 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
         |item, args| {
             let _ = args.SetHandled(true);
             item.tile_pressed.store(false, Ordering::Relaxed);
+            clear_released_drag();
             leave(item);
             if item.stack_slot().is_none() {
                 return;
@@ -1821,6 +1872,18 @@ fn translate_snapshot(snapshot: &mut [(Vec<u16>, RECT)], offset: POINT) -> bool 
     true
 }
 
+fn source_peer_rect(
+    source: &[u16],
+    snapshot: &[(Vec<u16>, RECT)],
+    fallback: impl FnOnce() -> Option<RECT>,
+) -> Option<RECT> {
+    let mut matches = snapshot.iter().filter(|(id, _)| proto::same_id(id, source));
+    match (matches.next(), matches.next()) {
+        (Some((_, rect)), None) => Some(*rect),
+        _ => fallback(),
+    }
+}
+
 fn press_peer_offset(
     item: &Pinned,
     args: &PointerRoutedEventArgs,
@@ -1828,14 +1891,10 @@ fn press_peer_offset(
     snapshot: &[(Vec<u16>, RECT)],
     bar: isize,
 ) -> Option<POINT> {
-    let mut source = snapshot
-        .iter()
-        .filter(|(id, _)| proto::same_id(id, &item.app_id));
-    let peer = source.next()?.1;
-    if source.next().is_some() {
-        return None;
-    }
     let button = item.button.get()?;
+    // A crowded bar skips the full press snapshot. Still calibrate the one source button so
+    // the move-time and Enter/Move fallback use the same physical screen coordinates.
+    let peer = source_peer_rect(&item.app_id, snapshot, || bounds(&button))?;
     let ui = button.cast::<UIElement>().ok()?;
     let local = args.GetCurrentPoint(&ui).ok()?.Position().ok()?;
     let mut bar_rect = RECT::default();
@@ -1859,6 +1918,7 @@ fn begin_drag(
     if item.app_id.is_empty() || !stacks::primary_button_down() {
         return false;
     }
+    clear_stale_drag();
     // Keep ordinary taskbar presses and native reorders free of UI Automation work when
     // app-on-app folder creation is off. Folder tiles keep their separate merge path.
     if !from_folder_tile {
@@ -1889,12 +1949,12 @@ fn begin_drag(
     } else {
         press_snapshot(item.root, &item.app_id)
     };
-    let mut peer_offset = args
-        .filter(|_| !from_folder_tile && !snapshot.is_empty())
+    let peer_offset = args
+        .filter(|_| !from_folder_tile)
         .and_then(|args| press_peer_offset(item, args, point, &snapshot, bar))
         .unwrap_or_default();
     if !translate_snapshot(&mut snapshot, peer_offset) {
-        peer_offset = POINT::default();
+        snapshot.clear();
     }
     let snapshot_tried = !snapshot.is_empty();
     lock(&STATE).drag = Some(Drag {
@@ -1920,6 +1980,50 @@ fn begin_drag(
         last_live_ms: 0,
     });
     true
+}
+
+fn drag_highlights(drag: &Drag, root: usize, id: &[u16]) -> bool {
+    drag.root == root
+        && ((!drag.candidate.is_empty() && proto::same_id(&drag.candidate, id))
+            || (drag.from_folder_tile
+                && !drag.last_target.is_empty()
+                && proto::same_id(&drag.last_target, id)))
+}
+
+/// A release outside the XAML root need not route a PointerReleased event back to us. Clear the
+/// former target on the next taskbar pointer event or before another press. Work is queued to the
+/// target's owning XAML thread, and a new drag to that same target keeps its own cue.
+fn clear_stale_drag() {
+    let targets = {
+        let mut state = lock(&STATE);
+        let Some(drag) = state.drag.take() else {
+            return;
+        };
+        state
+            .pinned
+            .iter()
+            .filter(|item| drag_highlights(&drag, item.root, &item.app_id))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    for item in targets {
+        let queue = item.queue.clone();
+        enqueue(&queue, move || {
+            let current = lock(&STATE)
+                .drag
+                .as_ref()
+                .is_some_and(|drag| drag_highlights(drag, item.root, &item.app_id));
+            if !current {
+                drag_target(&item, false);
+            }
+        });
+    }
+}
+
+fn clear_released_drag() {
+    if !stacks::primary_button_down() {
+        clear_stale_drag();
+    }
 }
 
 fn drag_distance_squared(a: POINT, b: POINT) -> i64 {
@@ -3003,6 +3107,66 @@ mod drag_tests {
             offset.unwrap_or_default()
         ));
         assert_eq!(center_target(release, &source_id, &snapshot), target_id);
+    }
+
+    #[test]
+    fn source_button_calibrates_even_without_a_full_press_snapshot() {
+        let source = RECT {
+            left: 900,
+            top: 0,
+            right: 966,
+            bottom: 72,
+        };
+        let taskbar = RECT {
+            left: 0,
+            top: 1078,
+            right: 1920,
+            bottom: 1150,
+        };
+        let id = "a".encode_utf16().collect::<Vec<_>>();
+        let mut fallback_calls = 0;
+        let peer = source_peer_rect(&id, &[], || {
+            fallback_calls += 1;
+            Some(source)
+        });
+        assert_eq!(fallback_calls, 1);
+        assert_eq!(
+            peer.and_then(|rect| {
+                peer_offset_from_pointer(
+                    POINT { x: 933, y: 1033 },
+                    (22.0, 16.666_666_666_7),
+                    (44.0, 48.0),
+                    rect,
+                    taskbar,
+                )
+            }),
+            Some(POINT { x: 0, y: 1008 })
+        );
+        let snapshot = vec![(id.clone(), source)];
+        assert_eq!(
+            source_peer_rect(&id, &snapshot, || {
+                fallback_calls += 1;
+                None
+            }),
+            Some(source)
+        );
+        assert_eq!(
+            fallback_calls, 1,
+            "a complete snapshot avoids a second peer query"
+        );
+    }
+
+    #[test]
+    fn stale_drag_cleanup_targets_only_the_previous_highlight() {
+        let id = |name: &str| name.encode_utf16().collect::<Vec<_>>();
+        let mut drag = drag_with_snapshot();
+        drag.candidate = id("b");
+        drag.last_target = id("c");
+        assert!(drag_highlights(&drag, 1, &id("b")));
+        assert!(!drag_highlights(&drag, 1, &id("c")));
+        assert!(!drag_highlights(&drag, 2, &id("b")));
+        drag.from_folder_tile = true;
+        assert!(drag_highlights(&drag, 1, &id("c")));
     }
 
     #[test]
