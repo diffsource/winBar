@@ -239,6 +239,7 @@ struct Control {
     /// The option shown, so a closed dropdown that ends where it started changes nothing.
     index: usize,
     saved: usize,
+    applied: usize,
     readout: HWND,
     unit: &'static str,
     last_preview: Option<Instant>,
@@ -882,6 +883,7 @@ impl Ui {
             preview: None,
             index,
             saved: index,
+            applied: index,
             readout: core::ptr::null_mut(),
             unit: "",
             last_preview: None,
@@ -1719,6 +1721,20 @@ fn main_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRES
             WINDOW.set(core::ptr::null_mut());
             let ui = UI.with(|ui| ui.try_borrow_mut().ok().and_then(|mut u| u.take()));
             if let Some(ui) = ui {
+                // Closing during mouse capture can discard a queued release notification.
+                // Persist the last visible value before this window disappears.
+                for control in &ui.controls {
+                    if control.kind == Kind::Slider
+                        && (control.saved != control.index || control.applied != control.index)
+                    {
+                        if let Some(act) = &control.act {
+                            act(
+                                crate::SHELL.load(std::sync::atomic::Ordering::Acquire),
+                                control.index as i64,
+                            );
+                        }
+                    }
+                }
                 for font in ui.fonts {
                     let _ = unsafe { DeleteObject(font as HGDIOBJ) };
                 }
@@ -1815,6 +1831,7 @@ fn host_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRES
                         .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(32))
                     {
                         control.last_preview = Some(now);
+                        control.applied = value;
                         control.preview.clone()
                     } else {
                         None
@@ -1822,9 +1839,14 @@ fn host_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRES
                 } else {
                     None
                 };
-                let commit = if code != 5 && code <= 8 && control.saved != value {
-                    control.saved = value;
-                    Some((ui.window, FIRST_ID + index | (ui.generation & 0xFFFF) << 16))
+                let commit = if code != 5
+                    && code <= 8
+                    && (control.saved != value || control.applied != value)
+                {
+                    Some((
+                        ui.window,
+                        (FIRST_ID + index) | ((ui.generation & 0xFFFF) << 16),
+                    ))
                 } else {
                     None
                 };
