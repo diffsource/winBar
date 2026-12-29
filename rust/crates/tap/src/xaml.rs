@@ -1973,11 +1973,7 @@ fn press_snapshot(root: usize, source: &[u16]) -> Vec<(Vec<u16>, RECT)> {
         .iter()
         .filter_map(|item| visible_button_snapshot(item))
         .collect::<Vec<_>>();
-    if snapshot.len() < 2
-        || !snapshot
-            .iter()
-            .any(|(id, _)| proto::same_id(id, source))
-    {
+    if snapshot.len() < 2 || !snapshot.iter().any(|(id, _)| proto::same_id(id, source)) {
         return Vec::new();
     }
     snapshot
