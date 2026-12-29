@@ -37,6 +37,11 @@ use windows_core::{BSTR, IInspectable, Interface, PCWSTR, Weak};
 const VISIBLE: Visibility = Visibility(0);
 const COLLAPSED: Visibility = Visibility(1);
 const AMBIGUOUS: isize = -1;
+const DRAG_SNAPSHOT_THRESHOLD: i64 = 8 * 8;
+const DRAG_SNAPSHOT_LIMIT: usize = 64;
+const DRAG_SAMPLE_INTERVAL_MS: u64 = 32;
+const MAX_DRAG_ROOT_WATCHES: usize = 16;
+const STACK_DROP_DWELL_MS: u64 = 180;
 
 /// Tray parts by XAML type and name (Windows 11 24H2+ tree). `bit` is the `proto::MSG_TRAY` mask bit.
 const PARTS: [(&str, &str, u32); 6] = [
@@ -96,10 +101,27 @@ struct Hovered {
 struct Drag {
     source: Vec<u16>,
     bar: isize,
+    root: usize,
+    from_folder_tile: bool,
     start: POINT,
     started: u64,
     last_target: Vec<u16>,
     last_target_ms: u64,
+    last_target_point: Option<POINT>,
+    entered_center_since: u64,
+    entered_center_point: Option<POINT>,
+    snapshot_tried: bool,
+    snapshot: Vec<(Vec<u16>, RECT)>,
+    candidate: Vec<u16>,
+    candidate_since: u64,
+    last_sample_ms: u64,
+}
+
+struct RootDragWatch {
+    root: usize,
+    content: Arc<UiWeak<UIElement>>,
+    moved: bool,
+    released: bool,
 }
 
 struct State {
@@ -118,6 +140,8 @@ struct State {
     groups: Vec<proto::StackGroup>,
     hovered: Option<Hovered>,
     drag: Option<Drag>,
+    /// One handled-too move/release observer per XAML root. Weak references do not retain roots.
+    drag_roots: Vec<RootDragWatch>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -146,6 +170,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     groups: Vec::new(),
     hovered: None,
     drag: None,
+    drag_roots: Vec::new(),
 });
 
 impl State {
@@ -1011,6 +1036,7 @@ fn track_pinned(diag: &IXamlDiagnostics, handle: InstanceHandle) {
                 core::mem::forget(revoker);
             }
             watch_pointer(&ui, &item);
+            watch_drag_root(&ui, item.root);
             apply_pinned(&item);
             return;
         }
@@ -1230,6 +1256,125 @@ fn on_pointer(
     }
 }
 
+/// A release on a gap between icons does not reach either button. Observe the taskbar XAML
+/// root without handling the event or taking pointer capture away from Explorer.
+fn on_root_pointer(
+    element: &UIElement,
+    event: windows_core::Result<RoutedEvent>,
+    root: usize,
+    f: fn(usize),
+) -> bool {
+    let Ok(event) = event else { return false };
+    let handler = PointerEventHandler::new(move |_, _| guard((), || f(root)));
+    let Ok(boxed) =
+        windows_reference::IReference::from(AgileHandler(handler)).cast::<IInspectable>()
+    else {
+        return false;
+    };
+    element.AddHandler(&event, &boxed, true).is_ok()
+}
+
+fn watch_drag_root(button: &UIElement, root: usize) {
+    if root == 0 {
+        return;
+    }
+    let Ok(content) = button
+        .cast::<IUIElement10>()
+        .and_then(|button| button.XamlRoot())
+        .and_then(|root| root.Content())
+    else {
+        return;
+    };
+    let existing = lock(&STATE)
+        .drag_roots
+        .iter()
+        .find(|watch| watch.root == root)
+        .map(|watch| (Arc::clone(&watch.content), watch.moved, watch.released));
+    let (had_move, had_release) = existing
+        .filter(|(weak, _, _)| {
+            weak.get()
+                .is_some_and(|previous| identity(&previous) == identity(&content))
+        })
+        .map_or((false, false), |(_, moved, released)| (moved, released));
+    if had_move && had_release {
+        return;
+    }
+    // Weak XAML references can only be resolved on their owning UI thread. Prune expired roots
+    // from this thread before adding another observer; a hard fallback below bounds old threads.
+    let same_thread = lock(&STATE)
+        .drag_roots
+        .iter()
+        .filter(|watch| watch.content.thread == std::thread::current().id())
+        .map(|watch| (watch.root, Arc::clone(&watch.content)))
+        .collect::<Vec<_>>();
+    let expired = same_thread
+        .iter()
+        .filter(|(_, weak)| weak.get().is_none())
+        .map(|(root, _)| *root)
+        .collect::<Vec<_>>();
+    if !expired.is_empty() {
+        lock(&STATE)
+            .drag_roots
+            .retain(|watch| !expired.contains(&watch.root));
+    }
+    let Some(weak) = UiWeak::new(&content) else {
+        return;
+    };
+    let moved = had_move
+        || on_root_pointer(
+            &content,
+            UIElement::PointerMovedEvent(),
+            root,
+            observe_drag_motion,
+        );
+    let released = had_release
+        || on_root_pointer(
+            &content,
+            UIElement::PointerReleasedEvent(),
+            root,
+            finish_drag_from_root,
+        );
+    if moved || released {
+        let mut state = lock(&STATE);
+        state.drag_roots.retain(|watch| watch.root != root);
+        state.drag_roots.push(RootDragWatch {
+            root,
+            content: Arc::new(weak),
+            moved,
+            released,
+        });
+        if state.drag_roots.len() > MAX_DRAG_ROOT_WATCHES {
+            let active = state
+                .items
+                .iter()
+                .map(|item| item.root)
+                .chain(state.pinned.iter().map(|item| item.root))
+                .collect::<Vec<_>>();
+            state
+                .drag_roots
+                .retain(|watch| watch.root == root || active.contains(&watch.root));
+        }
+    }
+}
+
+fn finish_drag_from_root(root: usize) {
+    let item = {
+        let state = lock(&STATE);
+        let Some(drag) = state.drag.as_ref().filter(|drag| drag.root == root) else {
+            return;
+        };
+        state
+            .pinned
+            .iter()
+            .find(|item| item.root == root && proto::same_id(&item.app_id, &drag.source))
+            .or_else(|| state.pinned.iter().find(|item| item.root == root))
+            .cloned()
+    };
+    if let Some(item) = item {
+        finish_drag(&item);
+    }
+}
+
 /// Hover springs, wheel notches, stack hover and drags on an app button. Explorer may
 /// class-handle press, move and wheel input before ordinary subscribers, so those handlers also
 /// see handled events.
@@ -1241,7 +1386,7 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
         true,
         item,
         |item, _| {
-            begin_drag(item);
+            begin_drag(item, false);
         },
     );
     on_pointer(
@@ -1263,10 +1408,11 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
     on_pointer(
         button,
         UIElement::PointerEnteredEvent(),
-        false,
+        true,
         item,
         |item, _| {
             if stacks::primary_button_down() {
+                observe_drag_motion(item.root);
                 remember_drag_target(item);
                 return;
             }
@@ -1313,12 +1459,22 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
         item,
         |item, _| {
             if dragging() {
+                observe_drag_motion(item.root);
                 if move_due(item) {
                     remember_drag_target(item);
                 }
                 return;
             }
-            if item.stack_slot().is_none() || !move_due(item) {
+            if !move_due(item) {
+                return;
+            }
+            // Some Explorer templates handle Enter before our observer sees it. A handled move
+            // still reaches this button, so recover hover once without restarting its spring on
+            // every pointer update.
+            if item.motion.try_lock().is_ok_and(|state| !state.hovering) {
+                hover(item, Some(true));
+            }
+            if item.stack_slot().is_none() {
                 return;
             }
             if let Some(notice) = item.stack_hover() {
@@ -1361,6 +1517,7 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
                 return;
             }
             if stacks::primary_button_down() {
+                observe_drag_motion(item.root);
                 remember_drag_target(item);
                 return;
             }
@@ -1383,6 +1540,7 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
                 return;
             }
             if stacks::primary_button_down() {
+                observe_drag_motion(item.root);
                 if move_due(item) {
                     remember_drag_target(item);
                 }
@@ -1426,7 +1584,7 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
                 return;
             }
             item.tile_pressed.store(true, Ordering::Relaxed);
-            begin_drag(item);
+            begin_drag(item, true);
             if let Some(notice) = item.stack_hover() {
                 notice.post(false, false);
             }
@@ -1512,7 +1670,7 @@ fn bounds(button: &FrameworkElement) -> Option<RECT> {
     })
 }
 
-fn begin_drag(item: &Pinned) -> bool {
+fn begin_drag(item: &Pinned, from_folder_tile: bool) -> bool {
     if item.app_id.is_empty() || !stacks::primary_button_down() {
         return false;
     }
@@ -1536,12 +1694,165 @@ fn begin_drag(item: &Pinned) -> bool {
     lock(&STATE).drag = Some(Drag {
         source: item.app_id.clone(),
         bar,
+        root: item.root,
+        from_folder_tile,
         start: point,
         started: unsafe { GetTickCount64() },
         last_target: Vec::new(),
         last_target_ms: 0,
+        last_target_point: None,
+        entered_center_since: 0,
+        entered_center_point: None,
+        snapshot_tried: false,
+        snapshot: Vec::new(),
+        candidate: Vec::new(),
+        candidate_since: 0,
+        last_sample_ms: 0,
     });
     true
+}
+
+fn drag_distance_squared(a: POINT, b: POINT) -> i64 {
+    let dx = i64::from(a.x) - i64::from(b.x);
+    let dy = i64::from(a.y) - i64::from(b.y);
+    dx * dx + dy * dy
+}
+
+/// A folder drop targets the center of exactly one original icon. The outer quarter is left to
+/// Explorer's native between-icon reorder gesture.
+fn in_icon_center(point: POINT, rect: &RECT) -> bool {
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    if width < 16 || height < 16 {
+        return false;
+    }
+    let inset_x = (width / 4).max(4);
+    let inset_y = (height / 4).max(4);
+    point.x >= rect.left + inset_x
+        && point.x < rect.right - inset_x
+        && point.y >= rect.top + inset_y
+        && point.y < rect.bottom - inset_y
+}
+
+fn center_target(point: POINT, source: &[u16], snapshot: &[(Vec<u16>, RECT)]) -> Vec<u16> {
+    let mut found = None;
+    for (id, rect) in snapshot {
+        if id.is_empty() || proto::same_id(id, source) || !in_icon_center(point, rect) {
+            continue;
+        }
+        if found.is_some() {
+            return Vec::new();
+        }
+        found = Some(id);
+    }
+    found.cloned().unwrap_or_default()
+}
+
+/// If Explorer swallowed source moves before the snapshot, a real target Enter/Move at its
+/// center is still enough evidence after a short hold. A release must stay near that sample.
+fn entered_center_armed(drag: &Drag, point: POINT, now: u64) -> bool {
+    drag.entered_center_since != 0
+        && now.wrapping_sub(drag.entered_center_since) >= STACK_DROP_DWELL_MS
+        && drag
+            .entered_center_point
+            .is_some_and(|center| drag_distance_squared(point, center) <= 16 * 16)
+}
+
+fn app_drop_intent(drag: &Drag, point: POINT, now: u64) -> Vec<u16> {
+    if !drag.snapshot.is_empty() {
+        return armed_drag_target(drag, point, now);
+    }
+    // With no snapshot, only an observed Enter/Move at the target center can establish intent.
+    // Elapsed time since pressing the source alone would misclassify Explorer's native reorder.
+    if !drag.snapshot_tried
+        && !drag.last_target.is_empty()
+        && entered_center_armed(drag, point, now)
+    {
+        drag.last_target.clone()
+    } else {
+        Vec::new()
+    }
+}
+
+fn update_drag_candidate(drag: &mut Drag, point: POINT, now: u64) {
+    let target = center_target(point, &drag.source, &drag.snapshot);
+    if !proto::same_id(&target, &drag.candidate) {
+        drag.candidate_since = if target.is_empty() { 0 } else { now };
+        drag.candidate = target;
+    }
+}
+
+fn armed_drag_target(drag: &Drag, point: POINT, now: u64) -> Vec<u16> {
+    if drag.candidate.is_empty()
+        || drag.candidate_since == 0
+        || now.wrapping_sub(drag.candidate_since) < STACK_DROP_DWELL_MS
+    {
+        return Vec::new();
+    }
+    let at_release = center_target(point, &drag.source, &drag.snapshot);
+    if proto::same_id(&at_release, &drag.candidate) {
+        at_release
+    } else {
+        Vec::new()
+    }
+}
+
+/// One bounded XAML snapshot per actual drag, before Explorer slides the destination aside.
+/// Source-button capture and root bubbling both feed this observer; scans are throttled to 32 ms.
+fn observe_drag_motion(root: usize) {
+    if root == 0 || !stacks::primary_button_down() {
+        return;
+    }
+    let Some(point) = cursor() else { return };
+    let now = unsafe { GetTickCount64() };
+    let (started, buttons) = {
+        let mut state = lock(&STATE);
+        if state.receiver == 0 {
+            return;
+        }
+        let Some(drag) = state.drag.as_mut().filter(|drag| drag.root == root) else {
+            return;
+        };
+        if drag_distance_squared(point, drag.start) < DRAG_SNAPSHOT_THRESHOLD {
+            return;
+        }
+        if drag.snapshot_tried {
+            if now.wrapping_sub(drag.last_sample_ms) >= DRAG_SAMPLE_INTERVAL_MS {
+                drag.last_sample_ms = now;
+                update_drag_candidate(drag, point, now);
+            }
+            return;
+        }
+        drag.snapshot_tried = true;
+        drag.last_sample_ms = now;
+        let started = drag.started;
+        let buttons = state
+            .pinned
+            .iter()
+            .filter(|item| item.root == root)
+            .take(DRAG_SNAPSHOT_LIMIT + 1)
+            .cloned()
+            .collect::<Vec<_>>();
+        (started, buttons)
+    };
+    // Every object belongs to this XAML root and is read on its UI thread, outside STATE.
+    let snapshot = if buttons.len() <= DRAG_SNAPSHOT_LIMIT {
+        buttons
+            .iter()
+            .filter_map(|item| visible_button_snapshot(item))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut state = lock(&STATE);
+    if let Some(drag) = state
+        .drag
+        .as_mut()
+        .filter(|drag| drag.root == root && drag.started == started)
+    {
+        drag.snapshot = snapshot;
+        update_drag_candidate(drag, point, now);
+    }
 }
 
 /// Remembers the button the drag passed over last, for a drop that lands between icons.
@@ -1556,6 +1867,8 @@ fn remember_drag_target(item: &Pinned) {
         x: (target.left + target.right) / 2,
         y: (target.top + target.bottom) / 2,
     };
+    let pointer = cursor();
+    let now = unsafe { GetTickCount64() };
     let previous = {
         let mut state = lock(&STATE);
         let Some(drag) = &mut state.drag else {
@@ -1574,7 +1887,17 @@ fn remember_drag_target(item: &Pinned) {
             None
         };
         drag.last_target = item.app_id.clone();
-        drag.last_target_ms = unsafe { GetTickCount64() };
+        drag.last_target_ms = now;
+        drag.last_target_point = pointer;
+        if pointer.is_some_and(|point| in_icon_center(point, &target)) {
+            if changed || drag.entered_center_since == 0 {
+                drag.entered_center_since = now;
+            }
+            drag.entered_center_point = pointer;
+        } else {
+            drag.entered_center_since = 0;
+            drag.entered_center_point = None;
+        }
         previous_id.and_then(|id| {
             state
                 .pinned
@@ -1610,9 +1933,27 @@ fn recent_drag_target(point: POINT, bounds: &RECT, remembered: u64, now: u64) ->
         || (age <= 2_000 && near_bounds(point, bounds, 0, 0))
 }
 
+/// Explorer may slide the intended icon away to make room for a native reorder. If the pointer
+/// stayed where it hovered that icon, keep its identity even though its current bounds moved.
+fn shifted_drag_target(point: POINT, hovered: Option<POINT>, remembered: u64, now: u64) -> bool {
+    let Some(hovered) = hovered else { return false };
+    if remembered == 0 || now.wrapping_sub(remembered) > 2_000 {
+        return false;
+    }
+    let (dx, dy) = (
+        i64::from(point.x) - i64::from(hovered.x),
+        i64::from(point.y) - i64::from(hovered.y),
+    );
+    dx * dx + dy * dy <= 24 * 24
+}
+
 /// A release checks only its own element and the last remembered target. Explorer may reorder
 /// buttons during a drag, so a remembered AppId is valid only when its live element still has it.
 /// Ambiguous or unknown targets are left to the app's bounded UI Automation hit test.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "release, remembered and pointer evidence stay explicit for this pure target check"
+)]
 fn drop_target_at(
     point: POINT,
     source: &[u16],
@@ -1620,6 +1961,7 @@ fn drop_target_at(
     remembered: Option<&(Vec<u16>, RECT)>,
     remembered_id: &[u16],
     remembered_at: u64,
+    remembered_point: Option<POINT>,
     now: u64,
 ) -> Vec<u16> {
     let release_hit = release.filter(|(id, rect)| {
@@ -1639,7 +1981,10 @@ fn drop_target_at(
         _ => {}
     }
     remembered
-        .filter(|(_, rect)| recent_drag_target(point, rect, remembered_at, now))
+        .filter(|(_, rect)| {
+            recent_drag_target(point, rect, remembered_at, now)
+                || shifted_drag_target(point, remembered_point, remembered_at, now)
+        })
         .map_or_else(Vec::new, |(id, _)| id.clone())
 }
 
@@ -1692,6 +2037,7 @@ fn finish_drag(released: &Pinned) -> bool {
             .iter()
             .find(|item| {
                 !drag.last_target.is_empty()
+                    && item.root == drag.root
                     && proto::same_id(&item.app_id, &drag.last_target)
                     && state.owner(item.root) == drag.bar
             })
@@ -1703,50 +2049,68 @@ fn finish_drag(released: &Pinned) -> bool {
         let previous = Arc::clone(previous);
         enqueue(&queue, move || drag_target(&previous, false));
     }
-    let (dx, dy) = (
-        i64::from(point.x) - i64::from(drag.start.x),
-        i64::from(point.y) - i64::from(drag.start.y),
-    );
-    if dx * dx + dy * dy < 24 * 24 {
+    if drag_distance_squared(point, drag.start) < 24 * 24 {
         return false;
     }
     // Explorer's auto-hide HWND can stay offscreen while its XAML icon is visible on the display.
     // Compare monitors, then require a real icon hit.
+    let now = unsafe { GetTickCount64() };
     if !unsafe { IsWindow(drag.bar as HWND) }.as_bool()
         || !same_monitor(point, drag.bar)
         || receiver == 0
         || !unsafe { IsWindow(receiver as HWND) }.as_bool()
-        || unsafe { GetTickCount64() }.wrapping_sub(drag.started) > 20_000
+        || now.wrapping_sub(drag.started) > 20_000
     {
         return true;
     }
-    // Both XAML reads stay on this callback's UI thread, after releasing STATE. A remembered
-    // button from another root is never accessed here, even when it shares the taskbar HWND.
-    let release_snapshot = release_on_bar
-        .then(|| visible_button_snapshot(released))
-        .flatten();
-    let same_element = previous
-        .as_ref()
-        .is_some_and(|item| std::ptr::eq(item.as_ref(), released));
-    let remembered_snapshot = previous.as_ref().and_then(|item| {
-        (release_on_bar && item.root == released.root && !same_element)
-            .then(|| visible_button_snapshot(item))
-            .flatten()
-    });
-    let remembered = if same_element {
-        release_snapshot.as_ref()
+    let target = if drag.from_folder_tile {
+        // The folder tile handles Explorer's pointer gesture itself, so its established merge
+        // path can use the live release hit and app-side UI Automation fallback.
+        let release_snapshot = release_on_bar
+            .then(|| visible_button_snapshot(released))
+            .flatten();
+        let same_element = previous
+            .as_ref()
+            .is_some_and(|item| std::ptr::eq(item.as_ref(), released));
+        let remembered_snapshot = previous.as_ref().and_then(|item| {
+            (release_on_bar && item.root == released.root && !same_element)
+                .then(|| visible_button_snapshot(item))
+                .flatten()
+        });
+        let remembered = if same_element {
+            release_snapshot.as_ref()
+        } else {
+            remembered_snapshot.as_ref()
+        };
+        drop_target_at(
+            point,
+            &drag.source,
+            release_snapshot.as_ref(),
+            remembered,
+            &drag.last_target,
+            drag.last_target_ms,
+            drag.last_target_point,
+            now,
+        )
     } else {
-        remembered_snapshot.as_ref()
+        if released.root != drag.root {
+            return true;
+        }
+        let target = app_drop_intent(&drag, point, now);
+        if target.is_empty() {
+            return true;
+        }
+        // A snapshot-less target was seen on Enter/Move. Verify that Explorer still tracks that
+        // AppId in this root; recycled buttons must not make folders for a different app.
+        if drag.snapshot.is_empty()
+            && !previous.as_ref().is_some_and(|item| {
+                visible_button_snapshot(item).is_some_and(|(id, _)| proto::same_id(&id, &target))
+            })
+        {
+            return true;
+        }
+        target
     };
-    let target = drop_target_at(
-        point,
-        &drag.source,
-        release_snapshot.as_ref(),
-        remembered,
-        &drag.last_target,
-        drag.last_target_ms,
-        unsafe { GetTickCount64() },
-    );
     // The app gets one last bounded UI Automation hit test if the target is still unknown.
     let drop = proto::Drop {
         taskbar: drag.bar as u64,
@@ -1826,13 +2190,22 @@ fn on_wheel(item: &Arc<Pinned>, args: &PointerRoutedEventArgs) {
 }
 
 /// Taskbar AppId from the button's automation id `Appid: <id>`; stable across reorder and
-/// open/close. Empty when the button has none.
+/// open/close. Explorer varies the prefix casing across templates. Empty when the button has none.
 fn parse_app_id(id: &str) -> Vec<u16> {
-    match id.strip_prefix("Appid: ") {
-        Some(id) if !id.is_empty() && id.encode_utf16().count() <= 256 => {
-            id.encode_utf16().collect()
-        }
-        _ => Vec::new(),
+    let Some(value) = id
+        .get(..7)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("Appid: "))
+        .and_then(|_| id.get(7..))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Vec::new();
+    };
+    let value: Vec<u16> = value.encode_utf16().collect();
+    if value.len() <= 256 {
+        value
+    } else {
+        Vec::new()
     }
 }
 
@@ -2050,6 +2423,116 @@ pub(crate) fn restore_all() {
 mod drag_tests {
     use super::*;
 
+    fn icon(left: i32) -> RECT {
+        RECT {
+            left,
+            top: 500,
+            right: left + 48,
+            bottom: 548,
+        }
+    }
+
+    fn drag_with_snapshot() -> Drag {
+        let id = |name: &str| name.encode_utf16().collect::<Vec<_>>();
+        Drag {
+            source: id("a"),
+            bar: 1,
+            root: 1,
+            from_folder_tile: false,
+            start: POINT { x: 124, y: 524 },
+            started: 1000,
+            last_target: Vec::new(),
+            last_target_ms: 0,
+            last_target_point: None,
+            entered_center_since: 0,
+            entered_center_point: None,
+            snapshot_tried: true,
+            snapshot: vec![
+                (id("a"), icon(100)),
+                (id("b"), icon(148)),
+                (id("c"), icon(196)),
+            ],
+            candidate: Vec::new(),
+            candidate_since: 0,
+            last_sample_ms: 0,
+        }
+    }
+
+    #[test]
+    fn original_icon_center_is_unique_and_excludes_source_and_reorder_gaps() {
+        let drag = drag_with_snapshot();
+        let id = |name: &str| name.encode_utf16().collect::<Vec<_>>();
+        assert!(center_target(POINT { x: 124, y: 524 }, &drag.source, &drag.snapshot).is_empty());
+        assert!(center_target(POINT { x: 151, y: 524 }, &drag.source, &drag.snapshot).is_empty());
+        assert_eq!(
+            center_target(POINT { x: 172, y: 524 }, &drag.source, &drag.snapshot),
+            id("b")
+        );
+
+        let mut ambiguous = drag.snapshot.clone();
+        ambiguous.push((id("d"), icon(148)));
+        assert!(center_target(POINT { x: 172, y: 524 }, &drag.source, &ambiguous).is_empty());
+    }
+
+    #[test]
+    fn held_original_center_survives_native_reorder_but_quick_release_does_not() {
+        let mut drag = drag_with_snapshot();
+        let point = POINT { x: 172, y: 524 };
+        update_drag_candidate(&mut drag, point, 1100);
+        assert!(armed_drag_target(&drag, point, 1279).is_empty());
+        // The live icon may have slid to x=220. The frozen hit still names the intended app.
+        assert_eq!(
+            armed_drag_target(&drag, point, 1280),
+            "b".encode_utf16().collect::<Vec<_>>()
+        );
+        assert!(armed_drag_target(&drag, POINT { x: 151, y: 524 }, 1400).is_empty());
+    }
+
+    #[test]
+    fn switching_targets_or_leaving_the_center_resets_folder_intent() {
+        let mut drag = drag_with_snapshot();
+        let b = POINT { x: 172, y: 524 };
+        let c = POINT { x: 220, y: 524 };
+        update_drag_candidate(&mut drag, b, 1100);
+        update_drag_candidate(&mut drag, c, 1200);
+        assert!(armed_drag_target(&drag, c, 1279).is_empty());
+        assert_eq!(
+            armed_drag_target(&drag, c, 1380),
+            "c".encode_utf16().collect::<Vec<_>>()
+        );
+        update_drag_candidate(&mut drag, POINT { x: 192, y: 524 }, 1400);
+        assert!(drag.candidate.is_empty());
+        assert!(armed_drag_target(&drag, c, 1800).is_empty());
+    }
+
+    #[test]
+    fn no_snapshot_requires_observed_target_center_dwell() {
+        let mut drag = drag_with_snapshot();
+        drag.snapshot.clear();
+        drag.snapshot_tried = false;
+        drag.last_target = "b".encode_utf16().collect();
+        let center = POINT { x: 172, y: 524 };
+        // A long press followed by native reordering does not establish a folder target.
+        assert!(app_drop_intent(&drag, center, 5000).is_empty());
+        drag.entered_center_since = 4800;
+        drag.entered_center_point = Some(center);
+        assert!(app_drop_intent(&drag, center, 4979).is_empty());
+        assert_eq!(app_drop_intent(&drag, center, 4980), drag.last_target);
+        assert!(app_drop_intent(&drag, POINT { x: 200, y: 524 }, 5000).is_empty());
+        // A failed snapshot is not replaced with the now-shifted live icon rectangle.
+        drag.snapshot_tried = true;
+        assert!(app_drop_intent(&drag, center, 5000).is_empty());
+    }
+
+    #[test]
+    fn app_id_prefix_matches_explorers_button_variants() {
+        let expected: Vec<u16> = "Vendor.App!Main".encode_utf16().collect();
+        for id in ["Appid: Vendor.App!Main", "AppId: Vendor.App!Main"] {
+            assert_eq!(parse_app_id(id), expected);
+        }
+        assert!(parse_app_id("PinnedButton: Vendor.App!Main").is_empty());
+    }
+
     #[test]
     fn remembered_target_only_applies_near_a_recent_real_icon() {
         let icon = RECT {
@@ -2112,6 +2595,7 @@ mod drag_tests {
                 Some(&remembered),
                 &id("b"),
                 1000,
+                None,
                 1200
             ),
             id("c")
@@ -2124,6 +2608,7 @@ mod drag_tests {
                 Some(&remembered),
                 &id("b"),
                 1000,
+                None,
                 1200
             ),
             id("b")
@@ -2136,6 +2621,7 @@ mod drag_tests {
                 Some(&remembered),
                 &id("b"),
                 1000,
+                None,
                 1200
             ),
             id("b")
@@ -2149,7 +2635,48 @@ mod drag_tests {
                 Some(&overlapping),
                 &id("b"),
                 1000,
+                None,
                 1200
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn shifted_target_still_accepts_a_stationary_drop() {
+        let id = |name: &str| name.encode_utf16().collect::<Vec<_>>();
+        let source = id("a");
+        let moved = (
+            id("b"),
+            RECT {
+                left: 200,
+                top: 500,
+                right: 248,
+                bottom: 548,
+            },
+        );
+        let hovered = POINT { x: 124, y: 524 };
+        let target = drop_target_at(
+            POINT { x: 125, y: 524 },
+            &source,
+            None,
+            Some(&moved),
+            &id("b"),
+            1000,
+            Some(hovered),
+            1200,
+        );
+        assert_eq!(target, id("b"));
+        assert!(
+            drop_target_at(
+                POINT { x: 180, y: 524 },
+                &source,
+                None,
+                Some(&moved),
+                &id("b"),
+                1000,
+                Some(hovered),
+                1200,
             )
             .is_empty()
         );
@@ -2175,14 +2702,25 @@ mod drag_tests {
                 Some(&recycled_remembered),
                 &id("b"),
                 1000,
+                None,
                 1200
             )
             .is_empty()
         );
-        assert!(drop_target_at(point, &source, None, None, &id("b"), 1000, 1200).is_empty());
+        assert!(drop_target_at(point, &source, None, None, &id("b"), 1000, None, 1200).is_empty());
         let source_button = (source.clone(), rect);
         assert!(
-            drop_target_at(point, &source, Some(&source_button), None, &[], 0, 1200).is_empty()
+            drop_target_at(
+                point,
+                &source,
+                Some(&source_button),
+                None,
+                &[],
+                0,
+                None,
+                1200
+            )
+            .is_empty()
         );
     }
 }

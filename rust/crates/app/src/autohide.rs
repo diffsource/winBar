@@ -9,11 +9,11 @@
 use crate::bindings::*;
 use crate::win::{self, Rect, Taskbar};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use windows_core::PCWSTR;
 
 const NON_RUDE: &str = "NonRudeHWND";
+const PILL_COLOR_PROP: &str = "winBar.EdgeHandle.Color";
 const HWND_TOPMOST: HWND = -1isize as HWND;
 /// SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
 const SWP_KEEP: u32 = 0x0001 | 0x0002 | 0x0010;
@@ -221,10 +221,9 @@ impl AutoHide {
         }
     }
 
-    /// TaskbarEdgeHandle.Update: a thin click-through pill on the edge of each hidden bar.
-    pub fn update_pills(&mut self, enabled: bool, bars: &[Taskbar], accent_rgb: u32) {
+    /// A click-through cue on the native auto-hide edge. Style 1 is the wider home indicator.
+    pub fn update_pills(&mut self, enabled: bool, bars: &[Taskbar], accent_rgb: u32, style: u32) {
         let enabled = enabled && self.enabled();
-        PILL_COLOR.store(colorref(accent_rgb), Ordering::Relaxed);
         for bar in bars {
             let key = bar.handle as isize;
             // Wait until Windows finished its slide; showing during it would flash over the bar.
@@ -248,16 +247,18 @@ impl AutoHide {
             let screen = bar.screen.bounds;
             let bottom =
                 (bar.bounds.top - screen.bottom).abs() < (bar.bounds.bottom - screen.top).abs();
-            let width = (screen.width() / 24).clamp(54, 80);
-            let height = 4;
-            let x = screen.left + (screen.width() - width) / 2;
-            let y = if bottom {
-                screen.bottom - height - 2
+            let home = style == 1;
+            let (x, y, width, height) =
+                pill_geometry(screen, bottom, home, crate::gfx::dpi_scale(screen));
+            let rgb = if home {
+                home_color(screen, bottom, height)
             } else {
-                screen.top + 2
+                accent_rgb
             };
+            set_pill_color(pill, rgb);
             unsafe {
-                let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, 4, 4);
+                let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, height, height);
+                let _ = SetLayeredWindowAttributes(pill, 0, if home { 230 } else { 199 }, 2);
                 let _ = SetWindowPos(pill, HWND_TOPMOST, x, y, width, height, 0x0010 | 0x0040); // NOACTIVATE | SHOWWINDOW
                 SetWindowRgn(pill, region, true.into()); // the window owns the region now
                 let _ = InvalidateRect(pill, core::ptr::null(), false.into());
@@ -270,6 +271,13 @@ impl AutoHide {
             }
             alive
         });
+    }
+
+    /// Hide existing indicators when Windows auto-hide is switched off outside winBar.
+    pub fn hide_pills(&self) {
+        for &pill in self.pills.values() {
+            let _ = unsafe { ShowWindow(pill, 0) }; // SW_HIDE
+        }
     }
 
     /// Exit: release a marked window and remove the edge handles.
@@ -286,8 +294,93 @@ fn colorref(rgb: u32) -> u32 {
     ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF)
 }
 
-/// One color for all pills; `SetWindowLongPtrW` is avoided because its generated binding is 32-bit.
-static PILL_COLOR: AtomicU32 = AtomicU32::new(0xE8B88B);
+/// Keep the original cue compact. The home indicator scales with the display's DPI and touches
+/// the auto-hide edge, so its lower pixels still pass pointer input to Explorer.
+fn pill_geometry(screen: Rect, bottom: bool, home: bool, scale: f32) -> (i32, i32, i32, i32) {
+    let (width, height, inset) = if home {
+        (
+            (108.0 * scale).round() as i32,
+            (5.0 * scale).round() as i32,
+            0,
+        )
+    } else {
+        ((screen.width() / 24).clamp(54, 80), 4, 2)
+    };
+    let width = width.min((screen.width() - 24).max(1));
+    let height = height.max(2);
+    let x = screen.left + (screen.width() - width) / 2;
+    let y = if bottom {
+        screen.bottom - height - inset
+    } else {
+        screen.top + inset
+    };
+    (x, y, width, height)
+}
+
+fn home_contrast(pixel: u32) -> Option<u32> {
+    if pixel == 0xFFFF_FFFF {
+        return None; // CLR_INVALID (protected surfaces can refuse GetPixel)
+    }
+    let red = (pixel & 0xFF) as f32;
+    let green = ((pixel >> 8) & 0xFF) as f32;
+    let blue = ((pixel >> 16) & 0xFF) as f32;
+    let brightness = (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255.0;
+    Some(if brightness > 0.53 {
+        0x172435
+    } else {
+        0xF6F8FC
+    })
+}
+
+/// Sample a point just inside the screen, above the pill rather than through the pill itself.
+/// This runs only when Explorer moves the hidden taskbar or the current settings are applied.
+fn home_color(screen: Rect, bottom: bool, height: i32) -> u32 {
+    let (x, y) = (
+        screen.left + screen.width() / 2,
+        if bottom {
+            screen.bottom - height - 8
+        } else {
+            screen.top + height + 8
+        },
+    );
+    let dc = unsafe { GetDC(core::ptr::null_mut()) };
+    let pixel = if dc.is_null() {
+        0xFFFF_FFFF
+    } else {
+        let pixel = unsafe { GetPixel(dc, x, y) };
+        let _ = unsafe { ReleaseDC(core::ptr::null_mut(), dc) };
+        pixel
+    };
+    home_contrast(pixel).unwrap_or_else(|| {
+        if win::system_uses_light_theme() {
+            0x172435
+        } else {
+            0xF6F8FC
+        }
+    })
+}
+
+/// A window property keeps the chosen color per monitor without a paint-time lock or timer.
+fn set_pill_color(window: HWND, rgb: u32) {
+    let key = win::wide(PILL_COLOR_PROP);
+    let _ = unsafe {
+        SetPropW(
+            window,
+            PCWSTR(key.as_ptr()),
+            (colorref(rgb) as usize + 1) as HANDLE,
+        )
+    };
+}
+
+fn pill_color(window: HWND) -> u32 {
+    let key = win::wide(PILL_COLOR_PROP);
+    let stored = unsafe { GetPropW(window, PCWSTR(key.as_ptr())) } as usize;
+    if stored == 0 {
+        colorref(0x8BB8E8)
+    } else {
+        (stored - 1) as u32
+    }
+}
 
 fn create_pill() -> Option<HWND> {
     let class = win::wide("winBar.EdgeHandle");
@@ -331,7 +424,7 @@ unsafe extern "system" fn pill_proc(window: HWND, message: u32, w: WPARAM, l: LP
             let mut paint = PAINTSTRUCT::default();
             unsafe {
                 let dc = BeginPaint(window, &mut paint);
-                let brush = CreateSolidBrush(PILL_COLOR.load(Ordering::Relaxed));
+                let brush = CreateSolidBrush(pill_color(window));
                 FillRect(dc, &paint.rcPaint, brush);
                 let _ = DeleteObject(brush as HGDIOBJ);
                 let _ = EndPaint(window, &paint);
@@ -392,6 +485,20 @@ mod tests {
     #[test]
     fn colorref_swaps_red_and_blue() {
         assert_eq!(colorref(0x8BB8E8), 0xE8B88B);
+    }
+
+    #[test]
+    fn home_indicator_stays_centered_on_the_native_edge() {
+        assert_eq!(pill_geometry(SCREEN, true, true, 1.0), (586, 715, 108, 5));
+        assert_eq!(pill_geometry(SCREEN, false, true, 2.0), (532, 0, 216, 10));
+        assert_eq!(pill_geometry(SCREEN, true, false, 1.0), (613, 714, 54, 4));
+    }
+
+    #[test]
+    fn home_indicator_chooses_contrast_from_the_background() {
+        assert_eq!(home_contrast(0xFFFFFF), Some(0x172435));
+        assert_eq!(home_contrast(0x000000), Some(0xF6F8FC));
+        assert_eq!(home_contrast(0xFFFF_FFFF), None);
     }
 
     #[test]

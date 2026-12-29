@@ -257,8 +257,12 @@ pub fn taskbar_apps(bar: HWND, windows: &[AppWindow]) -> Vec<TaskbarApp> {
             let Ok(element) = (unsafe { all.GetElement(index) }) else {
                 continue;
             };
-            if read(unsafe { element.CurrentClassName() }) != "Taskbar.TaskListButtonAutomationPeer"
-            {
+            let class = read(unsafe { element.CurrentClassName() });
+            if !matches!(
+                class.as_str(),
+                "Taskbar.TaskListButtonAutomationPeer"
+                    | "Taskbar.TaskListLabeledButtonAutomationPeer"
+            ) {
                 continue;
             }
             let id = read(unsafe { element.CurrentAutomationId() });

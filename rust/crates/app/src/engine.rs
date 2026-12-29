@@ -689,6 +689,7 @@ impl Engine {
             s.edge_handle && !s.hide_taskbar && !self.presentation,
             &bars,
             accent,
+            s.edge_handle_style,
         );
         let watch_fullscreen = self.autohide.fullscreen_watch(s.hide_taskbar, &bars);
 
@@ -1123,7 +1124,7 @@ impl Engine {
     /// `CreateStackFromDrag`: an app icon was dropped on another one in the taskbar.
     pub fn stack_drop(&mut self, drop: &proto::Drop) {
         let s = &self.store.settings;
-        if s.hide_taskbar || self.presentation {
+        if !s.app_stacks.enabled || s.hide_taskbar || self.presentation {
             return;
         }
         let bars = win::taskbars();
@@ -1164,6 +1165,7 @@ impl Engine {
     pub fn taskbar_moved(&mut self, bar: HWND) {
         let s = &self.store.settings;
         if s.hide_taskbar || !self.autohide.enabled() {
+            self.autohide.hide_pills();
             return;
         }
         let (mode, duration) = (s.entrance_animation, s.entrance_ms);
@@ -1178,7 +1180,8 @@ impl Engine {
         }
         if edge {
             let accent = self.store.theme_match().map_or(0x8BB8E8, |t| t.accent);
-            self.autohide.update_pills(true, &win::taskbars(), accent);
+            self.autohide
+                .update_pills(true, &win::taskbars(), accent, s.edge_handle_style);
         }
     }
 
