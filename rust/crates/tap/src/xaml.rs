@@ -1337,9 +1337,10 @@ fn watch_drag_root(button: &UIElement, root: usize) {
             weak.get()
                 .is_some_and(|previous| identity(&previous) == identity(&content))
         })
-        .map_or((false, false, false, false), |(_, moved, released, cancel, lost)| {
-            (moved, released, cancel, lost)
-        });
+        .map_or(
+            (false, false, false, false),
+            |(_, moved, released, cancel, lost)| (moved, released, cancel, lost),
+        );
     if had_move && had_release && had_cancel && had_capture_lost {
         return;
     }
