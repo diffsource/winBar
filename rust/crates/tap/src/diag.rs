@@ -70,12 +70,8 @@ pub(crate) fn handler_box_failed(code: windows_core::HRESULT) {
 
 pub(crate) fn handler_add_failed(code: windows_core::HRESULT) {
     HANDLER_ADD_FAILED.fetch_add(1, Ordering::Relaxed);
-    let _ = FIRST_HANDLER_ADD_HRESULT.compare_exchange(
-        0,
-        code.0,
-        Ordering::Relaxed,
-        Ordering::Relaxed,
-    );
+    let _ =
+        FIRST_HANDLER_ADD_HRESULT.compare_exchange(0, code.0, Ordering::Relaxed, Ordering::Relaxed);
     LAST_HANDLER_ADD_HRESULT.store(code.0, Ordering::Relaxed);
 }
 

@@ -1491,15 +1491,14 @@ fn on_pointer(
             }
         });
     });
-    let boxed = match windows_reference::IReference::from(AgileHandler(handler))
-        .cast::<IInspectable>()
-    {
-        Ok(boxed) => boxed,
-        Err(error) => {
-            crate::diag::handler_box_failed(error.code());
-            return;
-        }
-    };
+    let boxed =
+        match windows_reference::IReference::from(AgileHandler(handler)).cast::<IInspectable>() {
+            Ok(boxed) => boxed,
+            Err(error) => {
+                crate::diag::handler_box_failed(error.code());
+                return;
+            }
+        };
     match element.AddHandler(&event, &boxed, handled_too) {
         Ok(()) => crate::diag::handler_attached(),
         Err(error) => crate::diag::handler_add_failed(error.code()),
@@ -1522,15 +1521,14 @@ fn on_root_pointer(
         }
     };
     let handler = PointerEventHandler::new(move |_, _| guard((), || f(root)));
-    let boxed = match windows_reference::IReference::from(AgileHandler(handler))
-        .cast::<IInspectable>()
-    {
-        Ok(boxed) => boxed,
-        Err(error) => {
-            crate::diag::handler_box_failed(error.code());
-            return false;
-        }
-    };
+    let boxed =
+        match windows_reference::IReference::from(AgileHandler(handler)).cast::<IInspectable>() {
+            Ok(boxed) => boxed,
+            Err(error) => {
+                crate::diag::handler_box_failed(error.code());
+                return false;
+            }
+        };
     match element.AddHandler(&event, &boxed, true) {
         Ok(()) => {
             crate::diag::handler_attached();
