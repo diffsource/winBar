@@ -6,7 +6,12 @@
 //! `Settings.Parse` in Program.cs.
 
 use serde_json::{Map, Value};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+
+const CONFIG_FORMAT: &str = "winbar-full-config";
+const CONFIG_VERSION: u64 = 1;
+const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Right-area modes, see RightAreaModes.cs.
 pub const ALWAYS: u32 = 0;
@@ -1030,6 +1035,28 @@ pub struct Settings {
     pub workspaces: Vec<Workspace>,
 }
 
+/// A checked full-config file, ready for a confirmation dialog before replacing settings.
+/// This format is deliberately distinct from a single profile or shared theme.
+pub struct ConfigImport {
+    doc: Map<String, Value>,
+    settings: Settings,
+    app_version: String,
+}
+
+impl ConfigImport {
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn app_version(&self) -> &str {
+        &self.app_version
+    }
+
+    pub fn key_count(&self) -> usize {
+        self.doc.len()
+    }
+}
+
 /// The settings document plus its typed view.
 pub struct Store {
     path: PathBuf,
@@ -1066,6 +1093,93 @@ impl Store {
             unreadable,
             settings,
         }
+    }
+
+    /// Exports the complete settings document, including fields this build does not know.
+    /// The caller must pass `overwrite_existing` only after a save dialog has confirmed it.
+    pub fn export_config(&self, path: &Path, overwrite_existing: bool) -> io::Result<()> {
+        if self.invalid || self.unreadable {
+            return Err(io::Error::other(
+                "the current settings file is invalid or unreadable",
+            ));
+        }
+        if path == self.path
+            || (path.exists()
+                && self.path.exists()
+                && std::fs::canonicalize(path)? == std::fs::canonicalize(&self.path)?)
+        {
+            return Err(invalid_config("choose a file other than settings.json"));
+        }
+        let mut envelope = Map::new();
+        envelope.insert("format".into(), CONFIG_FORMAT.into());
+        envelope.insert("version".into(), CONFIG_VERSION.into());
+        envelope.insert("appVersion".into(), env!("CARGO_PKG_VERSION").into());
+        envelope.insert("settings".into(), Value::Object(self.doc.clone()));
+        let mut bytes = serde_json::to_vec_pretty(&Value::Object(envelope))
+            .map_err(io::Error::other)?;
+        bytes.push(b'\n');
+        if bytes.len() as u64 > MAX_CONFIG_BYTES {
+            return Err(invalid_config("configuration is too large to export"));
+        }
+        write_config(path, &bytes, overwrite_existing)
+    }
+
+    /// Reads and validates a full config without changing the running app or its settings file.
+    /// The UI can inspect the typed, clamped values before asking the user to apply it.
+    pub fn read_config(path: &Path) -> io::Result<ConfigImport> {
+        let file = std::fs::File::open(path)?;
+        let mut bytes = Vec::new();
+        file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_CONFIG_BYTES {
+            return Err(invalid_config("configuration file is too large"));
+        }
+        let text = config_text(&bytes)?;
+        let Value::Object(mut envelope) = serde_json::from_str::<Value>(&text)
+            .map_err(|_| invalid_config("configuration is not valid JSON"))?
+        else {
+            return Err(invalid_config("configuration root must be an object"));
+        };
+        if envelope.get("format").and_then(Value::as_str) != Some(CONFIG_FORMAT) {
+            return Err(invalid_config("file is not a full winBar configuration"));
+        }
+        if envelope.get("version").and_then(Value::as_u64) != Some(CONFIG_VERSION) {
+            return Err(invalid_config("unsupported winBar configuration version"));
+        }
+        let app_version = envelope
+            .get("appVersion")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_string();
+        let Some(Value::Object(doc)) = envelope.remove("settings") else {
+            return Err(invalid_config("configuration has no settings object"));
+        };
+        let settings = Settings::from_document(&doc);
+        Ok(ConfigImport {
+            doc,
+            settings,
+            app_version,
+        })
+    }
+
+    /// Applies a confirmed config. A unique copy of the previous settings file is saved first.
+    /// The in-memory document changes only after the atomic settings write succeeds.
+    pub fn apply_config(&mut self, imported: ConfigImport) -> io::Result<Option<PathBuf>> {
+        if self.unreadable {
+            return Err(io::Error::other(
+                "settings.json could not be read at start",
+            ));
+        }
+        let backup = backup_before_import(&self.path)?;
+        let mut next = Self {
+            path: self.path.clone(),
+            doc: imported.doc,
+            invalid: false,
+            unreadable: false,
+            settings: imported.settings,
+        };
+        next.save()?;
+        *self = next;
+        Ok(backup)
     }
 
     /// Changes one top-level field in the document (and nothing else).
@@ -1522,6 +1636,120 @@ fn decode_text(bytes: &[u8]) -> String {
         [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
         _ => String::from_utf8_lossy(bytes).into_owned(),
     }
+}
+
+fn invalid_config(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn config_text(bytes: &[u8]) -> io::Result<String> {
+    let decode_utf16 = |rest: &[u8], word: fn([u8; 2]) -> u16| {
+        let (pairs, remainder) = rest.as_chunks::<2>();
+        if !remainder.is_empty() {
+            return Err(invalid_config("configuration has incomplete UTF-16 text"));
+        }
+        let words: Vec<u16> = pairs.iter().map(|&pair| word(pair)).collect();
+        String::from_utf16(&words)
+            .map_err(|_| invalid_config("configuration has invalid UTF-16 text"))
+    };
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => decode_utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => decode_utf16(rest, u16::from_be_bytes),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => std::str::from_utf8(rest)
+            .map(str::to_string)
+            .map_err(|_| invalid_config("configuration has invalid UTF-8 text")),
+        _ => std::str::from_utf8(bytes)
+            .map(str::to_string)
+            .map_err(|_| invalid_config("configuration has invalid UTF-8 text")),
+    }
+}
+
+fn file_stamp() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos())
+}
+
+fn write_config(path: &Path, bytes: &[u8], overwrite_existing: bool) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    if !overwrite_existing && path.exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "configuration file already exists",
+        ));
+    }
+    let stamp = file_stamp();
+    for attempt in 0..16 {
+        let temp = parent.join(format!(".winbar-config-{stamp}-{attempt}.tmp"));
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        let written = file.write_all(bytes).and_then(|_| file.sync_all());
+        drop(file);
+        if let Err(error) = written {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error);
+        }
+        if !overwrite_existing && path.exists() {
+            let _ = std::fs::remove_file(&temp);
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "configuration file already exists",
+            ));
+        }
+        let moved = std::fs::rename(&temp, path);
+        if moved.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        return moved;
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not create a temporary configuration file",
+    ))
+}
+
+fn backup_before_import(path: &Path) -> io::Result<Option<PathBuf>> {
+    let mut original = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let stamp = file_stamp();
+    for attempt in 0..16 {
+        let backup = path.with_extension(format!("json.before-import-{stamp}-{attempt}"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&backup)
+        {
+            Ok(mut file) => {
+                let copied = io::copy(&mut original, &mut file).and_then(|_| file.sync_all());
+                drop(file);
+                if let Err(error) = copied {
+                    let _ = std::fs::remove_file(&backup);
+                    return Err(error);
+                }
+                return Ok(Some(backup));
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not create a settings backup",
+    ))
 }
 
 fn parse_document(text: &str) -> Option<Map<String, Value>> {
@@ -2296,5 +2524,88 @@ mod tests {
         // An ANSI byte from Set-Content does not make the whole file unreadable.
         let ansi = b"{\"Style\":4,\"X\":\"\xE4\"}";
         assert!(parse_document(&decode_text(ansi)).is_some());
+    }
+
+    #[test]
+    fn full_config_round_trip_preserves_unknown_fields_and_backs_up_current_settings() {
+        let dir = std::env::temp_dir().join(format!(
+            "winbar-config-roundtrip-{}-{}",
+            std::process::id(),
+            file_stamp()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let source = dir.join("source.json");
+        let export = dir.join("winBar-config.json");
+        let current = dir.join("settings.json");
+        let original = r#"{"Style":99,"Language":"简体中文","Unknown":{"Future":[1,2]},"Profiles":[{"Version":1,"Name":"Work"}]}"#;
+        let previous = r#"{"Style":1,"Language":"Deutsch"}"#;
+        std::fs::write(&source, original).unwrap();
+        std::fs::write(&current, previous).unwrap();
+        assert_eq!(
+            Store::load(&source)
+                .export_config(&source, true)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), original);
+        Store::load(&source).export_config(&export, false).unwrap();
+        assert_eq!(
+            Store::load(&source)
+                .export_config(&export, false)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        Store::load(&source).export_config(&export, true).unwrap();
+        let exported: Value =
+            serde_json::from_slice(&std::fs::read(&export).unwrap()).unwrap();
+        assert_eq!(exported["format"], CONFIG_FORMAT);
+        assert_eq!(exported["version"], CONFIG_VERSION);
+        assert_eq!(exported["settings"]["Unknown"]["Future"], serde_json::json!([1, 2]));
+        let imported = Store::read_config(&export).unwrap();
+        assert_eq!(imported.app_version(), env!("CARGO_PKG_VERSION"));
+        assert_eq!(imported.settings().style, 5); // validated and clamped on import
+        assert_eq!(imported.key_count(), 4);
+        let mut store = Store::load(&current);
+        let backup = store.apply_config(imported).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), previous);
+        assert_eq!(store.settings.style, 5);
+        assert_eq!(Store::load(&current).settings.style, 5);
+        assert_eq!(store.value("Unknown"), Some(&serde_json::json!({"Future":[1,2]})));
+        assert_eq!(store.value("Profiles").unwrap()[0]["Name"], "Work");
+        for path in [source, export, current, backup] {
+            std::fs::remove_file(path).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn full_config_rejects_profile_and_unknown_versions_without_touching_settings() {
+        let dir = std::env::temp_dir().join(format!(
+            "winbar-config-invalid-{}-{}",
+            std::process::id(),
+            file_stamp()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("candidate.json");
+        let current = dir.join("settings.json");
+        let previous = r#"{"Style":3,"Unknown":true}"#;
+        std::fs::write(&current, previous).unwrap();
+        for contents in [
+            r#"{"Version":1,"Name":"Work","Style":2}"#,
+            r#"{"format":"winbar-full-config","version":2,"settings":{"Style":2}}"#,
+            r#"{"format":"winbar-full-config","version":1,"settings":[]}"#,
+        ] {
+            std::fs::write(&path, contents).unwrap();
+            assert_eq!(
+                Store::read_config(&path).err().unwrap().kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(std::fs::read_to_string(&current).unwrap(), previous);
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(current).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }
