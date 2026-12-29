@@ -194,7 +194,7 @@
   "Restart and update now": "立即重启并更新",
   "Open the releases page": "打开发布页面",
   "Configuration": "配置文件",
-  "Save or load all winBar settings in one file. Exports include saved app and folder paths, profiles, scenes and workspaces.": "将所有 winBar 设置保存到一个文件，或从文件载入。导出文件包含已保存的应用和文件夹路径、配置档案、场景与工作区。",
+  "Save or load winBar's settings in one file, including app paths, folders, profiles, scenes and workspaces. Windows taskbar switches stay with Windows.": "将 winBar 设置保存到一个文件，或从文件载入，包括应用路径、文件夹、配置档案、场景和工作区。Windows 任务栏开关仍由 Windows 管理。",
   "Export config…": "导出配置…",
   "Import config…": "导入配置…",
   "winBar configuration (*.json)\u0000*.json": "winBar 配置文件 (*.json)\u0000*.json",

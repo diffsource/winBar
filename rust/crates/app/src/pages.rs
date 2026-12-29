@@ -2654,9 +2654,9 @@ impl Page<'_> {
             "Konfiguration",
         )));
         rows.push(Row::Hint(self.l(
-            "Save or load all winBar settings in one file. Exports include saved app and folder paths, profiles, scenes and workspaces.",
-            "Alle winBar-Einstellungen in einer Datei speichern oder laden. Exporte enthalten gespeicherte App- und Ordnerpfade, Profile, Szenen und Arbeitsbereiche.",
-            "Alli winBar-Iistellige i einere Datei speichere oder lade. Export enthaltet gspeichereti App- und Ordnerpfad, Profil, Szene und Arbetsbriich.",
+            "Save or load winBar's settings in one file, including app paths, folders, profiles, scenes and workspaces. Windows taskbar switches stay with Windows.",
+            "winBar-Einstellungen in einer Datei speichern oder laden, samt App-Pfaden, Ordnern, Profilen, Szenen und Arbeitsbereichen. Windows-Taskleistenoptionen bleiben bei Windows.",
+            "winBar-Iistellige i einere Datei speichere oder lade, samt App-Pfad, Ordner, Profil, Szene und Arbetsbriich. Windows-Taskleischteoptione blibed bi Windows.",
         )));
         rows.push(Row::Buttons(vec![
             (

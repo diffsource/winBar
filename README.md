@@ -53,7 +53,7 @@ The native settings window groups its pages by purpose. Search the sidebar for a
 | **Presentation mode** | Hide the right side and selected private app buttons with **Ctrl + Alt + P** while sharing your screen. |
 | **Hide app buttons** | Choose running programs or EXE files whose taskbar buttons should be hidden. The apps keep running; remove them from the hidden list to restore their buttons. |
 | **Automatic updates** | Check stable GitHub releases in the background, verify the download, and use the new version on the next normal launch. No forced restart. |
-| **Full configuration backup** | Export the complete winBar configuration from **Settings → Updates → Configuration**, then import it on another PC or restore it later. Import makes a separate backup of the current settings first. |
+| **Full configuration backup** | Export winBar's settings file from **Settings → Updates → Configuration**, then import it on another PC or restore it later. Import makes a separate backup of the current settings first. Windows' own taskbar switches stay with Windows. |
 | **Settings in your language** | Configure appearance, animations, apps, the right area, profiles, and updates in English, German, Swiss German, or Simplified Chinese. Switch languages without restarting. |
 
 You can also set taskbar alignment, grouping, auto-hide, Search, Widgets, Copilot, Chat/Teams, the desktop corner, and other Windows taskbar options. Some Windows settings need an Explorer restart before they appear.
