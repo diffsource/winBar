@@ -1993,10 +1993,7 @@ fn finish_drag(released: &Pinned) -> bool {
         .as_ref()
         .is_some_and(|item| std::ptr::eq(item.as_ref(), released));
     let remembered_snapshot = previous.as_ref().and_then(|item| {
-        (snapshot_target.is_none()
-            && release_on_bar
-            && item.root == released.root
-            && !same_element)
+        (snapshot_target.is_none() && release_on_bar && item.root == released.root && !same_element)
             .then(|| visible_button_snapshot(item))
             .flatten()
     });
@@ -2350,7 +2347,11 @@ mod drag_tests {
             last_target_ms: 0,
             last_target_point: None,
             snapshot_tried: true,
-            snapshot: vec![(id("a"), icon(100)), (id("b"), icon(148)), (id("c"), icon(196))],
+            snapshot: vec![
+                (id("a"), icon(100)),
+                (id("b"), icon(148)),
+                (id("c"), icon(196)),
+            ],
             candidate: Vec::new(),
             candidate_since: 0,
             last_sample_ms: 0,
@@ -2363,7 +2364,10 @@ mod drag_tests {
         let id = |name: &str| name.encode_utf16().collect::<Vec<_>>();
         assert!(center_target(POINT { x: 124, y: 524 }, &drag.source, &drag.snapshot).is_empty());
         assert!(center_target(POINT { x: 151, y: 524 }, &drag.source, &drag.snapshot).is_empty());
-        assert_eq!(center_target(POINT { x: 172, y: 524 }, &drag.source, &drag.snapshot), id("b"));
+        assert_eq!(
+            center_target(POINT { x: 172, y: 524 }, &drag.source, &drag.snapshot),
+            id("b")
+        );
 
         let mut ambiguous = drag.snapshot.clone();
         ambiguous.push((id("d"), icon(148)));
@@ -2377,7 +2381,10 @@ mod drag_tests {
         update_drag_candidate(&mut drag, point, 1100);
         assert!(armed_drag_target(&drag, point, 1279).is_empty());
         // The live icon may have slid to x=220. The frozen hit still names the intended app.
-        assert_eq!(armed_drag_target(&drag, point, 1280), "b".encode_utf16().collect::<Vec<_>>());
+        assert_eq!(
+            armed_drag_target(&drag, point, 1280),
+            "b".encode_utf16().collect::<Vec<_>>()
+        );
         assert!(armed_drag_target(&drag, POINT { x: 151, y: 524 }, 1400).is_empty());
     }
 
@@ -2389,7 +2396,10 @@ mod drag_tests {
         update_drag_candidate(&mut drag, b, 1100);
         update_drag_candidate(&mut drag, c, 1200);
         assert!(armed_drag_target(&drag, c, 1279).is_empty());
-        assert_eq!(armed_drag_target(&drag, c, 1380), "c".encode_utf16().collect::<Vec<_>>());
+        assert_eq!(
+            armed_drag_target(&drag, c, 1380),
+            "c".encode_utf16().collect::<Vec<_>>()
+        );
         update_drag_candidate(&mut drag, POINT { x: 192, y: 524 }, 1400);
         assert!(drag.candidate.is_empty());
         assert!(armed_drag_target(&drag, c, 1800).is_empty());
