@@ -1968,9 +1968,9 @@ fn begin_drag(
         peer_offset = POINT::default();
     }
     if !from_folder_tile && !snapshot.is_empty() {
-        let source_hit = snapshot.iter().any(|(id, rect)| {
-            proto::same_id(id, &item.app_id) && near_bounds(point, rect, 0, 0)
-        });
+        let source_hit = snapshot
+            .iter()
+            .any(|(id, rect)| proto::same_id(id, &item.app_id) && near_bounds(point, rect, 0, 0));
         crate::live_diag::record_peer_calibration(
             peer_offset.x,
             peer_offset.y,
