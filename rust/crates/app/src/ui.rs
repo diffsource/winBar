@@ -10,6 +10,7 @@ use crate::pages;
 use crate::win;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 use windows_core::PCWSTR;
 
 /// Runs a control's change on the main thread: (winBar's hidden window, value). The value is the
@@ -38,6 +39,17 @@ pub enum Row {
         lists: Vec<(Vec<String>, usize, Act)>,
         enabled: bool,
     },
+    /// A native, keyboard-accessible trackbar with a live value readout.
+    Slider {
+        label: String,
+        value: i32,
+        min: i32,
+        max: i32,
+        unit: &'static str,
+        enabled: bool,
+        preview: Act,
+        commit: Act,
+    },
     Buttons(Vec<(String, Act)>),
     /// Text with buttons on the right, for list entries such as a scene or a folder.
     Item {
@@ -56,6 +68,27 @@ pub fn choice(label: String, options: Vec<String>, index: usize, enabled: bool, 
         label,
         lists: vec![(options, index, act)],
         enabled,
+    }
+}
+
+pub fn slider(
+    label: String,
+    value: i32,
+    range: (i32, i32),
+    unit: &'static str,
+    enabled: bool,
+    preview: Act,
+    commit: Act,
+) -> Row {
+    Row::Slider {
+        label,
+        value: value.clamp(range.0, range.1),
+        min: range.0,
+        max: range.1,
+        unit,
+        enabled,
+        preview,
+        commit,
     }
 }
 
@@ -195,14 +228,20 @@ enum Kind {
     MenuChoice,
     Combo,
     Edit,
+    Slider,
 }
 
 struct Control {
     window: HWND,
     kind: Kind,
     act: Option<Act>,
+    preview: Option<Act>,
     /// The option shown, so a closed dropdown that ends where it started changes nothing.
     index: usize,
+    saved: usize,
+    readout: HWND,
+    unit: &'static str,
+    last_preview: Option<Instant>,
     /// Short choices use a native keyboard-accessible popup menu and a custom-painted field.
     menu_options: Option<Vec<String>>,
     /// Position in the page content, for scrolling a focused control into view.
@@ -217,6 +256,7 @@ enum Shape {
     ChoiceHint,
     Check,
     Choice,
+    Slider,
     Buttons,
     Item,
 }
@@ -392,6 +432,11 @@ fn register() {
     if REGISTERED.replace(true) {
         return;
     }
+    let common = INITCOMMONCONTROLSEX {
+        dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+        dwICC: 0x4, // ICC_BAR_CLASSES registers the native trackbar.
+    };
+    let _ = unsafe { InitCommonControlsEx(&common) };
     let (main, host) = (win::wide(MAIN_CLASS), win::wide(HOST_CLASS));
     unsafe {
         let cursor = LoadCursorW(core::ptr::null_mut(), PCWSTR(32512 as *const u16)); // IDC_ARROW
@@ -834,7 +879,12 @@ impl Ui {
             window,
             kind,
             act,
+            preview: None,
             index,
+            saved: index,
+            readout: core::ptr::null_mut(),
+            unit: "",
+            last_preview: None,
             menu_options: None,
             top: 0,
             height: 0,
@@ -874,6 +924,9 @@ impl Ui {
             }
         }
         for control in self.controls.drain(..) {
+            if !control.readout.is_null() {
+                let _ = unsafe { DestroyWindow(control.readout) };
+            }
             let _ = unsafe { DestroyWindow(control.window) };
         }
         self.hints.clear();
@@ -1006,6 +1059,48 @@ impl Ui {
                         shape: Shape::Choice,
                         label: text,
                         controls,
+                        card,
+                    }
+                }
+                Row::Slider {
+                    label,
+                    value,
+                    min,
+                    max,
+                    unit,
+                    enabled,
+                    preview,
+                    commit,
+                } => {
+                    let text = self.label(&label, 0);
+                    let disabled = if enabled { 0 } else { WS_DISABLED };
+                    if !enabled {
+                        let _ = unsafe { EnableWindow(text, false.into()) };
+                    }
+                    let id = FIRST_ID + self.controls.len();
+                    let track = self.create(
+                        "msctls_trackbar32",
+                        &label,
+                        WS_TABSTOP | 0x10 | disabled, // TBS_NOTICKS
+                        0,
+                        id,
+                    );
+                    unsafe {
+                        SendMessageW(track, 0x0406, 0, ((max << 16) | min) as LPARAM); // TBM_SETRANGE
+                        SendMessageW(track, 0x0405, 1, value as LPARAM); // TBM_SETPOS
+                        SendMessageW(track, 0x0415, 0, ((max - min) / 10).max(1) as LPARAM); // TBM_SETPAGESIZE
+                    }
+                    let theme = win::wide("Explorer");
+                    let _ = unsafe { SetWindowTheme(track, PCWSTR(theme.as_ptr()), PCWSTR::null()) };
+                    let readout = self.label(&format!("{value}{unit}"), 0);
+                    let index = self.add(track, Kind::Slider, Some(commit), value as usize);
+                    self.controls[index].preview = Some(preview);
+                    self.controls[index].readout = readout;
+                    self.controls[index].unit = unit;
+                    Placed {
+                        shape: Shape::Slider,
+                        label: text,
+                        controls: vec![(index, 0)],
                         card,
                     }
                 }
@@ -1245,6 +1340,64 @@ impl Ui {
                             x += each + gap;
                         }
                         y += h + self.px(2);
+                    }
+                    Shape::Slider => {
+                        let Some(&(index, _)) = row.controls.first() else {
+                            continue;
+                        };
+                        let control = &self.controls[index];
+                        let value_width = self.px(58);
+                        let gap = self.px(6);
+                        let track_height = self.px(34);
+                        let label_width = width - column - self.px(16);
+                        let lh = self.text_height(row.label, label_width, 0);
+                        if width < self.px(520) || lh > self.px(40) {
+                            let label_height = self.text_height(row.label, width, 0);
+                            self.place(row.label, margin, y - self.scroll, width, label_height);
+                            let top = y + label_height + self.px(4);
+                            self.place(
+                                control.window,
+                                margin,
+                                top - self.scroll,
+                                (width - value_width - gap).max(1),
+                                track_height,
+                            );
+                            self.place(
+                                control.readout,
+                                margin + width - value_width,
+                                top - self.scroll + self.px(7),
+                                value_width,
+                                self.px(22),
+                            );
+                            spots.push((index, y, label_height + self.px(4) + track_height));
+                            y = top + track_height + self.px(6);
+                        } else {
+                            let h = lh.max(track_height) + self.px(4);
+                            self.place(
+                                row.label,
+                                margin,
+                                y - self.scroll + (h - lh) / 2,
+                                label_width,
+                                lh,
+                            );
+                            let track_x = margin + width - column;
+                            self.place(
+                                control.window,
+                                track_x,
+                                y - self.scroll + (h - track_height) / 2,
+                                (column - value_width - gap).max(1),
+                                track_height,
+                            );
+                            self.place(
+                                control.readout,
+                                margin + width - value_width,
+                                y - self.scroll + (h - self.px(22)) / 2,
+                                value_width,
+                                self.px(22),
+                            );
+                            spots.push((index, y, h));
+                            y += h + self.px(2);
+                        }
                     }
                     Shape::Buttons => {
                         let mut x = margin;
@@ -1613,12 +1766,91 @@ fn host_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRES
             return Some(brush(surface) as LRESULT);
         }
         0x004E => {
-            // WM_NOTIFY: NM_CUSTOMDRAW from a checkbox or button
+            // WM_NOTIFY: keep native trackbar painting and keyboard focus.
             let header = unsafe { (l as *const NMHDR).as_ref() }?;
-            if header.code == 0xFFFF_FFF4 {
-                let draw = unsafe { &*(l as *const NMCUSTOMDRAW) };
-                return Some(draw_control(draw));
+            if header.code == 0xFFFF_FFF9 {
+                with_ui(|ui| {
+                    if let Some(index) = ui
+                        .controls
+                        .iter()
+                        .position(|c| c.kind == Kind::Slider && c.window == header.hwndFrom)
+                    {
+                        ui.ensure_visible(index);
+                    }
+                });
+                return Some(0);
             }
+            if header.code == 0xFFFF_FFF4 {
+                let button = with_ui(|ui| {
+                    ui.controls.iter().any(|c| {
+                        c.window == header.hwndFrom
+                            && matches!(c.kind, Kind::Check | Kind::Button | Kind::MenuChoice)
+                    })
+                })
+                .unwrap_or(false);
+                if button {
+                    let draw = unsafe { &*(l as *const NMCUSTOMDRAW) };
+                    return Some(draw_control(draw));
+                }
+            }
+        }
+        0x0114 => {
+            // WM_HSCROLL from the native trackbar. Track continuously but persist once at the
+            // end of a thumb drag; discrete keyboard/channel moves commit immediately.
+            let code = w & 0xFFFF;
+            let event = with_ui(|ui| {
+                let index = ui
+                    .controls
+                    .iter()
+                    .position(|c| c.kind == Kind::Slider && c.window == l as HWND)?;
+                let control = &mut ui.controls[index];
+                let value = unsafe { SendMessageW(control.window, 0x0400, 0, 0) }.max(0) as usize; // TBM_GETPOS
+                let changed = control.index != value;
+                control.index = value;
+                let preview = if code == 5 && changed {
+                    let now = Instant::now();
+                    if control
+                        .last_preview
+                        .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(32))
+                    {
+                        control.last_preview = Some(now);
+                        control.preview.clone()
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let commit = if code != 5 && code <= 8 && control.saved != value {
+                    control.saved = value;
+                    Some((ui.window, FIRST_ID + index | (ui.generation & 0xFFFF) << 16))
+                } else {
+                    None
+                };
+                (changed || preview.is_some() || commit.is_some()).then(|| {
+                    (
+                        control.readout,
+                        format!("{}{}", value, control.unit),
+                        preview,
+                        commit,
+                        value as i64,
+                    )
+                })
+            })
+            .flatten();
+            if let Some((readout, text, preview, commit, value)) = event {
+                set_text(readout, &text);
+                if let Some(preview) = preview {
+                    preview(
+                        crate::SHELL.load(std::sync::atomic::Ordering::Acquire),
+                        value,
+                    );
+                }
+                if let Some((window, packed)) = commit {
+                    let _ = unsafe { PostMessageW(window, WM_ACT, packed, value as LPARAM) };
+                }
+            }
+            return Some(0);
         }
         0x0115 => {
             // WM_VSCROLL
@@ -1703,6 +1935,7 @@ fn host_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRES
                     Kind::Check | Kind::Button | Kind::MenuChoice => code == 6, // BN_SETFOCUS
                     Kind::Combo => code == 3,                                   // CBN_SETFOCUS
                     Kind::Edit => code == 0x100,                                // EN_SETFOCUS
+                    Kind::Slider => false,
                 };
                 if focus {
                     ui.ensure_visible(index);

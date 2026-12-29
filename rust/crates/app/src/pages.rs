@@ -8,7 +8,7 @@ use crate::bindings::*;
 use crate::companion::{Companion, HOLM};
 use crate::engine::{self, Engine};
 use crate::settings::{self, Chord, StackGroup, THEMES, ThemePackage};
-use crate::ui::{self, Act, Row, act, choice};
+use crate::ui::{self, Act, Row, act, choice, slider};
 use crate::{ENGINE, Language, win};
 use serde_json::{Map, Value, json};
 use std::cell::Cell;
@@ -126,7 +126,9 @@ pub fn search_text(page: usize, lang: Language) -> String {
             Row::Header(text) | Row::Section(text) | Row::Hint(text) | Row::ChoiceHint(text) => {
                 parts.push(text)
             }
-            Row::Check { label, .. } | Row::Field { label, .. } => parts.push(label),
+            Row::Check { label, .. }
+            | Row::Field { label, .. }
+            | Row::Slider { label, .. } => parts.push(label),
             Row::Choice { label, lists, .. } => {
                 parts.push(label);
                 for (options, _, _) in lists {
@@ -438,6 +440,11 @@ fn set_color(e: &mut Engine, argb: u32) {
         argb
     };
     e.store.set("Color", (color as i32).into());
+}
+
+fn opacity_color(color: u32, percent: i64) -> u32 {
+    let alpha = (percent.clamp(0, 100) as u32 * 255 + 50) / 100;
+    (alpha << 24) | (color & 0xFF_FFFF)
 }
 
 fn clear_accents(e: &mut Engine) {
@@ -835,17 +842,23 @@ impl Page<'_> {
         }
         let alpha = s.color >> 24;
         rows.extend([
-            choice(
+            slider(
                 self.l("Opacity", "Deckkraft", "Deckchraft"),
-                (0..=10).map(|i| format!("{} %", i * 10)).collect(),
-                ((f64::from(alpha) / 25.5).round() as usize).min(10),
+                ((alpha * 100 + 127) / 255) as i32,
+                (0, 100),
+                "%",
                 tinted,
-                act(|shell, i| {
-                    save(shell, |e| {
-                        let alpha = (i as u32 * 255 / 10) << 24;
-                        let color = alpha | (e.store.settings.color & 0xFF_FFFF);
+                act(|shell, percent| {
+                    crate::preview_settings(shell, |e| {
+                        let color = opacity_color(e.store.settings.color, percent);
                         set_color(e, color);
-                    })
+                    });
+                }),
+                act(|shell, percent| {
+                    save(shell, |e| {
+                        let color = opacity_color(e.store.settings.color, percent);
+                        set_color(e, color);
+                    });
                 }),
             ),
             Row::Section(self.l(
@@ -3301,7 +3314,7 @@ fn reset_all(shell: HWND, lang: Language) {
 
 #[cfg(test)]
 mod search_mode_tests {
-    use super::{language_option_index, live_value};
+    use super::{language_option_index, live_value, opacity_color};
     use std::cell::Cell;
 
     #[test]
@@ -3330,5 +3343,13 @@ mod search_mode_tests {
         }
         assert_eq!(language_option_index("System"), 4);
         assert_eq!(language_option_index("unknown"), 0);
+    }
+
+    #[test]
+    fn opacity_slider_keeps_the_tint_and_supports_single_percent_steps() {
+        assert_eq!(opacity_color(0xAA12_3456, 0), 0x0012_3456);
+        assert_eq!(opacity_color(0xAA12_3456, 1), 0x0312_3456);
+        assert_eq!(opacity_color(0xAA12_3456, 50), 0x8012_3456);
+        assert_eq!(opacity_color(0xAA12_3456, 100), 0xFF12_3456);
     }
 }
