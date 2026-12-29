@@ -1147,11 +1147,20 @@ impl Store {
         if envelope.get("version").and_then(Value::as_u64) != Some(CONFIG_VERSION) {
             return Err(invalid_config("unsupported winBar configuration version"));
         }
-        let app_version = envelope
+        let app_version: String = envelope
             .get("appVersion")
             .and_then(Value::as_str)
             .unwrap_or("unknown")
-            .to_string();
+            .chars()
+            .take(128)
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_'))
+            .take(64)
+            .collect();
+        let app_version = if app_version.is_empty() {
+            "unknown".to_string()
+        } else {
+            app_version
+        };
         let Some(Value::Object(doc)) = envelope.remove("settings") else {
             return Err(invalid_config("configuration has no settings object"));
         };
@@ -2645,5 +2654,27 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         std::fs::remove_file(current).unwrap();
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn config_import_limits_untrusted_version_label() {
+        let path = std::env::temp_dir().join(format!(
+            "winbar-config-version-{}-{}.json",
+            std::process::id(),
+            file_stamp()
+        ));
+        let version = format!("v1\r\nScenes: 999\u{202e}{}", "x".repeat(200));
+        let config = serde_json::json!({
+            "format": CONFIG_FORMAT,
+            "version": CONFIG_VERSION,
+            "appVersion": version,
+            "settings": {}
+        });
+        std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+        let label = Store::read_config(&path).unwrap().app_version().to_string();
+        assert!(label.starts_with("v1Scenes999"));
+        assert_eq!(label.len(), 64);
+        assert!(label.chars().all(|c| c.is_ascii_alphanumeric()));
+        std::fs::remove_file(path).unwrap();
     }
 }
