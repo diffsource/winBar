@@ -146,18 +146,18 @@ fn corners(radius: f64) -> CornerRadius {
 }
 
 /// Badge for a stack anchor, added to its `IconPanel` grid. A positional stack gets a small count
-/// in the corner. An identity stack gets a folder tile with four initials inside a transparent
-/// hit area over the whole button: if the pointer reaches TaskListButton itself, Explorer opens
-/// its thumbnail preview or the anchor app.
+/// in the corner. An identity stack gets a translucent tile with four small app marks inside a
+/// transparent hit area over the whole button: if the pointer reaches TaskListButton itself,
+/// Explorer opens its thumbnail preview or the anchor app.
 pub(crate) fn build_badge(identity: bool) -> Result<Border> {
     let badge = activate::<Border>()?;
-    let side = if identity { 34.0 } else { 15.0 };
+    let side = if identity { 32.0 } else { 15.0 };
     let frame = badge.cast::<FrameworkElement>()?;
     frame.SetWidth(side)?;
     frame.SetHeight(side)?;
-    badge.SetCornerRadius(corners(if identity { 9.0 } else { 8.0 }))?;
-    badge.SetBackground(&brush(220, 38, 55, 79)?)?;
-    badge.SetBorderBrush(&brush(180, 196, 219, 249)?)?;
+    badge.SetCornerRadius(corners(if identity { 11.0 } else { 8.0 }))?;
+    badge.SetBackground(&brush(160, 38, 55, 79)?)?;
+    badge.SetBorderBrush(&brush(108, 255, 255, 255)?)?;
     badge.SetBorderThickness(Thickness {
         left: 1.0,
         top: 1.0,
@@ -183,16 +183,23 @@ pub(crate) fn build_badge(identity: bool) -> Result<Border> {
     for glyph in 0..4 {
         let cell = activate::<Border>()?;
         let frame = cell.cast::<FrameworkElement>()?;
-        frame.SetWidth(12.0)?;
-        frame.SetHeight(12.0)?;
-        cell.SetCornerRadius(corners(3.0))?;
+        frame.SetWidth(10.5)?;
+        frame.SetHeight(10.5)?;
+        cell.SetCornerRadius(corners(3.5))?;
         cell.SetBackground(&brush(82, 255, 255, 255)?)?;
+        cell.SetBorderBrush(&brush(75, 255, 255, 255)?)?;
+        cell.SetBorderThickness(Thickness {
+            left: 0.5,
+            top: 0.5,
+            right: 0.5,
+            bottom: 0.5,
+        })?;
         let letter = activate::<TextBlock>()?;
-        letter.SetFontSize(8.0)?;
+        letter.SetFontSize(7.5)?;
         align(&letter, CENTER, CENTER)?;
         cell.SetChild(&letter)?;
-        let left = if glyph % 2 == 1 { 18.0 } else { 4.0 };
-        let top = if glyph / 2 == 1 { 18.0 } else { 4.0 };
+        let left = if glyph % 2 == 1 { 17.5 } else { 4.0 };
+        let top = if glyph / 2 == 1 { 17.5 } else { 4.0 };
         Canvas::SetLeft(&cell, left)?;
         Canvas::SetTop(&cell, top)?;
         cells.Append(&cell.cast::<UIElement>()?)?;
@@ -223,7 +230,7 @@ pub(crate) fn paint_folder(hit: &Border, color: u32, glyphs: [u16; 4], size: u32
         b: color as u8,
     };
     let folder = hit.Child()?.cast::<Border>()?;
-    folder.SetBackground(&brush(tint.a, tint.r, tint.g, tint.b)?)?;
+    folder.SetBackground(&brush(156, tint.r, tint.g, tint.b)?)?;
     let light =
         f64::from(tint.r) * 0.2126 + f64::from(tint.g) * 0.7152 + f64::from(tint.b) * 0.0722
             > 143.0;

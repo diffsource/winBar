@@ -742,8 +742,10 @@ impl Engine {
             new_windows: self.hider.active(),
             ..Needs::default()
         };
-        if s.entrance_animation == 0 {
+        if s.entrance_animation == 0 || s.hide_taskbar {
             self.autohide.forget_entrance();
+        } else {
+            self.autohide.seed_entrance(&bars);
         }
         if s.hide_taskbar || quiet {
             self.popup = None;
@@ -876,12 +878,12 @@ impl Engine {
                 member,
                 point,
             } => {
-                // Only commit a drag released over a visible taskbar. A canceled drag keeps
-                // the member in its folder. Starting a closed favorite gives it a taskbar tile.
-                let on_bar = win::taskbars().iter().any(|bar| {
-                    crate::clock::visible_bar(bar.bounds, bar.screen.bounds)
-                        .is_some_and(|rect| rect.contains(point.0, point.1))
-                });
+                // Commit only over a taskbar or its auto-hide edge on the owning display.
+                // A canceled drag keeps the member in its folder. Starting a closed favorite
+                // gives it a taskbar tile.
+                let on_bar = win::taskbars()
+                    .iter()
+                    .any(|bar| folder_extract_drop_zone(bar.bounds, bar.screen.bounds, point));
                 if on_bar {
                     self.remove_stack_member(slot, &member.app_id);
                     if stacks::member_windows(&member, &crate::cycle::app_windows()).is_empty() {
@@ -1130,24 +1132,12 @@ impl Engine {
         };
         let windows = crate::cycle::app_windows();
         let apps = crate::cycle::taskbar_apps(bar.handle, &windows);
-        let mut source = String::from_utf16_lossy(&drop.source);
-        let mut target = String::from_utf16_lossy(&drop.target);
-        // Explorer's own event can lag behind the pointer: trust the icon under the start point.
-        if let Some((x, y)) = drop.start {
-            let mut starts = apps.iter().filter(|a| a.bounds.contains(x, y));
-            if let (Some(only), None) = (starts.next(), starts.next()) {
-                source.clone_from(&only.app_id);
-            }
-        }
-        let (x, y) = drop.point;
-        let mut under = apps
-            .iter()
-            .filter(|a| a.bounds.contains(x, y) && !a.app_id.eq_ignore_ascii_case(&source));
-        match (under.next(), under.next()) {
-            (Some(only), None) => target.clone_from(&only.app_id),
-            _ if target.is_empty() => return,
-            _ => {}
-        }
+        // Explorer can reorder buttons during its own drag gesture. The current UI Automation
+        // rectangles may therefore no longer match the source's *start* rectangle. Prefer the
+        // AppIds observed by the Explorer helper, and use coordinates only when it missed one.
+        let Some((source, target)) = stack_drop_ids(drop, &apps) else {
+            return;
+        };
         let member = |id: &str| {
             apps.iter()
                 .find(|a| a.app_id.eq_ignore_ascii_case(id))
@@ -1463,6 +1453,73 @@ fn stack_collapse(s: &Settings, bars: &[Taskbar], collapsed: bool) -> bool {
     }
 }
 
+/// Resolve the two taskbar AppIds after Explorer may have reordered its buttons. A captured
+/// helper AppId is authoritative when the app is still present in the taskbar snapshot.
+fn stack_drop_ids(
+    drop: &proto::Drop,
+    apps: &[crate::cycle::TaskbarApp],
+) -> Option<(String, String)> {
+    let captured_source = String::from_utf16_lossy(&drop.source);
+    let captured_target = String::from_utf16_lossy(&drop.target);
+    let known = |id: &str| apps.iter().find(|app| app.app_id.eq_ignore_ascii_case(id));
+    let unique_at = |(x, y): (i32, i32), exclude: Option<&str>| {
+        let mut matches = apps.iter().filter(|app| {
+            app.bounds.contains(x, y)
+                && !exclude.is_some_and(|id| app.app_id.eq_ignore_ascii_case(id))
+        });
+        match (matches.next(), matches.next()) {
+            (Some(app), None) => Some(app.app_id.clone()),
+            _ => None,
+        }
+    };
+    // A nonempty ID that vanished from UI Automation must never be replaced with a different
+    // app now occupying the same rectangle. Only an absent hint gets a geometric fallback.
+    let source = if captured_source.is_empty() {
+        drop.start.and_then(|point| unique_at(point, None))
+    } else {
+        known(&captured_source).map(|app| app.app_id.clone())
+    }?;
+    let target = if captured_target.is_empty() {
+        unique_at(drop.point, Some(&source))
+    } else {
+        known(&captured_target)
+            .filter(|app| !app.app_id.eq_ignore_ascii_case(&source))
+            .map(|app| app.app_id.clone())
+    }?;
+    Some((source, target))
+}
+
+/// A folder tile keeps mouse capture while it is dragged out. Windows auto-hide may therefore
+/// leave the taskbar almost entirely offscreen until after the release. Accept a narrow edge
+/// strip only on that taskbar's own display and only when its window is near that edge.
+fn folder_extract_drop_zone(bar: Rect, screen: Rect, point: (i32, i32)) -> bool {
+    let (x, y) = point;
+    if !screen.contains(x, y) || bar.width() <= 0 || bar.height() <= 0 {
+        return false;
+    }
+    if let Some(visible) = clock::visible_bar(bar, screen) {
+        return visible.contains(x, y);
+    }
+    let overlap = bar.intersect(&screen);
+    if bar.width() >= bar.height() {
+        if x < overlap.left || x >= overlap.right {
+            return false;
+        }
+        let depth = bar.height().clamp(24, 72);
+        let near_top = bar.bottom >= screen.top - depth && bar.bottom <= screen.top + depth;
+        let near_bottom = bar.top >= screen.bottom - depth && bar.top <= screen.bottom + depth;
+        (near_top && y < screen.top + depth) || (near_bottom && y >= screen.bottom - depth)
+    } else {
+        if y < overlap.top || y >= overlap.bottom {
+            return false;
+        }
+        let depth = bar.width().clamp(24, 72);
+        let near_left = bar.right >= screen.left - depth && bar.right <= screen.left + depth;
+        let near_right = bar.left >= screen.right - depth && bar.left <= screen.right + depth;
+        (near_left && x < screen.left + depth) || (near_right && x >= screen.right - depth)
+    }
+}
+
 fn empty_folder_text(s: &Settings) -> &'static str {
     crate::t(
         crate::language(&s.language),
@@ -1555,6 +1612,114 @@ fn inject_into(pid: u32, dll: &std::path::Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stack_drop_keeps_captured_ids_after_explorer_reorders_buttons() {
+        let app = |id: &str, left: i32| crate::cycle::TaskbarApp {
+            app_id: id.into(),
+            name: id.into(),
+            launch_path: None,
+            bounds: Rect {
+                left,
+                top: 100,
+                right: left + 48,
+                bottom: 148,
+            },
+        };
+        // A started at x=0, but Explorer moved B into that slot before the drop arrived.
+        let apps = [app("B", 0), app("A", 48)];
+        let drop = proto::Drop {
+            taskbar: 1,
+            start: Some((24, 124)),
+            point: (72, 124),
+            source: "A".encode_utf16().collect(),
+            target: "B".encode_utf16().collect(),
+        };
+        assert_eq!(stack_drop_ids(&drop, &apps), Some(("A".into(), "B".into())));
+
+        let missed_target = proto::Drop {
+            target: Vec::new(),
+            point: (24, 124),
+            ..drop
+        };
+        assert_eq!(
+            stack_drop_ids(&missed_target, &apps),
+            Some(("A".into(), "B".into()))
+        );
+
+        let vanished_source = proto::Drop {
+            source: "gone".encode_utf16().collect(),
+            ..missed_target
+        };
+        assert_eq!(stack_drop_ids(&vanished_source, &apps), None);
+    }
+
+    #[test]
+    fn folder_extract_accepts_only_the_own_taskbar_edge() {
+        let screen = Rect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let hidden_bottom = Rect {
+            left: 0,
+            top: 1079,
+            right: 1920,
+            bottom: 1127,
+        };
+        assert!(folder_extract_drop_zone(hidden_bottom, screen, (960, 1079)));
+        assert!(!folder_extract_drop_zone(
+            hidden_bottom,
+            screen,
+            (960, 1010)
+        ));
+        assert!(!folder_extract_drop_zone(
+            hidden_bottom,
+            screen,
+            (2010, 1079)
+        ));
+        assert!(!folder_extract_drop_zone(
+            hidden_bottom,
+            screen,
+            (960, 1080)
+        ));
+
+        let hidden_top = Rect {
+            left: 0,
+            top: -47,
+            right: 1920,
+            bottom: 1,
+        };
+        assert!(folder_extract_drop_zone(hidden_top, screen, (960, 0)));
+        assert!(!folder_extract_drop_zone(hidden_top, screen, (960, 1079)));
+
+        let hidden_left = Rect {
+            left: -47,
+            top: 0,
+            right: 1,
+            bottom: 1080,
+        };
+        assert!(folder_extract_drop_zone(hidden_left, screen, (0, 540)));
+        assert!(!folder_extract_drop_zone(hidden_left, screen, (1919, 540)));
+
+        let visible_bottom = Rect {
+            left: 0,
+            top: 1032,
+            right: 1920,
+            bottom: 1080,
+        };
+        assert!(folder_extract_drop_zone(
+            visible_bottom,
+            screen,
+            (960, 1040)
+        ));
+        assert!(!folder_extract_drop_zone(
+            visible_bottom,
+            screen,
+            (960, 1020)
+        ));
+    }
 
     #[test]
     fn acrylic_never_gets_zero_alpha() {

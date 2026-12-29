@@ -19,7 +19,7 @@ Settings open in **English** on new installations. In **Settings → Behavior �
 
 ### Settings you can scan
 
-The native settings window has 14 pages with short explanations and grouped controls. Changes apply immediately. Use the slider or arrow keys to adjust opacity.
+The native settings window groups its pages by purpose. Search the sidebar for a feature or setting name, then open the matching page. App folders have their own page, separate from app visibility. Changes apply immediately. Use the slider or arrow keys to adjust opacity.
 
 ### If winBar does not start
 
@@ -59,7 +59,7 @@ You can also set taskbar alignment, grouping, auto-hide, Search, Widgets, Copilo
 
 ### App stacks in action
 
-Drag one taskbar icon onto another to create a folder. The icon you drop onto becomes its anchor. Drag one folder tile onto another to merge their apps; a merge that would exceed 12 apps does nothing. Open a folder tile by hover or click. **Settings → Apps** lets you change its content mode: **Favorites** keeps every selected app ready to launch, **Running apps** shows selected apps only while open, and **Mixed** puts open apps first. You can also choose a running-app mark and **Ctrl + Alt + F1–F12** shortcut. Search folders with five or more apps in the open folder, and scroll through its bounded list. Drag an app from the folder onto the visible taskbar to take it out; a closed favorite starts so it has a taskbar button. Right-click an app to remove it without launching it; removing one from a two-app folder dissolves that folder. With **Window overview** selected, clicking an app with several windows opens live previews. Hold Alt to reveal the native taskbar buttons while the folder is still intact.
+Drag one taskbar icon onto another to create a folder. The icon you drop onto becomes its anchor. Drag one folder tile onto another to merge their apps; a merge that would exceed 12 apps does nothing. Open a folder tile by hover or click. **Settings → App folders** lets you change its content mode: **Favorites** keeps every selected app ready to launch, **Running apps** shows selected apps only while open, and **Mixed** puts open apps first. You can also choose a running-app mark and **Ctrl + Alt + F1–F12** shortcut. Small folders open as a compact pill; larger folders use a scrollable icon grid with search. Drag an app from the folder onto the taskbar to take it out; if Windows auto-hide is active, drop it at that taskbar's screen edge. A closed favorite starts so it has a taskbar button. Right-click an app to remove it without launching it; removing one from a two-app folder dissolves that folder. With **Window overview** selected, clicking an app with several windows opens live previews. Hold Alt to reveal the native taskbar buttons while the folder is still intact.
 
 ### Useful shortcuts
 

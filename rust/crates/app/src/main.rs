@@ -598,15 +598,15 @@ fn language(setting: &str) -> Language {
         "Deutsch" | "German" => Language::German,
         "Schwiizerdütsch" | "Swiss German" => Language::Swiss,
         "简体中文" | "Chinese (Simplified)" | "zh-CN" => Language::Chinese,
-        "System" if unsafe { GetUserDefaultUILanguage() } & 0x3FF == 0x07 => Language::German,
-        "System"
-            if matches!(
-                unsafe { GetUserDefaultUILanguage() },
-                0x0004 | 0x0804 | 0x1004
-            ) =>
-        {
-            Language::Chinese
-        }
+        "System" => system_language(unsafe { GetUserDefaultUILanguage() }),
+        _ => Language::English,
+    }
+}
+
+fn system_language(langid: LANGID) -> Language {
+    match langid {
+        id if id & 0x3FF == 0x07 => Language::German,
+        0x0004 | 0x0804 | 0x1004 | 0x7804 => Language::Chinese,
         _ => Language::English,
     }
 }
@@ -1556,7 +1556,10 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
                 ENGINE.with_borrow_mut(|e| e.as_mut().and_then(|e| e.surface_mouse(w as HWND, l)));
             match followup {
                 Some(engine::Followup::Capsule(action)) => capsule_action(shell, action),
-                Some(engine::Followup::Refresh) => refresh(shell, false),
+                Some(engine::Followup::Refresh) => {
+                    refresh(shell, false);
+                    ui::sync();
+                }
                 Some(engine::Followup::RemoveMenu { slot, app_id }) => {
                     remove_menu(shell, slot, &app_id)
                 }
@@ -1612,6 +1615,7 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
             if let Some(drop) = PENDING_DROP.take() {
                 ENGINE.with_borrow_mut(|e| e.as_mut().map(|e| e.stack_drop(&drop)));
                 refresh(shell, false);
+                ui::sync();
             }
         }
         WM_WHEEL_CYCLE => {
@@ -1641,6 +1645,9 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
                 }
             });
             refresh(shell, false);
+            if message == WM_SETTINGCHANGE {
+                ui::sync_language();
+            }
         }
         WM_TIMER => {
             match w {
@@ -1706,5 +1713,16 @@ mod language_tests {
         assert!(matches!(language("zh-CN"), Language::Chinese));
         assert!(matches!(language("unknown"), Language::English));
         assert_eq!(focus_minutes_label(Language::Chinese, 25), "25 分钟");
+    }
+
+    #[test]
+    fn system_language_recognizes_simplified_chinese_without_using_traditional() {
+        for id in [0x0004, 0x0804, 0x1004, 0x7804] {
+            assert!(matches!(system_language(id), Language::Chinese));
+        }
+        for id in [0x0404, 0x0C04, 0x1404, 0x7C04] {
+            assert!(matches!(system_language(id), Language::English));
+        }
+        assert!(matches!(system_language(0x0407), Language::German));
     }
 }

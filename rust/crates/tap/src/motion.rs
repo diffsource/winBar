@@ -22,6 +22,7 @@ const WM_COPYDATA: u32 = 0x004A;
 #[derive(Default)]
 pub(crate) struct Motion {
     pub(crate) hovering: bool,
+    drag_target: bool,
     prepared: bool,
     /// An unfamiliar Explorer template keeps its native behaviour.
     unavailable: bool,
@@ -64,9 +65,61 @@ pub(crate) fn hover(panel: &FrameworkElement, motion: &mut Motion, mode: u32, ho
     if motion.unavailable || (mode != 0 && !hovering && !motion.prepared) {
         return;
     }
-    if apply_hover(panel, motion, mode, hovering).is_err() {
+    if apply_hover(panel, motion, mode, hovering, false).is_err() {
+        restore_hover(panel, motion);
         motion.unavailable = true;
     }
+}
+
+/// A folder drop target settles into place without the bounce of an icon hover. This is only
+/// called when a drag enters or leaves an icon, so it does not add a frame loop to Explorer.
+pub(crate) fn drag_target(panel: &FrameworkElement, motion: &mut Motion, mode: u32, active: bool) {
+    if motion.drag_target == active || motion.unavailable {
+        return;
+    }
+    motion.drag_target = active;
+    if apply_hover(panel, motion, mode, motion.hovering, !active).is_err() {
+        restore_hover(panel, motion);
+        motion.unavailable = true;
+    }
+}
+
+/// Leaving a button clears both hover and drop feedback in one animation. Retargeting twice here
+/// would make the tile appear to hop after a drop.
+pub(crate) fn leave(panel: &FrameworkElement, motion: &mut Motion, mode: u32) {
+    motion.hovering = false;
+    motion.drag_target = false;
+    if motion.unavailable || !motion.prepared {
+        return;
+    }
+    if apply_hover(panel, motion, mode, false, false).is_err() {
+        restore_hover(panel, motion);
+        motion.unavailable = true;
+    }
+}
+
+/// A partially started Scale or Translation animation must not stay on an Explorer icon.
+/// Each restore is independent because the failed channel may be unavailable on this template.
+fn restore_hover(panel: &FrameworkElement, motion: &mut Motion) {
+    if !motion.prepared {
+        return;
+    }
+    if let Ok(element) = panel.cast::<UIElement>()
+        && let Ok(visual) = ElementCompositionPreview::GetElementVisual(&element)
+    {
+        if let Ok(object) = visual.cast::<CompositionObject>() {
+            let _ = object.StopAnimation("Scale");
+            let _ = object.StopAnimation("Translation");
+            if let Ok(properties) = object.Properties() {
+                let _ = properties.InsertVector3("Translation", Vector3::zero());
+            }
+        }
+        let _ = visual.SetScale(motion.original_scale);
+        let _ = visual.SetCenterPoint(motion.original_center);
+    }
+    motion.prepared = false;
+    motion.applied_mode = 0;
+    motion.drag_target = false;
 }
 
 fn apply_hover(
@@ -74,9 +127,12 @@ fn apply_hover(
     motion: &mut Motion,
     mode: u32,
     hovering: bool,
+    settling: bool,
 ) -> Result<()> {
-    let mode = if mode != 0 && !animations_enabled() {
+    let mode = if !animations_enabled() {
         0
+    } else if motion.drag_target {
+        4
     } else {
         mode
     };
@@ -112,11 +168,22 @@ fn apply_hover(
     let width = panel.ActualWidth()? as f32;
     let height = panel.ActualHeight()? as f32;
     visual.SetCenterPoint(Vector3::new(width / 2.0, height / 2.0, 0.0))?;
-    let (scale, damping, rise) = hover_curve(mode, hovering);
+    let (scale, damping, rise) = if motion.drag_target {
+        (1.12, 0.94, -2.0)
+    } else {
+        hover_curve(mode, hovering)
+    };
+    let damping = if settling { 0.94 } else { damping };
     let original = motion.original_scale;
     // Springs start from the current value and velocity, so moving quickly across icons
     // retargets smoothly. Quick pop gets its bounce from low damping; leaving never overshoots.
-    let period = if hovering { 55 } else { 45 };
+    let period = if settling || motion.drag_target {
+        85
+    } else if hovering {
+        55
+    } else {
+        45
+    };
     let compositor = object.Compositor()?;
     let target = Vector3::new(original.x * scale, original.y * scale, original.z);
     object.StartAnimation("Scale", &spring(&compositor, target, damping, period)?)?;
@@ -166,6 +233,9 @@ pub(crate) fn entrance(element: &UIElement, mode: u32, duration_ms: u32) {
         {
             if moved {
                 let _ = object.StopAnimation("Translation");
+                if let Ok(properties) = object.Properties() {
+                    let _ = properties.InsertVector3("Translation", Vector3::zero());
+                }
             }
             if faded {
                 let _ = object.StopAnimation("Opacity");

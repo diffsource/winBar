@@ -104,17 +104,35 @@ impl Canvas {
     }
 
     fn paint(&self, rgb: u32) -> &ID2D1SolidColorBrush {
-        unsafe { self.brush.SetColor(&color(rgb, 1.0)) };
+        self.paint_alpha(rgb, 1.0)
+    }
+
+    fn paint_alpha(&self, rgb: u32, alpha: f32) -> &ID2D1SolidColorBrush {
+        unsafe { self.brush.SetColor(&color(rgb, alpha.clamp(0.0, 1.0))) };
         &self.brush
     }
 
     pub fn fill_round(&self, (x, y, w, h): (f32, f32, f32, f32), radius: f32, rgb: u32) {
+        self.fill_round_alpha((x, y, w, h), radius, rgb, 1.0);
+    }
+
+    /// Per-pixel translucency for glass surfaces. Unlike window opacity, text and icons stay crisp.
+    pub fn fill_round_alpha(
+        &self,
+        (x, y, w, h): (f32, f32, f32, f32),
+        radius: f32,
+        rgb: u32,
+        alpha: f32,
+    ) {
         let shape = D2D1_ROUNDED_RECT {
             rect: self.rect(x, y, w, h),
             radiusX: radius * self.scale,
             radiusY: radius * self.scale,
         };
-        unsafe { self.target.FillRoundedRectangle(&shape, self.paint(rgb)) };
+        unsafe {
+            self.target
+                .FillRoundedRectangle(&shape, self.paint_alpha(rgb, alpha))
+        };
     }
 
     /// A filled rounded box with a 1 px border, inset by half a pixel so the border stays sharp.
@@ -144,6 +162,17 @@ impl Canvas {
         width: f32,
         rgb: u32,
     ) {
+        self.outline_round_alpha((x, y, w, h), radius, width, rgb, 1.0);
+    }
+
+    pub fn outline_round_alpha(
+        &self,
+        (x, y, w, h): (f32, f32, f32, f32),
+        radius: f32,
+        width: f32,
+        rgb: u32,
+        alpha: f32,
+    ) {
         let shape = D2D1_ROUNDED_RECT {
             rect: self.rect(x, y, w, h),
             radiusX: radius * self.scale,
@@ -152,7 +181,7 @@ impl Canvas {
         unsafe {
             self.target.DrawRoundedRectangle(
                 &shape,
-                self.paint(rgb),
+                self.paint_alpha(rgb, alpha),
                 width * self.scale,
                 None::<&ID2D1StrokeStyle>,
             )
@@ -200,7 +229,21 @@ impl Canvas {
         align: Align,
         rgb: u32,
     ) {
-        self.text_in("Segoe UI", text, area, size, weight, align, rgb);
+        self.text_in("Segoe UI", text, area, size, weight, align, rgb, false);
+    }
+
+    /// Single-line text with the native DirectWrite ellipsis when it exceeds its box.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_ellipsis(
+        &self,
+        text: &str,
+        area: (f32, f32, f32, f32),
+        size: f32,
+        weight: i32,
+        align: Align,
+        rgb: u32,
+    ) {
+        self.text_in("Segoe UI", text, area, size, weight, align, rgb, true);
     }
 
     /// One Segoe Fluent Icons glyph (Windows 11), centered in its box.
@@ -214,6 +257,7 @@ impl Canvas {
             400,
             Align::Center,
             rgb,
+            false,
         );
     }
 
@@ -227,6 +271,7 @@ impl Canvas {
         weight: i32,
         align: Align,
         rgb: u32,
+        ellipsis: bool,
     ) {
         let family = win::wide(family);
         let locale = win::wide("");
@@ -255,7 +300,10 @@ impl Canvas {
                 granularity: 1, // CHARACTER
                 ..Default::default()
             };
-            let _ = format.SetTrimming(&trimming, None::<&IDWriteInlineObject>);
+            let sign = ellipsis
+                .then(|| self.dwrite.CreateEllipsisTrimmingSign(&format).ok())
+                .flatten();
+            let _ = format.SetTrimming(&trimming, sign.as_ref());
             let text: Vec<u16> = text.encode_utf16().collect();
             self.target.DrawText(
                 text.as_ptr(),
@@ -554,6 +602,11 @@ unsafe extern "system" fn surface_proc(
             forward(window, message, l as u32 as i64);
             0
         }
+        0x0215 => {
+            // WM_CAPTURECHANGED: Explorer can take capture before the tile sees a release.
+            forward(window, message, 0);
+            0
+        }
         0x020A => {
             // WM_MOUSEWHEEL: the delta is the high word of wParam
             forward(
@@ -563,8 +616,12 @@ unsafe extern "system" fn surface_proc(
             );
             0
         }
-        0x0102 => {
-            // WM_CHAR, sent when the folder search explicitly receives keyboard focus.
+        0x0100 | 0x0102 => {
+            // WM_KEYDOWN (Escape) and WM_CHAR while folder search has keyboard focus.
+            // A held Escape repeats WM_KEYDOWN; one press must only clear the search once.
+            if message == 0x0100 && w == 0x1B && (l & (1 << 30)) != 0 {
+                return 0;
+            }
             forward(window, message, w as i64);
             0
         }
@@ -587,7 +644,7 @@ pub fn unpack(l: LPARAM) -> (u32, i32, i32) {
     if message == 0x020A {
         return (message, low as u16 as i16 as i32, 0);
     }
-    if message == 0x0102 {
+    if matches!(message, 0x0100 | 0x0102) {
         return (message, low as i32, 0);
     }
     (
@@ -610,5 +667,6 @@ mod tests {
             unpack(pack(0x020A, (-120i16) as u16 as i64)),
             (0x020A, -120, 0)
         );
+        assert_eq!(unpack(pack(0x0100, 0x1B)), (0x0100, 0x1B, 0));
     }
 }

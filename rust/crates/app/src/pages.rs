@@ -46,13 +46,14 @@ pub fn title(lang: Language) -> String {
     )
 }
 
-const PAGES: [(&str, &str, &str); 14] = [
+const PAGES: [(&str, &str, &str); 15] = [
     ("Welcome", "Willkommen", "Willkomme"),
     ("Appearance", "Aussehen", "Uussehe"),
     ("Behavior", "Verhalten", "Verhalte"),
     ("Animations", "Animationen", "Animatione"),
     ("Clock and media", "Uhr und Medien", "Uhr und Medie"),
     ("Apps", "Apps", "Apps"),
+    ("App folders", "App-Ordner", "App-Ordner"),
     ("Taskbar items", "Elemente", "Elemänt"),
     ("Right area", "Rechter Bereich", "Rächte Bereich"),
     ("Profiles", "Profile", "Profil"),
@@ -65,6 +66,10 @@ const PAGES: [(&str, &str, &str); 14] = [
 
 pub const APPEARANCE: usize = 1;
 
+pub fn count() -> usize {
+    PAGES.len()
+}
+
 pub fn names(lang: Language) -> Vec<String> {
     PAGES
         .iter()
@@ -73,6 +78,10 @@ pub fn names(lang: Language) -> Vec<String> {
 }
 
 pub fn build(page: usize, lang: Language) -> Vec<Row> {
+    build_with_mode(page, lang, false)
+}
+
+fn build_with_mode(page: usize, lang: Language, search_mode: bool) -> Vec<Row> {
     ENGINE.with_borrow(|e| {
         let Some(e) = e.as_ref() else {
             return Vec::new();
@@ -83,7 +92,11 @@ pub fn build(page: usize, lang: Language) -> Vec<Row> {
                 .map(|&(en, de, ch)| tr(lang, en, de, ch))
                 .unwrap_or_default(),
         )];
-        let p = Page { e, lang };
+        let p = Page {
+            e,
+            lang,
+            search_mode,
+        };
         rows.extend(match page {
             0 => p.welcome(),
             1 => p.appearance(),
@@ -91,17 +104,69 @@ pub fn build(page: usize, lang: Language) -> Vec<Row> {
             3 => p.animations(),
             4 => p.clock(),
             5 => p.apps(),
-            6 => p.items(),
-            7 => p.right_area(),
-            8 => p.profiles(),
-            9 => p.scenes(),
-            10 => p.monitors(),
-            11 => p.workspaces(),
-            12 => p.actions(),
+            6 => p.folders(),
+            7 => p.items(),
+            8 => p.right_area(),
+            9 => p.profiles(),
+            10 => p.scenes(),
+            11 => p.monitors(),
+            12 => p.workspaces(),
+            13 => p.actions(),
             _ => p.updates(),
         });
         rows
     })
+}
+
+/// A lazy search index of labels and help text, built only when the user searches.
+pub fn search_text(page: usize, lang: Language) -> String {
+    let mut parts = Vec::new();
+    for row in build_with_mode(page, lang, true) {
+        match row {
+            Row::Header(text) | Row::Section(text) | Row::Hint(text) | Row::ChoiceHint(text) => {
+                parts.push(text)
+            }
+            Row::Check { label, .. } | Row::Field { label, .. } => parts.push(label),
+            Row::Choice { label, lists, .. } => {
+                parts.push(label);
+                for (options, _, _) in lists {
+                    parts.extend(options);
+                }
+            }
+            Row::Buttons(buttons) => parts.extend(buttons.into_iter().map(|(label, _)| label)),
+            Row::Item { label, buttons } => {
+                parts.push(label);
+                parts.extend(buttons.into_iter().map(|(label, _)| label));
+            }
+        }
+    }
+    // Include only names already stored by winBar. Enumerating all Windows time zones or
+    // connected displays here would make the first search keystroke block the UI thread.
+    ENGINE.with_borrow(|engine| {
+        if let Some(engine) = engine.as_ref() {
+            let settings = &engine.store.settings;
+            match page {
+                4 => {
+                    parts.extend(settings.secondary_time_zone.iter().cloned());
+                    parts.extend(settings.world_time_zones.iter().cloned());
+                    parts.extend(
+                        settings
+                            .monitor_layouts
+                            .iter()
+                            .filter_map(|layout| layout.secondary_time_zone.clone()),
+                    );
+                }
+                11 => parts.extend(
+                    settings
+                        .monitor_layouts
+                        .iter()
+                        .map(|layout| layout.device_name.clone()),
+                ),
+                _ => {}
+            }
+        }
+    });
+    parts.join(" ").to_lowercase()
 }
 
 /// Changes settings, saves and lets the engine apply them.
@@ -567,6 +632,24 @@ thread_local! {
 struct Page<'a> {
     e: &'a Engine,
     lang: Language,
+    /// Search reads settings and labels only; it must not enumerate windows or the time-zone catalog.
+    search_mode: bool,
+}
+
+/// A search result needs its setting label, not a live system value. Keep external reads out of
+/// the first keystroke, which builds the index on the settings window's UI thread.
+fn live_value<T>(search_mode: bool, search_value: T, read: impl FnOnce() -> T) -> T {
+    if search_mode { search_value } else { read() }
+}
+
+fn language_option_index(setting: &str) -> usize {
+    match setting.trim() {
+        "Deutsch" | "German" => 1,
+        "Schwiizerdütsch" | "Swiss German" => 2,
+        "简体中文" | "Chinese (Simplified)" | "zh-CN" => 3,
+        "System" => 4,
+        _ => 0,
+    }
 }
 
 impl Page<'_> {
@@ -881,6 +964,7 @@ impl Page<'_> {
 
     fn behavior(&self) -> Vec<Row> {
         let s = &self.e.store.settings;
+        let index = language_option_index(&s.language);
         let languages = [
             "English",
             "Deutsch",
@@ -888,10 +972,6 @@ impl Page<'_> {
             "简体中文",
             "System",
         ];
-        let index = languages
-            .iter()
-            .position(|l| *l == s.language.trim())
-            .unwrap_or(0);
         vec![
             choice(
                 self.l("Language", "Sprache", "Spraach"),
@@ -914,7 +994,7 @@ impl Page<'_> {
             Row::Section(self.l("Visibility", "Sichtbarkeit", "Sichtbarkeit")),
             check(
                 self.l("Automatically hide the taskbar", "Taskleiste automatisch ausblenden", "Taskleischte automatisch usblände"),
-                win::taskbar_auto_hides(),
+                live_value(self.search_mode, false, win::taskbar_auto_hides),
                 act(|shell, on| {
                     win::set_taskbar_auto_hide(on != 0);
                     crate::change_settings(shell, |_| {});
@@ -947,7 +1027,9 @@ impl Page<'_> {
             )),
             check(
                 self.l("Start with Windows (in the tray)", "Mit Windows starten (im Tray)", "Mit Windows starte (im Tray)"),
-                win::user_value_exists(crate::RUN_KEY, crate::RUN_VALUE),
+                live_value(self.search_mode, false, || {
+                    win::user_value_exists(crate::RUN_KEY, crate::RUN_VALUE)
+                }),
                 act(|shell, _| crate::run_command(shell, crate::MENU_AUTOSTART)),
             ),
             Row::Hint(self.l(
@@ -1018,7 +1100,11 @@ impl Page<'_> {
 
     fn clock(&self) -> Vec<Row> {
         let s = &self.e.store.settings;
-        let zones = crate::clock::zone_ids();
+        let zones = if self.search_mode {
+            Vec::new()
+        } else {
+            crate::clock::zone_ids()
+        };
         let mut options = vec![self.l("None", "Keine", "Keini")];
         options.extend(zones.iter().cloned());
         let zone_index = |id: Option<&str>| {
@@ -1220,7 +1306,15 @@ impl Page<'_> {
             self.e.presentation,
             act(|shell, _| crate::toggle_presentation(shell)),
         ));
-        let paths = app_paths(self.e);
+        let paths = if self.search_mode {
+            s.hidden_programs
+                .iter()
+                .chain(&s.presentation_hidden_programs)
+                .cloned()
+                .collect()
+        } else {
+            app_paths(self.e)
+        };
         let listed =
             |list: &[String], path: &str| list.iter().any(|p| p.eq_ignore_ascii_case(path));
         rows.push(Row::Section(self.l(
@@ -1242,9 +1336,34 @@ impl Page<'_> {
         )));
 
         rows.push(Row::Section(self.l(
-            "App folders",
-            "App-Ordner",
-            "App-Ordner",
+            "Hidden app buttons",
+            "Ausgeblendete App-Symbole",
+            "Usblendeti App-Symbol",
+        )));
+        rows.extend(paths.iter().map(|path| {
+            check(
+                format!("{}  ({path})", file_name(path)),
+                listed(&s.hidden_programs, path),
+                toggle_path("HiddenPrograms", path.clone()),
+            )
+        }));
+        rows.push(Row::Hint(self.l(
+            "These apps keep running, but their taskbar buttons disappear. Uncheck an app here to restore its button.",
+            "Diese Apps laufen weiter, aber ihre Taskleisten-Buttons verschwinden. Entferne hier das Häkchen, um einen Button zurückzubringen.",
+            "Die Apps laufed wiiter, aber ihri Taskleischte-Chnöpf verschwindered. Nimm da s Häkli wäg, demit en Chnopf wieder chunnt.",
+        )));
+        rows
+    }
+
+    fn folders(&self) -> Vec<Row> {
+        let s = &self.e.store.settings;
+        let lang = self.lang;
+        let stacks = &s.app_stacks;
+        let mut rows = Vec::new();
+        rows.push(Row::Hint(self.l(
+            "Drag one taskbar app onto another to create a folder. Up to 4 folders with 12 apps each.",
+            "Ziehe eine Taskleisten-App auf eine andere, um einen Ordner zu erstellen. Bis zu 4 Ordner mit je 12 Apps.",
+            "Zieh e Taskleischte-App uf en anderi, zum en Ordner z mache. Bis zu 4 Ordner mit je 12 Apps.",
         )));
         rows.push(check(
             self.l(
@@ -1261,20 +1380,15 @@ impl Page<'_> {
                 })
             }),
         ));
-        rows.push(Row::Hint(self.l(
-            "Drag one taskbar app onto another to create a folder. Hover the folder to open it; Alt reveals its taskbar buttons. Right-click an app in an open folder to remove it.",
-            "Ziehe eine Taskbar-App auf eine andere, um einen Ordner zu erstellen. Hover öffnet ihn; Alt zeigt die Taskbar-Buttons. Rechtsklick auf eine App im offenen Ordner entfernt sie.",
-            "Zieh e Taskbar-App uf en anderi, zum en Ordner z mache. Hover macht ihn uf; Alt zeigt d Taskbar-Buttons. Rächtsklick uf e App im offene Ordner nimmt sie use.",
-        )));
         let keys: Vec<String> = std::iter::once(self.l("No shortcut", "Kein Kürzel", "Kei Kürzel"))
             .chain((1..=12).map(|n| format!("{}+F{n}", modifier_text(3, lang))))
             .collect();
         for group in &stacks.groups {
             let id = group.id.clone();
+            rows.push(Row::Section(group.name.clone()));
             rows.push(Row::Item {
                 label: format!(
-                    "{} · {} {}",
-                    group.name,
+                    "{} {}",
                     group.members.len().max(group.count.max(0) as usize),
                     self.l("apps", "Apps", "Apps")
                 ),
@@ -1463,23 +1577,6 @@ impl Page<'_> {
             chord_text(s.shortcuts[1], lang)
         )));
 
-        rows.push(Row::Section(self.l(
-            "Hidden app buttons",
-            "Ausgeblendete App-Symbole",
-            "Usblendeti App-Symbol",
-        )));
-        rows.extend(paths.iter().map(|path| {
-            check(
-                format!("{}  ({path})", file_name(path)),
-                listed(&s.hidden_programs, path),
-                toggle_path("HiddenPrograms", path.clone()),
-            )
-        }));
-        rows.push(Row::Hint(self.l(
-            "These apps keep running, but their taskbar buttons disappear. Uncheck an app here to restore its button.",
-            "Diese Apps laufen weiter, aber ihre Taskleisten-Buttons verschwinden. Entferne hier das Häkchen, um einen Button zurückzubringen.",
-            "Die Apps laufed wiiter, aber ihri Taskleischte-Chnöpf verschwindered. Nimm da s Häkli wäg, demit en Chnopf wieder chunnt.",
-        )));
         rows
     }
 
@@ -1585,7 +1682,9 @@ impl Page<'_> {
             }
             let (en, de, ch) = labels.get(i).copied().unwrap_or((name, name, name));
             let label = tr(lang, en, de, ch);
-            let value = win::user_dword(key, name).unwrap_or(default);
+            let value = live_value(self.search_mode, default, || {
+                win::user_dword(key, name).unwrap_or(default)
+            });
             let write = act(move |shell, v| {
                 win::set_user_dword(key, name, v as u32);
                 win::notify_tray_settings();
@@ -1985,6 +2084,36 @@ impl Page<'_> {
     }
 
     fn monitors(&self) -> Vec<Row> {
+        if self.search_mode {
+            return vec![
+                Row::Hint(self.l(
+                    "Give a display its own look, clock, right area, pinned apps or app folders. Everything not turned on here follows the main settings.",
+                    "Gib einem Bildschirm einen eigenen Look, eine eigene Uhr, rechten Bereich, angeheftete Apps oder App-Ordner. Alles andere folgt den Haupteinstellungen.",
+                    "Gib eme Bildschirm en eigete Look, en eigeti Uhr, rächte Bereich, aagheftete Apps oder App-Ordner. Alles anderi folgt de Hauptiistellige.",
+                )),
+                Row::Hint(self.l(
+                    "Own look on this display",
+                    "Eigener Look auf diesem Bildschirm",
+                    "Eigete Look uf dem Bildschirm",
+                )),
+                Row::Hint(self.l("Own clock", "Eigene Uhr", "Eigeti Uhr")),
+                Row::Hint(self.l(
+                    "Own right area",
+                    "Eigener rechter Bereich",
+                    "Eigete rächte Bereich",
+                )),
+                Row::Hint(self.l(
+                    "Own rule for pinned apps",
+                    "Eigene Regel für angeheftete Apps",
+                    "Eigeti Regle für aagheftete Apps",
+                )),
+                Row::Hint(self.l(
+                    "Choose the app folders on this display",
+                    "App-Ordner für diesen Bildschirm wählen",
+                    "App-Ordner für dä Bildschirm uswähle",
+                )),
+            ];
+        }
         let s = &self.e.store.settings;
         let lang = self.lang;
         let mut rows = vec![Row::Hint(self.l(
@@ -2426,7 +2555,9 @@ impl Page<'_> {
             .value("AutoUpdates")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        let status = crate::update::status(lang);
+        let status = live_value(self.search_mode, String::new(), || {
+            crate::update::status(lang)
+        });
         let mut rows = vec![
             Row::Hint(format!(
                 "winBar {} · {}",
@@ -2467,7 +2598,7 @@ impl Page<'_> {
             ),
             act(move |_, _| crate::update::check(true, lang)),
         )];
-        if let Some(version) = crate::update::ready() {
+        if let Some(version) = live_value(self.search_mode, None, crate::update::ready) {
             buttons.insert(
                 0,
                 (
@@ -2523,6 +2654,34 @@ impl Page<'_> {
     fn companion_rows(&self, rows: &mut Vec<Row>, app: &'static Companion) {
         let lang = self.lang;
         let name = app.name;
+        if self.search_mode {
+            // Index both possible actions without probing the install directory or status locks.
+            rows.push(Row::Hint(self.l_dynamic(
+                &format!("Install {name}…"),
+                &format!("{name} installieren…"),
+                &format!("{name} installiere…"),
+                &format!("安装 {name}…"),
+            )));
+            rows.push(Row::Hint(self.l_dynamic(
+                &format!("Open {name}"),
+                &format!("{name} öffnen"),
+                &format!("{name} öffne"),
+                &format!("打开 {name}"),
+            )));
+            if !app.self_updating {
+                rows.push(Row::Hint(self.l(
+                    "Check for update…",
+                    "Nach Update suchen…",
+                    "Nach Update sueche…",
+                )));
+            }
+            rows.push(Row::Hint(self.l(
+                "View on GitHub",
+                "Auf GitHub ansehen",
+                "Uf GitHub aaluege",
+            )));
+            return;
+        }
         let installed = app.is_installed();
         let status = app.status(lang);
         let dir = app.install_directory().display().to_string();
@@ -2959,5 +3118,39 @@ fn reset_all(shell: HWND, lang: Language) {
     let Some(kept) = kept else { return };
     if std::fs::write(&path, Value::Object(kept).to_string()).is_ok() {
         crate::run_command(shell, crate::MENU_RELOAD);
+    }
+}
+
+#[cfg(test)]
+mod search_mode_tests {
+    use super::{language_option_index, live_value};
+    use std::cell::Cell;
+
+    #[test]
+    fn search_index_skips_live_reads() {
+        let calls = Cell::new(0);
+        let read = || {
+            calls.set(calls.get() + 1);
+            42
+        };
+        assert_eq!(live_value(true, 7, read), 7);
+        assert_eq!(calls.get(), 0);
+        assert_eq!(live_value(false, 7, read), 42);
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn language_picker_marks_legacy_aliases_correctly() {
+        for value in ["Deutsch", "German"] {
+            assert_eq!(language_option_index(value), 1);
+        }
+        for value in ["Schwiizerdütsch", "Swiss German"] {
+            assert_eq!(language_option_index(value), 2);
+        }
+        for value in ["简体中文", "Chinese (Simplified)", "zh-CN"] {
+            assert_eq!(language_option_index(value), 3);
+        }
+        assert_eq!(language_option_index("System"), 4);
+        assert_eq!(language_option_index("unknown"), 0);
     }
 }

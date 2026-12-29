@@ -1,7 +1,7 @@
 //! The settings window: a page list on the left and
 //! native controls on the right, so keyboard navigation and screen readers work as in any Windows
-//! dialog. It has a navy sidebar, white section cards,
-//! switches for checkboxes and rounded buttons. A page is rebuilt from `pages::build` after every change, which keeps enabled states,
+//! dialog. A quiet sidebar, soft cards, switches and rounded buttons give every page a consistent
+//! hierarchy. A page is rebuilt from `pages::build` after every change, which keeps enabled states,
 //! lists and texts current without per-control bookkeeping. Nothing here runs while it is closed.
 
 use crate::bindings::*;
@@ -24,7 +24,7 @@ pub enum Row {
     Header(String),
     Section(String),
     Hint(String),
-    /// Helper text aligned under the dropdown it explains.
+    /// Helper text below the dropdown it explains.
     ChoiceHint(String),
     Check {
         label: String,
@@ -62,6 +62,7 @@ pub fn choice(label: String, options: Vec<String>, index: usize, enabled: bool, 
 const WM_ACT: u32 = 0x8000 + 60;
 const WM_REBUILD: u32 = 0x8000 + 61;
 const ID_LIST: usize = 10;
+const ID_SEARCH: usize = 11;
 const FIRST_ID: usize = 1000;
 const MAIN_CLASS: &str = "winBar.Settings";
 const HOST_CLASS: &str = "winBar.SettingsPage";
@@ -74,34 +75,78 @@ const WS_VSCROLL: u32 = 0x0020_0000;
 const WS_CLIPCHILDREN: u32 = 0x0200_0000;
 const SWP_MOVE_ONLY: u32 = 0x0004 | 0x0010; // NOZORDER | NOACTIVATE
 
-// The C# palette (Ui.cs), as 0xRRGGBB.
-const SIDEBAR: u32 = 0x0E1628;
-const SIDEBAR_ACTIVE: u32 = 0x223358;
-const SIDEBAR_TEXT: u32 = 0xA8B6CF;
-const SIDEBAR_ACCENT: u32 = 0x76A0FF;
-const BACKGROUND: u32 = 0xF3F5FA;
+// Neutral surfaces and one cool accent keep the many controls calm. Values are 0xRRGGBB.
+const SIDEBAR: u32 = 0x16202C;
+const SIDEBAR_ACTIVE: u32 = 0x2A3A4D;
+const SIDEBAR_TEXT: u32 = 0xC0CDDC;
+const SIDEBAR_ACCENT: u32 = 0x9CC8F2;
+const BACKGROUND: u32 = 0xF5F7FA;
 const CARD: u32 = 0xFFFFFF;
-const CARD_BORDER: u32 = 0xE2E7F0;
-const INK: u32 = 0x162033;
-const MUTED: u32 = 0x68748A;
-const ACCENT: u32 = 0x3468F0;
-const CONTROL: u32 = 0xF1F4F9;
-const CONTROL_BORDER: u32 = 0xD6DDE9;
-const TRACK_OFF: u32 = 0xCBD3E1;
-const DISABLED: u32 = 0xACB5C4;
+const CARD_BORDER: u32 = 0xE3E9F0;
+const INK: u32 = 0x1B2939;
+const MUTED: u32 = 0x617184;
+const ACCENT: u32 = 0x4777AD;
+const CONTROL: u32 = 0xF5F8FB;
+const CONTROL_BORDER: u32 = 0xD9E2EC;
+const TRACK_OFF: u32 = 0xCAD4DF;
+const DISABLED: u32 = 0x9AA8B8;
 
 /// Sidebar width and the logo area above the page list, in logical pixels.
 const SIDE: i32 = 248;
 const BRAND: i32 = 96;
 
+fn sidebar_width(client_width: i32, dpi: i32) -> i32 {
+    (SIDE * dpi / 96).min(client_width.max(0) / 3)
+}
+
+/// Keep the entire frame on the selected display. Page content scrolls inside the frame.
+fn fit_rect_to_work(rect: win::Rect, work: win::Rect) -> win::Rect {
+    if work.width() <= 0 || work.height() <= 0 {
+        return rect;
+    }
+    let width = rect.width().max(1).min(work.width());
+    let height = rect.height().max(1).min(work.height());
+    let left = rect.left.clamp(work.left, work.right - width);
+    let top = rect.top.clamp(work.top, work.bottom - height);
+    win::Rect {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    }
+}
+
+fn min_track_size(dpi: i32, work: Option<win::Rect>) -> (i32, i32) {
+    let (width, height) = (740 * dpi / 96, 500 * dpi / 96);
+    work.filter(|work| work.width() > 0 && work.height() > 0)
+        .map_or((width, height), |work| {
+            (width.min(work.width()), height.min(work.height()))
+        })
+}
+
+/// The DPI message's suggested rectangle can already be on another display.
+fn work_for_rect(window: HWND, rect: win::Rect) -> Option<win::Rect> {
+    let target = win::screens()
+        .into_iter()
+        .map(|screen| {
+            let overlap = rect.intersect(&screen.bounds);
+            (screen.work, overlap.width() * overlap.height())
+        })
+        .max_by_key(|(_, area)| *area)
+        .filter(|(_, area)| *area > 0)
+        .map(|(work, _)| work);
+    target.or_else(|| win::screen_of(window).map(|screen| screen.work))
+}
+
 /// Segoe Fluent Icons glyph for each page, in `pages::names` order.
-const GLYPHS: [char; 14] = [
+const GLYPHS: [char; 15] = [
     '\u{E80F}', // Welcome: home
     '\u{E790}', // Appearance: color
     '\u{E713}', // Behavior: settings
     '\u{E895}', // Animations
     '\u{E823}', // Clock and media
     '\u{E71D}', // Apps
+    '\u{E8B7}', // App folders
     '\u{E7C4}', // Taskbar items
     '\u{E701}', // Right area
     '\u{E77B}', // Profiles
@@ -185,8 +230,12 @@ struct Placed {
 struct Ui {
     window: HWND,
     list: HWND,
+    search: HWND,
+    empty_search: HWND,
     host: HWND,
     page: usize,
+    nav_pages: Vec<usize>,
+    search_index: Vec<String>,
     scroll: i32,
     content: i32,
     dpi: i32,
@@ -254,13 +303,14 @@ pub fn clear_field(key: &str) {
 
 /// Shows another page of the open window.
 pub fn show_page(page: usize) {
-    let list = with_ui(|ui| {
+    let search = with_ui(|ui| {
         ui.page = page;
         ui.scroll = 0;
-        ui.list
+        ui.search
     });
-    if let Some(list) = list {
-        unsafe { SendMessageW(list, 0x0186, page, 0) }; // LB_SETCURSEL
+    if let Some(search) = search {
+        set_text(search, "");
+        fill_list();
         rebuild();
     }
 }
@@ -374,19 +424,49 @@ pub fn open(page: Option<usize>) {
             let value = colorref(rgb);
             let _ = DwmSetWindowAttribute(window, attribute, &value as *const u32 as LPCVOID, 4);
         }
+        let edit_class = win::wide("EDIT");
+        let search = CreateWindowExW(
+            0,
+            PCWSTR(edit_class.as_ptr()),
+            PCWSTR(empty.as_ptr()),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | 0x80, // ES_AUTOHSCROLL
+            0,
+            0,
+            0,
+            0,
+            window,
+            ID_SEARCH as HMENU,
+            instance(),
+            core::ptr::null_mut(),
+        );
         let list = CreateWindowExW(
             0,
             PCWSTR(listbox.as_ptr()),
             PCWSTR(empty.as_ptr()),
-            // LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT: drawn in
-            // WM_DRAWITEM, while screen readers still read the page names.
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | 0x1 | 0x10 | 0x40 | 0x100,
+            // LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT |
+            // LBS_WANTKEYBOARDINPUT: drawn in WM_DRAWITEM, with Enter routed to the parent.
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | 0x1 | 0x10 | 0x40 | 0x100 | 0x400,
             0,
             0,
             0,
             0,
             window,
             ID_LIST as HMENU,
+            instance(),
+            core::ptr::null_mut(),
+        );
+        let static_class = win::wide("STATIC");
+        let empty_search = CreateWindowExW(
+            0,
+            PCWSTR(static_class.as_ptr()),
+            PCWSTR(empty.as_ptr()),
+            WS_CHILD | 0x80, // SS_NOPREFIX; shown only when the search has no matches
+            0,
+            0,
+            0,
+            0,
+            window,
+            core::ptr::null_mut(),
             instance(),
             core::ptr::null_mut(),
         );
@@ -406,12 +486,17 @@ pub fn open(page: Option<usize>) {
         );
         let dark = win::wide("DarkMode_Explorer");
         let _ = SetWindowTheme(list, PCWSTR(dark.as_ptr()), PCWSTR::null()); // dark scroll bar
+        let _ = SetWindowTheme(search, PCWSTR(dark.as_ptr()), PCWSTR::null()); // readable cue text
         let page = page.unwrap_or(1);
         let state = Ui {
             window,
             list,
+            search,
+            empty_search,
             host,
             page,
+            nav_pages: Vec::new(),
+            search_index: Vec::new(),
             scroll: 0,
             content: 0,
             dpi,
@@ -430,14 +515,32 @@ pub fn open(page: Option<usize>) {
         WINDOW.set(window);
         fill_list();
         let scale = |v: i32| v * dpi / 96;
+        let current = win::window_rect(window).unwrap_or_default();
+        let desired = (scale(960), scale(700));
+        let work = win::screen_of(window).map(|screen| screen.work);
+        let rect = work.map(|work| {
+            fit_rect_to_work(
+                win::Rect {
+                    left: current.left,
+                    top: current.top,
+                    right: current.left + desired.0,
+                    bottom: current.top + desired.1,
+                },
+                work,
+            )
+        });
         let _ = SetWindowPos(
             window,
             core::ptr::null_mut(),
-            0,
-            0,
-            scale(960),
-            scale(700),
-            0x0002 | 0x0004, // SWP_NOMOVE | SWP_NOZORDER
+            rect.map_or(0, |rect| rect.left),
+            rect.map_or(0, |rect| rect.top),
+            rect.map_or(desired.0, |rect| rect.width()),
+            rect.map_or(desired.1, |rect| rect.height()),
+            if rect.is_some() {
+                SWP_MOVE_ONLY
+            } else {
+                0x0002 | 0x0004 // SWP_NOMOVE | SWP_NOZORDER
+            },
         );
         resize_children(window);
         rebuild();
@@ -448,7 +551,7 @@ pub fn open(page: Option<usize>) {
 }
 
 fn fonts(dpi: i32) -> [HFONT; 3] {
-    let face = win::wide("Segoe UI");
+    let face = win::wide("Segoe UI Variable");
     let font = |tenths: i32, weight: i32| unsafe {
         CreateFontW(
             -(tenths * dpi / 720),
@@ -467,8 +570,8 @@ fn fonts(dpi: i32) -> [HFONT; 3] {
             PCWSTR(face.as_ptr()),
         )
     };
-    // Body, section title and page title sizes of the C# window.
-    [font(90, 400), font(115, 700), font(200, 700)]
+    // Body, section title and page title. Semibold headings read clearly without shouting.
+    [font(100, 400), font(112, 600), font(190, 600)]
 }
 
 fn set_font(window: HWND, font: HFONT) {
@@ -477,42 +580,136 @@ fn set_font(window: HWND, font: HFONT) {
 
 /// Page names and window title in the current language.
 fn fill_list() {
-    let Some((window, list, page, font, dpi)) =
-        with_ui(|ui| (ui.window, ui.list, ui.page, ui.fonts[0], ui.dpi))
-    else {
+    let Some((window, list, search, empty_search, page, font, dpi, mut index)) = with_ui(|ui| {
+        (
+            ui.window,
+            ui.list,
+            ui.search,
+            ui.empty_search,
+            ui.page,
+            ui.fonts[0],
+            ui.dpi,
+            ui.search_index.clone(),
+        )
+    }) else {
         return;
     };
     let lang = crate::current_language();
+    let search_text = text_of(search);
+    let query = search_text.trim();
+    if !query.is_empty() && index.is_empty() {
+        index = (0..pages::count())
+            .map(|page| pages::search_text(page, lang))
+            .collect();
+        with_ui(|ui| ui.search_index.clone_from(&index));
+    }
+    let nav_pages = matching_pages(&index, query, pages::count());
+    with_ui(|ui| ui.nav_pages.clone_from(&nav_pages));
     set_text(window, &pages::title(lang));
     set_font(list, font);
+    set_font(search, font);
+    set_font(empty_search, font);
+    set_text(
+        empty_search,
+        &pages::text(
+            lang,
+            "No settings found",
+            "Keine Einstellungen gefunden",
+            "Kei Iistellige gfunde",
+        ),
+    );
+    let cue = pages::text(
+        lang,
+        "Search settings",
+        "Einstellungen suchen",
+        "Iistellige sueche",
+    );
+    let cue = win::wide(&cue);
     unsafe {
+        SendMessageW(search, 0x1501, 0, cue.as_ptr() as LPARAM); // EM_SETCUEBANNER
         let _ = InvalidateRect(window, core::ptr::null(), true.into()); // the tagline under the logo
         SendMessageW(list, 0x0184, 0, 0); // LB_RESETCONTENT
-        // 38 px instead of the C# 45: winBar now has 14 pages, and they should fit without scrolling.
-        SendMessageW(list, 0x01A0, 0, (38 * dpi / 96) as LPARAM); // LB_SETITEMHEIGHT
-        for name in pages::names(lang) {
-            let name = win::wide(&name);
+        // Every page remains reachable by keyboard, even in a short window.
+        SendMessageW(list, 0x01A0, 0, (35 * dpi / 96) as LPARAM); // LB_SETITEMHEIGHT
+        let names = pages::names(lang);
+        for &page in &nav_pages {
+            let Some(name) = names.get(page) else {
+                continue;
+            };
+            let name = win::wide(name);
             SendMessageW(list, 0x0180, 0, name.as_ptr() as LPARAM); // LB_ADDSTRING
         }
-        SendMessageW(list, 0x0186, page, 0); // LB_SETCURSEL
+        let selected = selected_nav_index(&nav_pages, page);
+        SendMessageW(list, 0x0186, selected.unwrap_or(usize::MAX), 0); // LB_SETCURSEL
+        let _ = ShowWindow(
+            empty_search,
+            if !query.is_empty() && nav_pages.is_empty() {
+                5
+            } else {
+                0
+            },
+        );
     }
+}
+
+fn selected_nav_index(nav_pages: &[usize], page: usize) -> Option<usize> {
+    nav_pages.iter().position(|&shown| shown == page)
+}
+
+fn matching_pages(index: &[String], query: &str, count: usize) -> Vec<usize> {
+    let lowercase = query.to_lowercase();
+    let terms: Vec<&str> = lowercase.split_whitespace().collect();
+    (0..count)
+        .filter(|&page| {
+            terms.is_empty()
+                || index
+                    .get(page)
+                    .is_some_and(|text| terms.iter().all(|term| text.contains(term)))
+        })
+        .collect()
 }
 
 /// Rebuilds the page and the page list, after a language change.
 pub fn rebuild_all() {
+    if let Some(search) = with_ui(|ui| {
+        ui.search_index.clear();
+        ui.search
+    }) {
+        set_text(search, "");
+    }
     fill_list();
     rebuild();
 }
 
+/// Refresh an open window when Windows changes the language used by "System".
+pub fn sync_language() {
+    let lang = crate::current_language();
+    let changed = with_ui(|ui| text_of(ui.window) != pages::title(lang)).unwrap_or(false);
+    if changed {
+        rebuild_all();
+    }
+}
+
 fn resize_children(window: HWND) {
-    let Some((list, host, dpi)) = with_ui(|ui| (ui.list, ui.host, ui.dpi)) else {
+    let Some((list, search, empty_search, host, dpi)) =
+        with_ui(|ui| (ui.list, ui.search, ui.empty_search, ui.host, ui.dpi))
+    else {
         return;
     };
     let mut client = RECT::default();
     unsafe {
         let _ = GetClientRect(window, &mut client);
-        let side = SIDE * dpi / 96;
-        let (inset, brand) = (12 * dpi / 96, BRAND * dpi / 96);
+        let side = sidebar_width(client.right, dpi);
+        let (inset, brand) = (12 * dpi / 96, (BRAND + 52) * dpi / 96);
+        let _ = SetWindowPos(
+            search,
+            core::ptr::null_mut(),
+            44 * dpi / 96,
+            (BRAND + 13) * dpi / 96,
+            (side - 60 * dpi / 96).max(0),
+            23 * dpi / 96,
+            SWP_MOVE_ONLY,
+        );
         let _ = SetWindowPos(
             list,
             core::ptr::null_mut(),
@@ -522,10 +719,15 @@ fn resize_children(window: HWND) {
             (client.bottom - brand - inset).max(0),
             SWP_MOVE_ONLY,
         );
-        // From the top again after a resize, but keep the current page in view.
-        let selected = SendMessageW(list, 0x0188, 0, 0); // LB_GETCURSEL
-        SendMessageW(list, 0x0197, 0, 0); // LB_SETTOPINDEX
-        SendMessageW(list, 0x0186, selected as usize, 0); // LB_SETCURSEL
+        let _ = SetWindowPos(
+            empty_search,
+            core::ptr::null_mut(),
+            inset + 14 * dpi / 96,
+            brand + 14 * dpi / 96,
+            (side - 2 * inset - 28 * dpi / 96).max(0),
+            54 * dpi / 96,
+            SWP_MOVE_ONLY,
+        );
         let _ = SetWindowPos(
             host,
             core::ptr::null_mut(),
@@ -540,11 +742,17 @@ fn resize_children(window: HWND) {
 
 /// Builds the current page again from the settings.
 fn rebuild() {
-    let Some(page) = with_ui(|ui| ui.page) else {
+    let Some((page, search)) = with_ui(|ui| {
+        ui.search_index.clear();
+        (ui.page, ui.search)
+    }) else {
         return;
     };
     let rows = pages::build(page, crate::current_language());
     with_ui(|ui| ui.replace(rows));
+    if !text_of(search).trim().is_empty() {
+        fill_list();
+    }
 }
 
 impl Ui {
@@ -864,8 +1072,9 @@ impl Ui {
         for _ in 0..2 {
             let mut client = RECT::default();
             let _ = unsafe { GetClientRect(self.host, &mut client) };
-            let (outer, pad) = (self.px(20), self.px(20));
-            let card_width = (client.right - 2 * outer).max(self.px(240));
+            let outer = self.px(20).min(client.right.max(0) / 10);
+            let card_width = (client.right - 2 * outer).max(1);
+            let pad = self.px(20).min(card_width / 8);
             let mut y = self.px(16);
             let mut spots: Vec<(usize, i32, i32)> = Vec::new();
             let mut cards = Vec::new();
@@ -873,34 +1082,30 @@ impl Ui {
             for row in &self.rows {
                 if row.card && open.is_none() {
                     open = Some(y);
-                    y += self.px(14);
+                    y += self.px(16);
                 } else if !row.card
                     && let Some(top) = open.take()
                 {
-                    y += self.px(10);
+                    y += self.px(12);
                     cards.push((outer, top, card_width, y));
-                    y += self.px(4);
+                    y += self.px(6);
                 }
                 let (margin, width) = if row.card {
-                    (outer + pad, card_width - 2 * pad)
+                    (outer + pad, (card_width - 2 * pad).max(1))
                 } else {
-                    (outer + self.px(3), card_width - self.px(6))
+                    (outer + self.px(3), (card_width - self.px(6)).max(1))
                 };
                 let column = self.px(300).min(width / 2);
                 match row.shape {
                     Shape::Header | Shape::Section | Shape::Hint | Shape::ChoiceHint => {
                         let (font, before, after) = match row.shape {
                             Shape::Header => (2, 0, self.px(6)),
-                            Shape::Section => (1, self.px(22), self.px(12)),
+                            Shape::Section => (1, self.px(20), self.px(11)),
                             _ if row.card => (0, 0, self.px(8)),
                             _ => (0, 0, self.px(10)),
                         };
                         y += before;
-                        let (x, text_width) = if matches!(&row.shape, Shape::ChoiceHint) {
-                            (margin + width - column, column)
-                        } else {
-                            (margin, width)
-                        };
+                        let (x, text_width) = (margin, width);
                         let h = self.text_height(row.label, text_width, font);
                         self.place(row.label, x, y - self.scroll, text_width, h);
                         y += h + after;
@@ -915,15 +1120,42 @@ impl Ui {
                             .max(self.px(38));
                         self.place(window, margin, y - self.scroll, width, h);
                         spots.push((index, y, h));
-                        y += h;
+                        y += h + self.px(4);
                     }
                     Shape::Choice => {
                         let count = row.controls.len().max(1) as i32;
                         let gap = self.px(8);
-                        let each = (column - gap * (count - 1)) / count;
                         let label_width = width - column - self.px(16);
                         let lh = self.text_height(row.label, label_width, 0);
                         let field = self.px(32);
+                        if width < self.px(520) || lh > self.px(40) {
+                            // At narrow widths, put the label above full-width controls.
+                            let label_height = self.text_height(row.label, width, 0);
+                            self.place(row.label, margin, y - self.scroll, width, label_height);
+                            let control_y = y + label_height + self.px(8);
+                            let each = (width - gap * (count - 1)) / count;
+                            let mut x = margin;
+                            for &(index, _) in &row.controls {
+                                let control = &self.controls[index];
+                                let height = if control.kind == Kind::Combo {
+                                    self.px(320)
+                                } else {
+                                    self.px(28)
+                                };
+                                self.place(
+                                    control.window,
+                                    x,
+                                    control_y - self.scroll,
+                                    each,
+                                    height,
+                                );
+                                spots.push((index, y, label_height + self.px(8) + field));
+                                x += each + gap;
+                            }
+                            y = control_y + field + self.px(12);
+                            continue;
+                        }
+                        let each = (column - gap * (count - 1)) / count;
                         let h = lh.max(field) + self.px(10);
                         self.place(
                             row.label,
@@ -945,13 +1177,14 @@ impl Ui {
                             spots.push((index, y, h));
                             x += each + gap;
                         }
-                        y += h;
+                        y += h + self.px(4);
                     }
                     Shape::Buttons => {
                         let mut x = margin;
                         let h = self.px(34);
                         y += self.px(4);
                         for &(index, w) in &row.controls {
+                            let w = w.min(width);
                             if x > margin && x + w > margin + width {
                                 x = margin;
                                 y += h + self.px(8);
@@ -965,6 +1198,31 @@ impl Ui {
                     Shape::Item => {
                         let gap = self.px(8);
                         let buttons: i32 = row.controls.iter().map(|&(_, w)| w + gap).sum();
+                        if buttons + self.px(120) > width {
+                            // Long action labels stay visible instead of colliding with the item.
+                            let lh = self.text_height(row.label, width, 0);
+                            self.place(row.label, margin, y - self.scroll, width, lh);
+                            let bh = self.px(34);
+                            let mut x = margin;
+                            let mut button_y = y + lh + gap;
+                            for &(index, w) in &row.controls {
+                                if x > margin && x + w > margin + width {
+                                    x = margin;
+                                    button_y += bh + gap;
+                                }
+                                self.place(
+                                    self.controls[index].window,
+                                    x,
+                                    button_y - self.scroll,
+                                    w.min(width),
+                                    bh,
+                                );
+                                spots.push((index, button_y, bh));
+                                x += w + gap;
+                            }
+                            y = button_y + bh + self.px(10);
+                            continue;
+                        }
                         let label_width = (width - buttons - self.px(8)).max(self.px(80));
                         let lh = self.text_height(row.label, label_width, 0);
                         let bh = self.px(34);
@@ -988,12 +1246,12 @@ impl Ui {
                             spots.push((index, y, h));
                             x += w + gap;
                         }
-                        y += h;
+                        y += h + self.px(4);
                     }
                 }
             }
             if let Some(top) = open.take() {
-                y += self.px(10);
+                y += self.px(12);
                 cards.push((outer, top, card_width, y));
             }
             self.cards = cards;
@@ -1063,6 +1321,26 @@ fn guarded(f: impl FnOnce() -> Option<LRESULT>) -> Option<LRESULT> {
         .flatten()
 }
 
+fn activate_selected_page() -> bool {
+    let Some((list, nav_pages)) = with_ui(|ui| (ui.list, ui.nav_pages.clone())) else {
+        return false;
+    };
+    let item = unsafe { SendMessageW(list, 0x0188, 0, 0) }; // LB_GETCURSEL
+    let Some(page) = (item >= 0)
+        .then(|| nav_pages.get(item as usize).copied())
+        .flatten()
+        .or_else(|| nav_pages.first().copied())
+    else {
+        return false;
+    };
+    with_ui(|ui| {
+        ui.page = page;
+        ui.scroll = 0;
+    });
+    rebuild();
+    true
+}
+
 unsafe extern "system" fn main_proc(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     guarded(|| main_message(window, message, w, l))
         .unwrap_or_else(|| unsafe { DefWindowProcW(window, message, w, l) })
@@ -1085,61 +1363,98 @@ fn main_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRES
             }
         }
         0x0134 => return Some(brush(SIDEBAR) as LRESULT), // WM_CTLCOLORLISTBOX: below the entries
+        0x0133 => {
+            // WM_CTLCOLOREDIT: the search field uses the same dark surface as its rounded frame.
+            let dc = w as HDC;
+            unsafe {
+                let _ = SetBkMode(dc, 1);
+                let _ = SetTextColor(dc, colorref(0xFFFFFF));
+            }
+            return Some(brush(SIDEBAR_ACTIVE) as LRESULT);
+        }
+        0x0138 => {
+            // WM_CTLCOLORSTATIC: empty search message on the dark sidebar.
+            let dc = w as HDC;
+            unsafe {
+                let _ = SetBkMode(dc, 1);
+                let _ = SetTextColor(dc, colorref(SIDEBAR_TEXT));
+            }
+            return Some(brush(SIDEBAR) as LRESULT);
+        }
         0x0024 => {
             // WM_GETMINMAXINFO
             let dpi = unsafe { GetDpiForWindow(window) }.max(96) as i32;
             if let Some(info) = unsafe { (l as *mut MINMAXINFO).as_mut() } {
-                info.ptMinTrackSize.x = 740 * dpi / 96;
-                info.ptMinTrackSize.y = 500 * dpi / 96;
+                let work = win::screen_of(window).map(|screen| screen.work);
+                let (width, height) = min_track_size(dpi, work);
+                info.ptMinTrackSize.x = width;
+                info.ptMinTrackSize.y = height;
             }
             return Some(0);
         }
         0x02E0 => {
-            // WM_DPICHANGED: new fonts, the suggested size, then a fresh page.
+            // WM_DPICHANGED: keep the current search while scaling the frame and controls.
             let dpi = (w & 0xFFFF) as i32;
             let old = with_ui(|ui| {
                 ui.dpi = dpi;
                 std::mem::replace(&mut ui.fonts, fonts(dpi))
             });
             if let Some(r) = unsafe { (l as *const RECT).as_ref() } {
+                let suggested = win::Rect::from(*r);
+                let fitted = work_for_rect(window, suggested)
+                    .map(|work| fit_rect_to_work(suggested, work))
+                    .unwrap_or(suggested);
                 unsafe {
                     let _ = SetWindowPos(
                         window,
                         core::ptr::null_mut(),
-                        r.left,
-                        r.top,
-                        r.right - r.left,
-                        r.bottom - r.top,
-                        0x0004 | 0x0010,
+                        fitted.left,
+                        fitted.top,
+                        fitted.width(),
+                        fitted.height(),
+                        SWP_MOVE_ONLY,
                     );
                 }
             }
-            rebuild_all();
+            rebuild();
+            if with_ui(|ui| text_of(ui.search).trim().is_empty()).unwrap_or(false) {
+                fill_list();
+            }
             // Only now: the old page used these fonts until it was replaced.
             for font in old.into_iter().flatten() {
                 let _ = unsafe { DeleteObject(font as HGDIOBJ) };
             }
             return Some(0);
         }
+        0x002E => {
+            // WM_VKEYTOITEM: Enter opens the focused result; arrows retain listbox behavior.
+            if w & 0xFFFF == 0x0D && with_ui(|ui| ui.list == l as HWND).unwrap_or(false) {
+                activate_selected_page();
+                return Some(-2); // handled without moving the caret
+            }
+            return Some(-1); // let the listbox handle navigation keys
+        }
         0x0111 => {
             // WM_COMMAND
             let (id, code) = (w & 0xFFFF, (w >> 16) & 0xFFFF);
-            if id == ID_LIST && code == 1 {
+            if id == ID_SEARCH && code == 0x300 {
+                // EN_CHANGE: filter the sidebar; the visible page stays put until one is selected.
+                fill_list();
+            } else if id == ID_LIST && code == 1 {
                 // LBN_SELCHANGE
-                let list = with_ui(|ui| ui.list);
-                if let Some(list) = list {
-                    let page = unsafe { SendMessageW(list, 0x0188, 0, 0) }; // LB_GETCURSEL
-                    if page >= 0 {
-                        with_ui(|ui| {
-                            ui.page = page as usize;
-                            ui.scroll = 0;
-                        });
-                        rebuild();
-                    }
-                }
+                activate_selected_page();
+            } else if id == 1 && with_ui(|ui| unsafe { GetFocus() } == ui.list).unwrap_or(false) {
+                // IsDialogMessageW may translate Enter on the list to IDOK first.
+                activate_selected_page();
             } else if id == 2 {
-                // IDCANCEL: Esc
-                let _ = unsafe { DestroyWindow(window) };
+                // IDCANCEL: Esc clears a search first; a second Esc closes Settings.
+                let search = with_ui(|ui| ui.search);
+                if let Some(search) = search.filter(|search| !text_of(*search).is_empty()) {
+                    set_text(search, "");
+                    unsafe { SetFocus(search) };
+                } else {
+                    let _ = unsafe { DestroyWindow(window) };
+                }
             } else if id >= FIRST_ID {
                 // Enter on a focused button: the dialog keys report it here, the page acts on it.
                 if let Some(host) = with_ui(|ui| ui.host) {
@@ -1316,17 +1631,19 @@ fn scale_of(window: HWND) -> f32 {
     unsafe { GetDpiForWindow(window) }.max(96) as f32 / 96.0
 }
 
-/// The logo above the page list (SettingsShell.PaintBrand): a rounded mark holding a tiny frosted
-/// taskbar, the name and the tagline.
+/// A small taskbar mark and the search field share the same quiet sidebar surface.
 fn paint_brand(window: HWND) {
     let mut paint = PAINTSTRUCT::default();
     let dc = unsafe { BeginPaint(window, &mut paint) };
     let s = scale_of(window);
+    let mut client = RECT::default();
+    let _ = unsafe { GetClientRect(window, &mut client) };
+    let side = sidebar_width(client.right, (s * 96.0) as i32) as f32 / s;
     let area = RECT {
         left: 0,
         top: 0,
-        right: (SIDE as f32 * s) as i32,
-        bottom: (BRAND as f32 * s) as i32,
+        right: (side * s) as i32,
+        bottom: ((BRAND + 52) as f32 * s) as i32,
     };
     let tagline = pages::text(
         crate::current_language(),
@@ -1335,19 +1652,43 @@ fn paint_brand(window: HWND) {
         "Meh Rueh",
     );
     gfx::paint_dc(dc, area, s, |c| {
-        c.fill_rect((0.0, 0.0, SIDE as f32, BRAND as f32), SIDEBAR);
+        c.fill_rect((0.0, 0.0, side, (BRAND + 52) as f32), SIDEBAR);
         let (x, y, size) = (22.0, 28.0, 40.0);
-        // shortcut: one color between the C# gradient's ends (84,132,255 and 139,92,246).
-        c.fill_round((x, y, size, size), 11.0, 0x6E70FA);
+        c.fill_round((x, y, size, size), 11.0, SIDEBAR_ACTIVE);
+        c.outline_round(
+            (x + 0.5, y + 0.5, size - 1.0, size - 1.0),
+            11.0,
+            1.0,
+            0x52667C,
+        );
         let (bx, by) = (x + 7.0, y + size - 15.0);
-        c.fill_round((bx, by, size - 14.0, 8.0), 4.0, 0xE6E7FE);
+        c.fill_round((bx, by, size - 14.0, 8.0), 4.0, 0xE7F2FE);
         for i in 0..3 {
-            c.ellipse((bx + 7.0 + i as f32 * 6.0, by + 4.0), 2.0, 0x6070FF);
+            c.ellipse((bx + 7.0 + i as f32 * 6.0, by + 4.0), 2.0, ACCENT);
         }
-        let name = (x + size + 10.0, y - 6.0, 170.0, 28.0);
-        c.text("winBar", name, 20.0, 700, Align::Left, 0xFFFFFF);
-        let line = (x + size + 11.0, y + 20.0, 170.0, 18.0);
-        c.text(&tagline, line, 12.0, 400, Align::Left, SIDEBAR_TEXT);
+        let name = (x + size + 10.0, y - 6.0, (side - 84.0).max(0.0), 28.0);
+        c.text("winBar", name, 20.0, 600, Align::Left, 0xFFFFFF);
+        if side >= 205.0 {
+            let line = (x + size + 11.0, y + 20.0, side - 84.0, 18.0);
+            c.text(&tagline, line, 11.0, 400, Align::Left, SIDEBAR_TEXT);
+        }
+        c.fill_round(
+            (12.0, (BRAND + 6) as f32, (side - 24.0).max(0.0), 36.0),
+            10.0,
+            SIDEBAR_ACTIVE,
+        );
+        c.outline_round(
+            (12.5, (BRAND + 6) as f32 + 0.5, (side - 25.0).max(0.0), 35.0),
+            10.0,
+            1.0,
+            0x42566C,
+        );
+        c.glyph(
+            '\u{E721}',
+            (19.0, (BRAND + 8) as f32, 22.0, 30.0),
+            14.0,
+            SIDEBAR_TEXT,
+        );
     });
     let _ = unsafe { EndPaint(window, &paint) };
 }
@@ -1358,29 +1699,78 @@ fn draw_nav(item: &DRAWITEMSTRUCT) {
     let r = item.rcItem;
     let (w, h) = ((r.right - r.left) as f32 / s, (r.bottom - r.top) as f32 / s);
     let index = item.itemID as usize;
-    let name = pages::names(crate::current_language())
+    let (page, active_page, searching) = with_ui(|ui| {
+        (
+            ui.nav_pages.get(index).copied(),
+            ui.page,
+            !text_of(ui.search).trim().is_empty(),
+        )
+    })
+    .unwrap_or((None, usize::MAX, false));
+    let lang = crate::current_language();
+    let group = if searching {
+        None
+    } else {
+        match page {
+            Some(1) => Some(pages::text(
+                lang,
+                "Look and feel",
+                "Look und Gefühl",
+                "Look und Gfühl",
+            )),
+            Some(5) => Some(pages::text(lang, "Taskbar", "Taskleiste", "Taskleischte")),
+            Some(9) => Some(pages::text(lang, "Layouts", "Layouts", "Layouts")),
+            Some(13) => Some(pages::text(lang, "System", "System", "System")),
+            _ => None,
+        }
+    };
+    let name = pages::names(lang)
         .into_iter()
-        .nth(index);
+        .nth(page.unwrap_or(usize::MAX));
     let selected = item.itemState & 0x1 != 0; // ODS_SELECTED
+    let active = page == Some(active_page);
     // ODS_FOCUS without ODS_NOFOCUSRECT: a ring only while keyboard cues show.
     let focus = item.itemState & 0x10 != 0 && item.itemState & 0x200 == 0;
     gfx::paint_dc(item.hDC, r, s, |c| {
         c.fill_rect((0.0, 0.0, w, h), SIDEBAR);
         let Some(name) = name else { return };
         let pill = h - 3.0;
-        if selected {
+        if active {
             c.fill_round((0.0, 0.0, w, pill), 8.0, SIDEBAR_ACTIVE);
             c.fill_round((0.0, (pill - 16.0) / 2.0, 3.0, 16.0), 1.5, SIDEBAR_ACCENT);
+        } else if selected {
+            // A search result may be keyboard selected before it is opened.
+            c.fill_round(
+                (0.0, 0.0, w, pill),
+                8.0,
+                blend(SIDEBAR, SIDEBAR_ACTIVE, 0.55),
+            );
         }
-        let color = if selected { 0xFFFFFF } else { SIDEBAR_TEXT };
-        if let Some(&glyph) = GLYPHS.get(index) {
-            let tint = if selected { SIDEBAR_ACCENT } else { color };
-            c.glyph(glyph, (4.0, 0.0, 46.0, pill), 15.0, tint);
+        if let Some(group) = &group {
+            c.text(
+                group,
+                (54.0, 1.0, w - 58.0, 10.0),
+                9.0,
+                600,
+                Align::Left,
+                SIDEBAR_ACCENT,
+            );
         }
-        let weight = if selected { 700 } else { 400 };
+        let color = if active || selected {
+            0xFFFFFF
+        } else {
+            SIDEBAR_TEXT
+        };
+        let content_top = if group.is_some() { 12.0 } else { 0.0 };
+        let content_height = pill - content_top;
+        if let Some(&glyph) = page.and_then(|page| GLYPHS.get(page)) {
+            let tint = if active { SIDEBAR_ACCENT } else { color };
+            c.glyph(glyph, (4.0, content_top, 46.0, content_height), 15.0, tint);
+        }
+        let weight = if active { 700 } else { 400 };
         c.text(
             &name,
-            (54.0, 0.0, w - 58.0, pill),
+            (54.0, content_top, w - 58.0, content_height),
             12.0,
             weight,
             Align::Left,
@@ -1392,7 +1782,7 @@ fn draw_nav(item: &DRAWITEMSTRUCT) {
     });
 }
 
-/// The page background with a white card behind each section (SettingsShell.PaintCards).
+/// A soft canvas and restrained card edge keep long pages readable.
 fn paint_page(window: HWND) {
     let mut paint = PAINTSTRUCT::default();
     let dc = unsafe { BeginPaint(window, &mut paint) };
@@ -1409,14 +1799,12 @@ fn paint_page(window: HWND) {
             if y > h || y + ch < 0.0 {
                 continue;
             }
-            // Two faint offset copies read as a soft shadow, as in the C# window.
-            c.fill_round((x, y + 2.0, cw, ch), 10.0, blend(BACKGROUND, INK, 0.03));
-            c.fill_round((x, y + 1.0, cw, ch), 10.0, blend(BACKGROUND, INK, 0.05));
-            c.fill_round((x, y, cw, ch), 10.0, CARD);
+            c.fill_round((x, y + 2.0, cw, ch), 13.0, blend(BACKGROUND, INK, 0.035));
+            c.fill_round((x, y, cw, ch), 13.0, CARD);
             let half = 0.5 / s;
             c.outline_round(
                 (x + half, y + half, cw - 2.0 * half, ch - 2.0 * half),
-                10.0,
+                13.0,
                 1.0 / s,
                 CARD_BORDER,
             );
@@ -1425,9 +1813,8 @@ fn paint_page(window: HWND) {
     let _ = unsafe { EndPaint(window, &paint) };
 }
 
-/// Custom draw of the page's native checkboxes as switches (ToggleSwitch in Ui.cs) and of its
-/// buttons as rounded ones (ModernButton). The controls stay real checkboxes and buttons for the
-/// keyboard and screen readers; only their look changes. All of them sit on a card.
+/// Native checkboxes and buttons keep their keyboard and screen-reader behavior; custom drawing
+/// gives them the same quiet surfaces as the rest of the window. All of them sit on a card.
 fn draw_control(draw: &NMCUSTOMDRAW) -> LRESULT {
     if draw.dwDrawStage != 1 {
         return 0; // not CDDS_PREPAINT: CDRF_DODEFAULT
@@ -1445,12 +1832,12 @@ fn draw_control(draw: &NMCUSTOMDRAW) -> LRESULT {
     let mut text_box = r;
     let flags = if check {
         let on = unsafe { SendMessageW(window, 0x00F0, 0, 0) } == 1; // BM_GETCHECK
-        let (tw, th) = (44.0, 22.0);
+        let (tw, th) = (42.0, 22.0);
         let (tx, ty) = (w - tw - 2.0, (h - th) / 2.0);
         let fill = match (enabled, on) {
-            (true, true) if hot => blend(ACCENT, 0, 0.1),
+            (true, true) if hot => blend(ACCENT, 0xFFFFFF, 0.08),
             (true, true) => ACCENT,
-            (true, false) if hot => blend(TRACK_OFF, 0, 0.08),
+            (true, false) if hot => blend(TRACK_OFF, ACCENT, 0.1),
             (true, false) => TRACK_OFF,
             (false, true) => DISABLED,
             (false, false) => CONTROL,
@@ -1461,7 +1848,7 @@ fn draw_control(draw: &NMCUSTOMDRAW) -> LRESULT {
             let (inset, knob) = (3.0, th - 6.0);
             let x = tx + inset + if on { tw - knob - 2.0 * inset } else { 0.0 };
             let center = (x + knob / 2.0, ty + inset + knob / 2.0);
-            c.ellipse((center.0, center.1 + 1.0), knob / 2.0, blend(fill, 0, 0.16));
+            c.ellipse((center.0, center.1 + 1.0), knob / 2.0, blend(fill, 0, 0.12));
             c.ellipse(center, knob / 2.0, 0xFFFFFF);
             if focus {
                 let ring = (tx - 3.0, ty - 3.0, tw + 6.0, th + 6.0);
@@ -1474,14 +1861,14 @@ fn draw_control(draw: &NMCUSTOMDRAW) -> LRESULT {
         let surface = if !enabled {
             blend(CONTROL, CARD, 0.55)
         } else if pressed {
-            blend(CONTROL, 0, 0.14)
+            blend(CONTROL, ACCENT, 0.17)
         } else if hot {
-            blend(CONTROL, 0, 0.06)
+            blend(CONTROL, ACCENT, 0.07)
         } else {
             CONTROL
         };
         let border = if enabled && hot {
-            blend(CONTROL_BORDER, ACCENT, 0.4)
+            blend(CONTROL_BORDER, ACCENT, 0.33)
         } else {
             CONTROL_BORDER
         };
@@ -1489,10 +1876,10 @@ fn draw_control(draw: &NMCUSTOMDRAW) -> LRESULT {
             c.fill_rect((0.0, 0.0, w, h), CARD);
             let half = 0.5 / s;
             let shape = (half, half, w - 2.0 * half, h - 2.0 * half);
-            c.fill_round(shape, 8.0, surface);
-            c.outline_round(shape, 8.0, 1.0 / s, border);
+            c.fill_round(shape, 9.0, surface);
+            c.outline_round(shape, 9.0, 1.0 / s, border);
             if focus {
-                c.outline_round((2.5, 2.5, w - 5.0, h - 5.0), 6.0, 2.0, ACCENT);
+                c.outline_round((2.5, 2.5, w - 5.0, h - 5.0), 7.0, 2.0, ACCENT);
             }
         });
         // DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX
@@ -1517,4 +1904,54 @@ fn draw_control(draw: &NMCUSTOMDRAW) -> LRESULT {
         let _ = SelectObject(dc, old);
     }
     4 // CDRF_SKIPDEFAULT
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::{fit_rect_to_work, matching_pages, min_track_size, selected_nav_index};
+    use crate::win::Rect;
+
+    #[test]
+    fn search_filters_by_all_terms_and_keeps_page_order() {
+        let index = vec![
+            "appearance color opacity".to_string(),
+            "apps hidden buttons".to_string(),
+            "app folders open on click".to_string(),
+        ];
+        assert_eq!(matching_pages(&index, "", 3), vec![0, 1, 2]);
+        assert_eq!(matching_pages(&index, "FOLDERS app", 3), vec![2]);
+        assert_eq!(matching_pages(&index, "app click", 3), vec![2]);
+        assert!(matching_pages(&index, "clock", 3).is_empty());
+    }
+
+    #[test]
+    fn filtering_does_not_preselect_an_unopened_page() {
+        assert_eq!(selected_nav_index(&[2, 4, 6], 4), Some(1));
+        assert_eq!(selected_nav_index(&[2, 4, 6], 1), None);
+        assert_eq!(selected_nav_index(&[], 1), None);
+    }
+
+    #[test]
+    fn settings_frame_and_minimum_fit_a_short_high_dpi_work_area() {
+        let work = Rect {
+            left: 1920,
+            top: 0,
+            right: 3286,
+            bottom: 728,
+        };
+        for dpi in [120, 144, 192] {
+            let desired = Rect {
+                left: 2000,
+                top: 40,
+                right: 2000 + 960 * dpi / 96,
+                bottom: 40 + 700 * dpi / 96,
+            };
+            let fitted = fit_rect_to_work(desired, work);
+            assert!(fitted.left >= work.left && fitted.right <= work.right);
+            assert!(fitted.top >= work.top && fitted.bottom <= work.bottom);
+            assert_eq!(fitted.height(), work.height());
+            let (min_width, min_height) = min_track_size(dpi, Some(work));
+            assert!(min_width <= work.width() && min_height <= work.height());
+        }
+    }
 }

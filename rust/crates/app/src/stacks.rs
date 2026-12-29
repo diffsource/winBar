@@ -40,6 +40,126 @@ fn blend(from: u32, to: u32, amount: f64) -> u32 {
     mix(fr, tr) << 16 | mix(fg, tg) << 8 | mix(fb, tb)
 }
 
+fn relative_luminance(rgb: u32) -> f64 {
+    let [_, r, g, b] = rgb.to_be_bytes();
+    let linear = |value: u8| {
+        let value = f64::from(value) / 255.0;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+}
+
+fn contrast_ratio(a: u32, b: u32) -> f64 {
+    let a = relative_luminance(a);
+    let b = relative_luminance(b);
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// Worst contrast across black/white windows behind the translucent shell. `hover` models the
+/// brighter tile or search surface painted on top of it.
+fn worst_glass_contrast(foreground: u32, surface: u32, alpha: f64, hover: f64) -> f64 {
+    [0, 0xFFFFFF]
+        .into_iter()
+        .flat_map(|background| {
+            let shell = blend(background, surface, alpha);
+            [shell, blend(shell, 0xFFFFFF, hover)]
+        })
+        .map(|background| contrast_ratio(foreground, background))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Keep normal text at 4.5:1 even when a custom tint sits on an opposite-color window. Medium
+/// tints use a denser shell because neither dark nor light text is reliable over a wide blend.
+fn glass_treatment(surface: u32) -> (u32, f64, u32, u32) {
+    let light = luminance(surface) > 0.55;
+    let base = if light { 0.92 } else { 0.88 };
+    let candidates = if light {
+        [0x18273D, 0x000000, 0xFFFFFF]
+    } else {
+        [0xFFFFFF, 0x18273D, 0x000000]
+    };
+    // Some mid-tone tints have no color with 4.5:1 contrast both on an idle tile and
+    // on its light hover. Gently deepen the same tint before giving up translucency.
+    for painted in [
+        surface,
+        blend(surface, 0, 0.10),
+        blend(surface, 0, 0.20),
+        blend(surface, 0xFFFFFF, 0.10),
+        blend(surface, 0xFFFFFF, 0.20),
+    ] {
+        for alpha in [base, 0.96, 1.0] {
+            for text in candidates {
+                if worst_glass_contrast(text, painted, alpha, 0.05) >= 4.5 {
+                    let softer = if text == 0xFFFFFF { 0xEEF3FA } else { 0x46566F };
+                    let muted = if worst_glass_contrast(softer, painted, alpha, 0.0) >= 4.5 {
+                        softer
+                    } else {
+                        text
+                    };
+                    return (painted, alpha, text, muted);
+                }
+            }
+        }
+    }
+    (blend(surface, 0, 0.80), 1.0, 0xFFFFFF, 0xFFFFFF)
+}
+
+fn visible_accent(folder: u32, surface: u32, alpha: f64, hover: f64) -> u32 {
+    if worst_glass_contrast(folder, surface, alpha, hover) >= 3.0 {
+        return folder;
+    }
+    for amount in [0.2, 0.4, 0.6, 0.8, 1.0] {
+        for target in [0, 0xFFFFFF] {
+            let candidate = blend(folder, target, amount);
+            if worst_glass_contrast(candidate, surface, alpha, hover) >= 3.0 {
+                return candidate;
+            }
+        }
+    }
+    if worst_glass_contrast(0, surface, alpha, hover)
+        > worst_glass_contrast(0xFFFFFF, surface, alpha, hover)
+    {
+        0
+    } else {
+        0xFFFFFF
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Glass {
+    painted: u32,
+    alpha: f64,
+    text: u32,
+    muted: u32,
+    light: bool,
+    mark: u32,
+}
+
+impl Glass {
+    fn new(palette: Palette) -> Self {
+        let (painted, alpha, text, muted) = glass_treatment(palette.surface);
+        let light = luminance(painted) > 0.55;
+        let mark = visible_accent(
+            palette.folder,
+            painted,
+            alpha,
+            if light { 0.19 } else { 0.05 },
+        );
+        Self {
+            painted,
+            alpha,
+            text,
+            muted,
+            light,
+            mark,
+        }
+    }
+}
+
 /// `StackFolderPalette.For`.
 pub fn palette(s: &Settings, group: &StackGroup) -> Palette {
     let theme = s.theme();
@@ -61,11 +181,18 @@ pub fn palette(s: &Settings, group: &StackGroup) -> Palette {
         (None, None) => 0x7FAFE2,
     };
     let light = luminance(surface) > 0.55;
+    // This palette is also serialized on the Engine::apply path. Keep it cheap; the
+    // backdrop-aware contrast calculation belongs to the popup paint path only.
+    let (text, muted) = if light {
+        (0x18273D, 0x46566F)
+    } else {
+        (0xFFFFFF, 0xEEF3FA)
+    };
     Palette {
         surface,
         folder,
-        text: if light { 0x18273D } else { 0xFFFFFF },
-        muted: if light { 0x5B6C84 } else { 0xB8CDE7 },
+        text,
+        muted,
         edge: if light { 0xA3B7CF } else { 0x6984A9 },
     }
 }
@@ -298,12 +425,46 @@ enum Hit {
     Close,
 }
 
+#[derive(Debug, PartialEq)]
+enum ReleaseAction {
+    Extract(usize),
+    Activate(Hit),
+}
+
+/// A stack tile only acts on a release if its press still belongs to this popup. Capture can be
+/// stolen by Explorer during a drag, and the next release must not launch the app by accident.
+fn release_action(
+    owner: Owner,
+    pressed: Option<(usize, i32, i32)>,
+    dragging: bool,
+    hit: Option<Hit>,
+) -> Option<ReleaseAction> {
+    if let Some((index, _, _)) = pressed {
+        if dragging && matches!(owner, Owner::Stack { .. }) {
+            return Some(ReleaseAction::Extract(index));
+        }
+        return (hit == Some(Hit::Tile(index)))
+            .then_some(ReleaseAction::Activate(Hit::Tile(index)));
+    }
+    match hit? {
+        Hit::Tile(_) if matches!(owner, Owner::Stack { .. }) => None,
+        other => Some(ReleaseAction::Activate(other)),
+    }
+}
+
+/// A precision wheel may report several partial deltas for one notch. Scroll only after a full
+/// 120-unit step so a touchpad gesture does not skip multiple rows at once.
+fn wheel_rows(remainder: &mut i32, delta: i32) -> i32 {
+    let total = (*remainder).saturating_add(delta);
+    *remainder = total % 120;
+    total / 120
+}
+
 struct View {
     owner: Owner,
     title: String,
     subtitle: &'static str,
     empty: &'static str,
-    count: usize,
     tiles: Vec<Tile>,
     matches: Vec<usize>,
     query: String,
@@ -312,7 +473,9 @@ struct View {
     search_empty: &'static str,
     search_focused: bool,
     scroll_row: usize,
+    visible_rows: usize,
     palette: Palette,
+    glass: Option<Glass>,
     mark: u32,
     hover: Option<Hit>,
     size: (f32, f32),
@@ -330,6 +493,7 @@ pub struct Popup {
     opened: Instant,
     pressed: Option<(usize, i32, i32)>,
     dragging: bool,
+    wheel_remainder: i32,
 }
 
 // On the tile, so icons are also freed when a popup could not be created for its view.
@@ -342,6 +506,9 @@ impl Drop for Tile {
 }
 
 const CLOSE_BUTTON: (f32, f32, f32, f32) = (431.0, 20.0, 28.0, 28.0);
+const STACK_SEARCH: (f32, f32, f32, f32) = (18.0, 56.0, 368.0, 34.0);
+const STACK_GRID_Y: f32 = 101.0;
+const STACK_ROW_HEIGHT: f32 = 90.0;
 
 impl View {
     fn compact(&self) -> bool {
@@ -363,10 +530,15 @@ impl View {
     }
 
     fn scroll(&mut self, rows: i32) -> bool {
-        if self.owner == Owner::Shelf || self.compact() {
+        if matches!(self.owner, Owner::Stack { .. }) && self.compact() {
             return false;
         }
-        let max = self.matches.len().div_ceil(2).saturating_sub(3);
+        let columns = if self.owner == Owner::Shelf { 4 } else { 3 };
+        let max = self
+            .matches
+            .len()
+            .div_ceil(columns)
+            .saturating_sub(self.visible_rows);
         let next = self
             .scroll_row
             .saturating_add_signed(rows as isize)
@@ -377,17 +549,10 @@ impl View {
     }
 
     fn visible(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
-        let start = if self.compact() {
-            0
-        } else {
-            self.scroll_row * 2
-        };
-        let count = if self.owner == Owner::Shelf {
-            20
-        } else if self.compact() {
-            4
-        } else {
-            6
+        let (start, count) = match self.owner {
+            Owner::Shelf => (self.scroll_row * 4, self.visible_rows * 4),
+            Owner::Stack { .. } if self.compact() => (0, 4),
+            Owner::Stack { .. } => (self.scroll_row * 3, self.visible_rows * 3),
         };
         self.matches
             .iter()
@@ -406,14 +571,19 @@ impl View {
                 92.0,
             ),
             Owner::Stack { .. } if self.compact() => {
-                let w = if self.tiles.len() <= 2 { 144.0 } else { 128.0 };
-                (15.0 + i as f32 * (w + 5.0), 49.0, w, 70.0)
+                let w = if self.tiles.len() <= 2 { 110.0 } else { 94.0 };
+                let left = if self.tiles.len() == 1 {
+                    (self.size.0 - w) / 2.0
+                } else {
+                    18.0 + i as f32 * (w + 8.0)
+                };
+                (left, 52.0, w, 68.0)
             }
             Owner::Stack { .. } => (
-                15.0 + (i % 2) as f32 * 189.0,
-                89.0 + (i / 2) as f32 * 71.0,
-                182.0,
-                63.0,
+                18.0 + (i % 3) as f32 * 124.0,
+                STACK_GRID_Y + (i / 3) as f32 * STACK_ROW_HEIGHT,
+                116.0,
+                82.0,
             ),
         }
     }
@@ -421,12 +591,23 @@ impl View {
     fn measure(&mut self) {
         let n = self.tiles.len();
         self.size = match self.owner {
-            Owner::Shelf => (478.0, (85 + n.div_ceil(4) * 98 + 18).max(326) as f32),
+            Owner::Shelf => (
+                478.0,
+                (85 + n.div_ceil(4).min(self.visible_rows) * 98 + 18).max(204) as f32,
+            ),
             Owner::Stack { .. } if self.compact() => {
-                let w = if n <= 2 { 144 } else { 128 };
-                ((34 + n * (w + 6)).max(260) as f32, 132.0)
+                let w = if n <= 2 { 110 } else { 94 };
+                (
+                    (36 + n * w + n.saturating_sub(1) * 8).max(260) as f32,
+                    132.0,
+                )
             }
-            Owner::Stack { .. } => (420.0, (89 + n.div_ceil(2).min(3) * 71 + 12) as f32),
+            Owner::Stack { .. } => (
+                404.0,
+                STACK_GRID_Y
+                    + n.div_ceil(3).min(self.visible_rows) as f32 * STACK_ROW_HEIGHT
+                    + 12.0,
+            ),
         };
     }
 
@@ -437,10 +618,7 @@ impl View {
         if self.owner == Owner::Shelf && inside(CLOSE_BUTTON) {
             return Some(Hit::Close);
         }
-        if matches!(self.owner, Owner::Stack { .. })
-            && !self.compact()
-            && inside((16.0, 49.0, 388.0, 31.0))
-        {
+        if matches!(self.owner, Owner::Stack { .. }) && !self.compact() && inside(STACK_SEARCH) {
             return Some(Hit::Search);
         }
         self.visible()
@@ -458,169 +636,171 @@ impl View {
     fn paint_stack(&self, c: &Canvas) {
         let p = self.palette;
         let (w, h) = self.size;
-        c.panel(
-            (w, h),
-            if self.compact() { 24.0 } else { 20.0 },
-            p.surface,
-            p.edge,
+        let glass = self.glass.unwrap_or_else(|| Glass::new(p));
+        let (painted, alpha, text, muted, light, mark) = (
+            glass.painted,
+            glass.alpha,
+            glass.text,
+            glass.muted,
+            glass.light,
+            glass.mark,
         );
-        c.text(
+        let shell_radius = if self.compact() { 27.0 } else { 25.0 };
+        // One translucent surface with a bright rim; the dense tint keeps labels readable
+        // even over a bright application window.
+        c.fill_round_alpha((0.0, 0.0, w, h), shell_radius, painted, alpha as f32);
+        c.outline_round_alpha(
+            (0.7, 0.7, w - 1.4, h - 1.4),
+            shell_radius - 0.7,
+            1.0,
+            blend(p.edge, p.folder, 0.14),
+            if light { 0.6 } else { 0.42 },
+        );
+        c.fill_round((19.0, 22.0, 3.0, 14.0), 1.5, mark);
+        c.text_ellipsis(
             &self.title,
-            (19.0, 13.0, w - 75.0, 27.0),
-            14.0,
-            700,
-            Align::Left,
-            p.text,
-        );
-        c.fill_round((w - 44.0, 13.0, 25.0, 25.0), 12.5, p.folder);
-        c.text(
-            &self.count.to_string(),
-            (w - 44.0, 13.0, 25.0, 25.0),
-            12.0,
+            (30.0, 16.0, w - 50.0, 27.0),
+            13.0,
             600,
-            Align::Center,
-            contrast(p.folder),
+            Align::Left,
+            muted,
         );
         if self.tiles.is_empty() {
             c.text(
                 self.empty,
-                (12.0, 46.0, w - 24.0, 70.0),
+                (17.0, 53.0, w - 34.0, 67.0),
                 12.0,
                 400,
                 Align::Center,
-                p.muted,
+                muted,
             );
         }
         if !self.compact() {
-            c.fill_round(
-                (16.0, 49.0, 388.0, 31.0),
-                9.0,
-                blend(p.surface, p.folder, 0.13),
+            c.fill_round_alpha(
+                STACK_SEARCH,
+                17.0,
+                if light { 0xFFFFFF } else { 0xE8F4FF },
+                if light { 0.47 } else { 0.035 },
             );
-            c.outline_round(
-                (16.0, 49.0, 388.0, 31.0),
-                9.0,
+            c.outline_round_alpha(
+                STACK_SEARCH,
+                17.0,
                 1.0,
                 if self.search_focused {
                     p.folder
                 } else {
                     p.edge
                 },
+                if self.search_focused { 0.8 } else { 0.3 },
             );
-            c.glyph('\u{E721}', (24.0, 55.0, 20.0, 20.0), 14.0, p.muted);
+            c.glyph('\u{E721}', (27.0, 63.0, 16.0, 18.0), 13.0, text);
             c.text(
                 if self.query.is_empty() {
                     self.search_hint
                 } else {
                     &self.query
                 },
-                (51.0, 51.0, 339.0, 27.0),
+                (52.0, 59.0, 317.0, 27.0),
                 12.0,
                 400,
                 Align::Left,
-                if self.query.is_empty() {
-                    p.muted
-                } else {
-                    p.text
-                },
+                text,
             );
             if self.matches.is_empty() {
                 c.text(
                     self.search_empty,
-                    (18.0, 93.0, w - 36.0, 74.0),
+                    (18.0, STACK_GRID_Y, w - 36.0, h - STACK_GRID_Y - 10.0),
                     12.0,
                     400,
                     Align::Center,
-                    p.muted,
+                    muted,
                 );
             }
         }
-        let light = luminance(p.surface) > 0.55;
-        let mark = if light {
-            blend(0, p.folder, 0.55)
-        } else {
-            p.folder
-        };
-        let compact = self.compact();
         for (i, index) in self.visible() {
             let tile = &self.tiles[index];
             let (x, y, tw, th) = self.tile_rect(i);
             let hovered = self.hover == Some(Hit::Tile(index));
-            let alpha = if hovered { 68.0 } else { 28.0 };
-            let back = blend(p.surface, p.folder, alpha / 255.0);
-            c.fill_round((x, y, tw, th), 6.5, back);
-            let (ix, iy, size) = if compact {
-                (x + (tw - 31.0) / 2.0, y + 7.0, 31.0)
-            } else {
-                (x + 13.0, y + (th - 34.0) / 2.0, 34.0)
-            };
+            c.fill_round_alpha(
+                (x, y, tw, th),
+                17.0,
+                if light { 0xFFFFFF } else { 0xDCEEFF },
+                if hovered {
+                    if light { 0.19 } else { 0.05 }
+                } else if light {
+                    0.035
+                } else {
+                    0.01
+                },
+            );
+            if hovered {
+                c.outline_round_alpha((x, y, tw, th), 17.0, 1.0, p.edge, 0.48);
+            }
+            let (ix, iy, size) = (x + (tw - 39.0) / 2.0, y + 5.0, 39.0);
+            let icon_back = blend(painted, 0xFFFFFF, if light { 0.22 } else { 0.13 });
+            // The small opaque icon island keeps GDI icons with unusual alpha masks intact.
+            c.fill_round(
+                (ix - 3.0, iy - 3.0, size + 6.0, size + 6.0),
+                13.0,
+                icon_back,
+            );
             if tile.running && self.mark == 2 {
-                c.fill_round(
+                c.outline_round_alpha(
                     (ix - 3.0, iy - 3.0, size + 6.0, size + 6.0),
-                    9.0,
-                    blend(back, mark, 0.6),
+                    13.0,
+                    1.5,
+                    mark,
+                    0.9,
                 );
             }
             if tile.icon.is_null() {
-                c.fill_round((ix, iy, size, size), 8.0, p.folder);
                 let initial: String = tile.label.chars().take(1).collect();
                 c.text(
                     &initial.to_uppercase(),
                     (ix, iy, size, size),
-                    15.0,
+                    17.0,
                     600,
                     Align::Center,
-                    contrast(p.folder),
+                    contrast(icon_back),
                 );
             } else {
-                c.icon(tile.icon, (ix, iy), size);
+                c.icon(tile.icon, (ix + 2.0, iy + 2.0), size - 4.0);
             }
-            if compact {
-                c.text(
-                    &tile.label,
-                    (x + 5.0, y + 44.0, tw - 10.0, 21.0),
-                    12.0,
-                    400,
-                    Align::Center,
-                    p.text,
-                );
-            } else {
-                c.text(
-                    &tile.label,
-                    (x + 57.0, y + 8.0, tw - 65.0, th - 16.0),
-                    12.0,
-                    400,
-                    Align::Left,
-                    p.text,
-                );
-            }
+            c.text_ellipsis(
+                &tile.label,
+                (x + 5.0, y + 51.0, tw - 10.0, 19.0),
+                11.5,
+                if hovered { 600 } else { 400 },
+                Align::Center,
+                text,
+            );
             if tile.running {
                 match self.mark {
                     0 => {
-                        let (dx, dy) = if compact {
-                            (tw - 13.0, 6.0)
-                        } else {
-                            (tw - 15.0, (th - 7.0) / 2.0)
-                        };
-                        c.ellipse((x + dx + 3.5, y + dy + 3.5), 3.5, mark);
+                        c.ellipse((x + tw - 16.0, y + 13.0), 3.0, mark);
                     }
                     1 => {
-                        let dy = if compact { 7.0 } else { (th - 5.0) / 2.0 };
-                        c.fill_round((x + tw - 26.0, y + dy, 17.0, 5.0), 2.5, mark);
+                        c.fill_round((x + tw - 26.0, y + 11.5, 14.0, 3.0), 1.5, mark);
                     }
                     _ => {}
                 }
             }
             if tile.recent {
-                c.fill_rect((x + 10.0, y + th - 5.0, tw - 20.0, 2.0), mark);
+                c.fill_round((x + (tw - 16.0) / 2.0, y + th - 3.0, 16.0, 2.0), 1.0, mark);
             }
         }
-        if !self.compact() && self.matches.len() > 6 {
-            let rows = self.matches.len().div_ceil(2);
-            let track = 3.0 * 71.0;
-            let handle = track * (3.0 / rows as f32);
-            let offset = (track - handle) * (self.scroll_row as f32 / (rows - 3) as f32);
-            c.fill_round((w - 7.0, 89.0 + offset, 3.0, handle), 1.5, p.edge);
+        if !self.compact() && self.matches.len() > self.visible_rows * 3 {
+            let rows = self.matches.len().div_ceil(3);
+            let track = self.visible_rows as f32 * STACK_ROW_HEIGHT;
+            let handle = track * (self.visible_rows as f32 / rows as f32);
+            let offset =
+                (track - handle) * (self.scroll_row as f32 / (rows - self.visible_rows) as f32);
+            c.fill_round_alpha(
+                (w - 7.0, STACK_GRID_Y + offset, 3.0, handle),
+                1.5,
+                p.edge,
+                0.65,
+            );
         }
     }
 
@@ -660,9 +840,10 @@ impl View {
                 0xABC1E1,
             );
         }
-        for (i, tile) in self.tiles.iter().enumerate() {
+        for (i, index) in self.visible() {
+            let tile = &self.tiles[index];
             let (x, y, tw, th) = self.tile_rect(i);
-            let fill = if self.hover == Some(Hit::Tile(i)) {
+            let fill = if self.hover == Some(Hit::Tile(index)) {
                 0x34496A
             } else {
                 0x28374D
@@ -680,6 +861,14 @@ impl View {
                 Align::Center,
                 0xFFFFFF,
             );
+        }
+        if self.matches.len() > self.visible_rows * 4 {
+            let rows = self.matches.len().div_ceil(4);
+            let track = self.visible_rows as f32 * 98.0;
+            let handle = track * (self.visible_rows as f32 / rows as f32);
+            let offset =
+                (track - handle) * (self.scroll_row as f32 / (rows - self.visible_rows) as f32);
+            c.fill_round_alpha((472.0, 88.0 + offset, 3.0, handle), 1.5, 0xABC1E1, 0.7);
         }
     }
 }
@@ -713,10 +902,41 @@ fn place(anchor: Rect, (w, h): (i32, i32), gap: i32) -> Rect {
     }
 }
 
+/// Keep the entire popup inside the monitor's work area at high DPI. Larger grids show fewer
+/// rows before reducing the scale; every row remains available through the wheel.
+fn fit_view_to_work(view: &mut View, anchor: Rect, work: Rect, gap: i32, dpi: f32) -> f32 {
+    let mut scale = dpi.min((work.width() - 16).max(1) as f32 / view.size.0);
+    let room = (anchor.top - work.top)
+        .max(work.bottom - anchor.bottom)
+        .saturating_sub(gap + 8)
+        .max(1);
+    if view.owner == Owner::Shelf || !view.compact() {
+        while view.visible_rows > 1 && view.size.1 * scale > room as f32 {
+            view.visible_rows -= 1;
+            view.measure();
+        }
+    }
+    scale = scale.min(room as f32 / view.size.1);
+    scale
+}
+
 impl Popup {
-    fn show(view: View, anchor: Rect, gap: i32) -> Option<Self> {
+    fn show(mut view: View, anchor: Rect, gap: i32) -> Option<Self> {
         let surface = Surface::new(false)?;
-        let scale = crate::gfx::dpi_scale(anchor);
+        let mut scale = crate::gfx::dpi_scale(anchor);
+        let (cx, cy) = (
+            anchor.left + anchor.width() / 2,
+            anchor.top + anchor.height() / 2,
+        );
+        let screens = win::screens();
+        if let Some(work) = screens
+            .iter()
+            .find(|screen| screen.bounds.contains(cx, cy))
+            .or_else(|| screens.iter().find(|screen| screen.primary))
+            .map(|screen| screen.work)
+        {
+            scale = fit_view_to_work(&mut view, anchor, work, gap, scale);
+        }
         let size = (
             (view.size.0 * scale).round() as i32,
             (view.size.1 * scale).round() as i32,
@@ -733,6 +953,7 @@ impl Popup {
             opened: Instant::now(),
             pressed: None,
             dragging: false,
+            wheel_remainder: 0,
         };
         popup.redraw();
         Some(popup)
@@ -740,8 +961,13 @@ impl Popup {
 
     fn redraw(&mut self) {
         let view = &self.view;
+        let opacity = if matches!(view.owner, Owner::Stack { .. }) {
+            255
+        } else {
+            250
+        };
         self.surface
-            .draw(self.bounds, self.scale, 250, |c| view.paint(c));
+            .draw(self.bounds, self.scale, opacity, |c| view.paint(c));
     }
 
     pub fn owner(&self) -> Owner {
@@ -796,7 +1022,7 @@ impl Popup {
             2 => entries.sort_by_key(|(_, running)| !*running), // stable: favorites keep their order
             _ => {}
         }
-        let tiles = entries
+        let tiles: Vec<Tile> = entries
             .into_iter()
             .map(|(member, running)| Tile {
                 label: if member.name.trim().is_empty() {
@@ -822,6 +1048,7 @@ impl Popup {
             crate::Language::Swiss => ("Apps sueche", "Kei passende Apps"),
             crate::Language::English => ("Search apps", "No matching apps"),
         };
+        let colors = palette(s, group);
         let mut view = View {
             owner: Owner::Stack {
                 bar,
@@ -831,7 +1058,6 @@ impl Popup {
             title: group.name.clone(),
             subtitle: "",
             empty,
-            count: group.members.len().max(group.launch_paths.len()),
             tiles,
             matches: Vec::new(),
             query: String::new(),
@@ -840,7 +1066,9 @@ impl Popup {
             search_empty,
             search_focused: false,
             scroll_row: 0,
-            palette: palette(s, group),
+            visible_rows: 3,
+            palette: colors,
+            glass: Some(Glass::new(colors)),
             mark: group.running_mark,
             hover: None,
             size: (0.0, 0.0),
@@ -877,7 +1105,6 @@ impl Popup {
             title,
             subtitle,
             empty,
-            count: 0,
             tiles,
             matches: Vec::new(),
             query: String::new(),
@@ -886,6 +1113,7 @@ impl Popup {
             search_empty: "",
             search_focused: false,
             scroll_row: 0,
+            visible_rows: 5,
             palette: Palette {
                 surface: 0,
                 folder: 0,
@@ -893,6 +1121,7 @@ impl Popup {
                 muted: 0,
                 edge: 0,
             },
+            glass: None,
             mark: 3,
             hover: None,
             size: (0.0, 0.0),
@@ -904,6 +1133,17 @@ impl Popup {
 
     /// Mouse input on the popup, in client pixels.
     pub fn mouse(&mut self, message: u32, x: i32, y: i32) -> Option<Click> {
+        if message == 0x0100 && x == 0x1B {
+            // First Escape clears the search; a second Escape closes the folder.
+            if self.view.search_focused && !self.view.input.is_empty() {
+                self.view.input.clear();
+                self.view.search();
+                self.wheel_remainder = 0;
+                self.redraw();
+                return None;
+            }
+            return Some(Click::Close);
+        }
         if message == 0x0102 && self.view.search_focused {
             // WM_CHAR carries one UTF-16 code unit. Keep pairs intact via from_utf16_lossy.
             match x as u16 {
@@ -922,12 +1162,18 @@ impl Popup {
                 _ => return None,
             }
             self.view.search();
+            self.wheel_remainder = 0;
             self.redraw();
             return None;
         }
         if message == 0x020A {
-            if self.view.scroll(if x > 0 { -1 } else { 1 }) {
-                self.redraw();
+            let rows = wheel_rows(&mut self.wheel_remainder, x);
+            if rows != 0 {
+                if self.view.scroll(-rows) {
+                    self.redraw();
+                } else {
+                    self.wheel_remainder = 0;
+                }
             }
             return None;
         }
@@ -952,17 +1198,36 @@ impl Popup {
                 // WM_LBUTTONDOWN: capture lets a tile be dropped on the taskbar outside the popup.
                 if let Some(Hit::Tile(index)) = hit {
                     if matches!(self.view.owner, Owner::Stack { .. }) {
+                        if self.view.search_focused {
+                            self.view.search_focused = false;
+                            self.redraw();
+                        }
                         self.pressed = Some((index, x, y));
                         self.dragging = false;
                         let _ = unsafe { SetCapture(self.surface.window) };
+                        if unsafe { GetCapture() } != self.surface.window {
+                            self.pressed = None;
+                        }
                     }
                 } else if hit == Some(Hit::Search) {
-                    self.view.search_focused = true;
                     self.cancel_close();
                     let _ = unsafe { SetForegroundWindow(self.surface.window) };
                     let _ = unsafe { SetFocus(self.surface.window) };
+                    // A no-activate surface can be activated explicitly, but Windows may deny
+                    // foreground activation. Do not show a focused search field without input.
+                    self.view.search_focused = unsafe {
+                        GetForegroundWindow() == self.surface.window
+                            && GetFocus() == self.surface.window
+                    };
                     self.redraw();
                 }
+                None
+            }
+            0x0215 => {
+                // WM_CAPTURECHANGED: no release is guaranteed after another window takes capture.
+                self.pressed = None;
+                self.dragging = false;
+                self.schedule_close();
                 None
             }
             0x02A3 => {
@@ -974,29 +1239,33 @@ impl Popup {
                 None
             }
             0x0202 => {
-                if self.pressed.is_some() {
+                let pressed = self.pressed.take();
+                if pressed.is_some() && unsafe { GetCapture() } == self.surface.window {
                     let _ = unsafe { ReleaseCapture() };
                 }
-                if let Some((index, _, _)) = self.pressed.take() {
-                    let dragging = std::mem::take(&mut self.dragging);
-                    if dragging {
-                        let Owner::Stack { slot, .. } = self.view.owner else {
-                            return None;
-                        };
-                        let Target::App(member) = &self.view.tiles.get(index)?.target else {
-                            return None;
-                        };
-                        return Some(Click::Extract {
-                            slot,
-                            member: member.clone(),
-                            point: (self.bounds.left + x, self.bounds.top + y),
-                        });
-                    }
-                    if hit != Some(Hit::Tile(index)) {
+                let action = release_action(
+                    self.view.owner,
+                    pressed,
+                    std::mem::take(&mut self.dragging),
+                    hit,
+                )?;
+                if let ReleaseAction::Extract(index) = action {
+                    let Owner::Stack { slot, .. } = self.view.owner else {
                         return None;
-                    }
+                    };
+                    let Target::App(member) = &self.view.tiles.get(index)?.target else {
+                        return None;
+                    };
+                    return Some(Click::Extract {
+                        slot,
+                        member: member.clone(),
+                        point: (self.bounds.left + x, self.bounds.top + y),
+                    });
                 }
-                match (hit?, self.view.owner) {
+                let ReleaseAction::Activate(hit) = action else {
+                    return None;
+                };
+                match (hit, self.view.owner) {
                     // WM_LBUTTONUP
                     (Hit::Close, _) => Some(Click::Close),
                     (Hit::Tile(i), owner) => match (&self.view.tiles.get(i)?.target, owner) {
@@ -1470,6 +1739,37 @@ mod tests {
     }
 
     #[test]
+    fn popup_text_stays_readable_over_light_and_dark_windows() {
+        for surface in [0xE1E9F4, 0xDCE7F3, 0x465B74, 0x808080, 0xA15D89] {
+            let (painted, alpha, text, muted) = glass_treatment(surface);
+            assert!(
+                worst_glass_contrast(text, painted, alpha, 0.05) >= 4.5,
+                "text over {surface:06X} at {alpha}"
+            );
+            assert!(
+                worst_glass_contrast(muted, painted, alpha, 0.0) >= 4.5,
+                "secondary text over {surface:06X} at {alpha}"
+            );
+        }
+    }
+
+    #[test]
+    fn folder_accent_remains_visible_at_color_extremes() {
+        for (folder, surface, hover) in [
+            (0xFFFFFF, 0xE1E9F4, 0.19),
+            (0x000000, 0x27384E, 0.05),
+            (0xE1E9F4, 0xE1E9F4, 0.19),
+        ] {
+            let (painted, alpha, _, _) = glass_treatment(surface);
+            let accent = visible_accent(folder, painted, alpha, hover);
+            assert!(
+                worst_glass_contrast(accent, painted, alpha, hover) >= 3.0,
+                "accent {folder:06X} over {surface:06X} at {alpha}"
+            );
+        }
+    }
+
+    #[test]
     fn payload_matches_identity_stack_protocol() {
         let s = settings(
             r#"{ "AppStacks": { "Enabled": true, "Groups": [
@@ -1505,6 +1805,33 @@ mod tests {
     }
 
     #[test]
+    fn stack_tile_release_requires_a_live_press() {
+        let stack = Owner::Stack {
+            bar: 0,
+            slot: 0,
+            keyboard: false,
+        };
+        let tile = Some(Hit::Tile(1));
+        assert_eq!(release_action(stack, None, false, tile), None);
+        assert_eq!(
+            release_action(stack, Some((1, 0, 0)), false, tile),
+            Some(ReleaseAction::Activate(Hit::Tile(1)))
+        );
+        assert_eq!(
+            release_action(stack, Some((1, 0, 0)), false, Some(Hit::Tile(2))),
+            None
+        );
+        assert_eq!(
+            release_action(stack, Some((1, 0, 0)), true, None),
+            Some(ReleaseAction::Extract(1))
+        );
+        assert_eq!(
+            release_action(Owner::Shelf, None, false, tile),
+            Some(ReleaseAction::Activate(Hit::Tile(1)))
+        );
+    }
+
+    #[test]
     fn folder_search_and_scroll_keep_original_tile_identity() {
         let tiles = (0..12)
             .map(|index| Tile {
@@ -1528,7 +1855,6 @@ mod tests {
             title: String::new(),
             subtitle: "",
             empty: "",
-            count: 12,
             tiles,
             matches: Vec::new(),
             query: String::new(),
@@ -1537,6 +1863,7 @@ mod tests {
             search_empty: "No matching apps",
             search_focused: false,
             scroll_row: 0,
+            visible_rows: 3,
             palette: Palette {
                 surface: 0,
                 folder: 0,
@@ -1544,24 +1871,126 @@ mod tests {
                 muted: 0,
                 edge: 0,
             },
+            glass: None,
             mark: 0,
             hover: None,
             size: (0.0, 0.0),
         };
         view.search();
+        view.measure();
         assert_eq!(view.matches.len(), 12);
-        assert!(view.scroll(2));
-        assert_eq!(view.hit(20.0, 95.0), Some(Hit::Tile(4)));
+        assert_eq!(view.size, (404.0, 383.0));
+        assert!(view.scroll(1));
+        assert_eq!(
+            view.visible().map(|(_, index)| index).collect::<Vec<_>>(),
+            (3..12).collect::<Vec<_>>()
+        );
+        assert_eq!(view.hit(20.0, 110.0), Some(Hit::Tile(3)));
+        assert_eq!(view.hit(270.0, 110.0), Some(Hit::Tile(5)));
+        assert!(!view.scroll(1));
         view.input = "APP 10".encode_utf16().collect();
         view.search();
         assert_eq!(view.matches, vec![10]);
         assert_eq!(view.scroll_row, 0);
-        assert_eq!(view.hit(20.0, 95.0), Some(Hit::Tile(10)));
+        assert_eq!(view.hit(20.0, 110.0), Some(Hit::Tile(10)));
         assert!(!view.scroll(1));
-        view.owner = Owner::Shelf;
+        view.visible_rows = 2;
         view.input.clear();
         view.search();
-        assert!(!view.scroll(1));
-        assert_eq!(view.hit(30.0, 285.0), Some(Hit::Tile(8)));
+        view.measure();
+        assert_eq!(view.size, (404.0, 293.0));
+        assert!(view.scroll(2));
+        assert_eq!(view.hit(20.0, 110.0), Some(Hit::Tile(6)));
+        view.owner = Owner::Shelf;
+        view.visible_rows = 2;
+        view.search();
+        view.measure();
+        assert_eq!(view.size, (478.0, 299.0));
+        assert!(view.scroll(1));
+        assert_eq!(view.hit(30.0, 95.0), Some(Hit::Tile(4)));
+        assert_eq!(view.hit(30.0, 190.0), Some(Hit::Tile(8)));
+        assert_eq!(view.hit(30.0, 285.0), None);
+    }
+
+    #[test]
+    fn precision_wheel_waits_for_a_full_notch() {
+        let mut remainder = 0;
+        assert_eq!(wheel_rows(&mut remainder, -40), 0);
+        assert_eq!(wheel_rows(&mut remainder, -40), 0);
+        assert_eq!(wheel_rows(&mut remainder, -40), -1);
+        assert_eq!(remainder, 0);
+        assert_eq!(wheel_rows(&mut remainder, 240), 2);
+        assert_eq!(wheel_rows(&mut remainder, 60), 0);
+        assert_eq!(wheel_rows(&mut remainder, -60), 0);
+    }
+
+    #[test]
+    fn fitting_popup_reduces_rows_and_then_scale() {
+        let tiles = (0..12)
+            .map(|index| Tile {
+                target: Target::Folder(format!("folder-{index}")),
+                label: format!("Folder {index}"),
+                icon: core::ptr::null_mut(),
+                running: false,
+                recent: false,
+            })
+            .collect();
+        let mut view = View {
+            owner: Owner::Shelf,
+            title: String::new(),
+            subtitle: "",
+            empty: "",
+            tiles,
+            matches: Vec::new(),
+            query: String::new(),
+            input: Vec::new(),
+            search_hint: "",
+            search_empty: "",
+            search_focused: false,
+            scroll_row: 0,
+            visible_rows: 5,
+            palette: Palette {
+                surface: 0,
+                folder: 0,
+                text: 0,
+                muted: 0,
+                edge: 0,
+            },
+            glass: None,
+            mark: 3,
+            hover: None,
+            size: (0.0, 0.0),
+        };
+        view.search();
+        view.measure();
+        let work = Rect {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 552,
+        };
+        let anchor = Rect {
+            left: 400,
+            top: 552,
+            right: 448,
+            bottom: 600,
+        };
+        let scale = fit_view_to_work(&mut view, anchor, work, 10, 2.0);
+        assert!(view.visible_rows < 3);
+        assert!((view.size.0 * scale).round() <= 784.0);
+        assert!((view.size.1 * scale).round() <= 534.0);
+        assert!(view.scroll(1));
+        view.owner = Owner::Stack {
+            bar: 0,
+            slot: 0,
+            keyboard: false,
+        };
+        view.visible_rows = 3;
+        view.search();
+        view.measure();
+        let stack_scale = fit_view_to_work(&mut view, anchor, work, 8, 2.0);
+        assert_eq!(view.visible_rows, 1);
+        assert!((view.size.0 * stack_scale).round() <= 784.0);
+        assert!((view.size.1 * stack_scale).round() <= 536.0);
     }
 }

@@ -35,8 +35,9 @@ mod tests {
             "Untranslated future setting"
         );
         let names = crate::pages::names(crate::Language::Chinese);
-        assert_eq!(names.len(), 14);
-        assert_eq!(names[12], "操作");
+        assert_eq!(names.len(), crate::pages::count());
+        assert_eq!(names[6], "应用程序文件夹");
+        assert_eq!(names[13], "操作");
     }
 
     #[test]

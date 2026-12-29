@@ -29,7 +29,7 @@ use crate::bindings::Windows::Win32::{
 use crate::motion::{self, Motion};
 use crate::stacks::{self, Stack};
 use crate::{guard, lock, wide};
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 use windows_core::{BSTR, IInspectable, Interface, PCWSTR, Weak};
@@ -99,7 +99,7 @@ struct Drag {
     start: POINT,
     started: u64,
     last_target: Vec<u16>,
-    last_bounds: RECT,
+    last_target_ms: u64,
 }
 
 struct State {
@@ -237,6 +237,7 @@ struct Item {
     bit: u32,
     root: usize,
     background_fill: bool,
+    entrance_generation: AtomicU64,
     ui: Mutex<ItemUi>,
 }
 
@@ -267,6 +268,8 @@ struct Pinned {
     stack: AtomicI32,
     /// Explorer can route a move to both the folder tile and the button: one shared throttle.
     last_stack_move_ms: AtomicU64,
+    /// Only a primary press on the tile itself may open its folder on release.
+    tile_pressed: AtomicBool,
     ui: Mutex<PinnedUi>,
     motion: Mutex<Motion>,
 }
@@ -872,6 +875,7 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
         bit,
         root,
         background_fill: shape.is_some(),
+        entrance_generation: AtomicU64::new(0),
         ui: Mutex::new(ItemUi {
             original_fill: shape.as_ref().and_then(|s| s.Fill().ok()),
             ..Default::default()
@@ -980,6 +984,7 @@ fn track_pinned(diag: &IXamlDiagnostics, handle: InstanceHandle) {
                 app_id: app_id(&button),
                 stack: AtomicI32::new(-1),
                 last_stack_move_ms: AtomicU64::new(0),
+                tile_pressed: AtomicBool::new(false),
                 ui: Mutex::new(PinnedUi::default()),
                 motion: Mutex::new(Motion::default()),
             });
@@ -1242,7 +1247,7 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
     on_pointer(
         button,
         UIElement::PointerReleasedEvent(),
-        false,
+        true,
         item,
         |item, _| {
             finish_drag(item);
@@ -1261,11 +1266,11 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
         false,
         item,
         |item, _| {
-            remember_drag_target(item);
-            hover(item, Some(true));
-            if dragging() {
+            if stacks::primary_button_down() {
+                remember_drag_target(item);
                 return;
             }
+            hover(item, Some(true));
             let Some(slot) = item.stack_slot() else {
                 return;
             };
@@ -1307,7 +1312,13 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
         true,
         item,
         |item, _| {
-            if item.stack_slot().is_none() || dragging() || !move_due(item) {
+            if dragging() {
+                if move_due(item) {
+                    remember_drag_target(item);
+                }
+                return;
+            }
+            if item.stack_slot().is_none() || !move_due(item) {
                 return;
             }
             if let Some(notice) = item.stack_hover() {
@@ -1318,10 +1329,10 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
     on_pointer(
         button,
         UIElement::PointerExitedEvent(),
-        false,
+        true,
         item,
         |item, _| {
-            hover(item, Some(false));
+            leave(item);
             let Some(slot) = item.stack_slot() else {
                 return;
             };
@@ -1342,20 +1353,18 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
     on_pointer(
         tile,
         UIElement::PointerEnteredEvent(),
-        false,
+        true,
         item,
         |item, args| {
             let _ = args.SetHandled(true);
             if item.stack_slot().is_none() {
                 return;
             }
-            hover(item, Some(true));
             if stacks::primary_button_down() {
                 remember_drag_target(item);
-                if lock(&STATE).drag.is_some() {
-                    return;
-                }
+                return;
             }
+            hover(item, Some(true));
             if let Some(notice) = item.stack_hover() {
                 notice.post(true, false);
             }
@@ -1366,7 +1375,7 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
     on_pointer(
         tile,
         UIElement::PointerMovedEvent(),
-        false,
+        true,
         item,
         |item, args| {
             let _ = args.SetHandled(true);
@@ -1374,12 +1383,10 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
                 return;
             }
             if stacks::primary_button_down() {
-                if lock(&STATE).drag.is_none() {
-                    begin_drag(item);
+                if move_due(item) {
+                    remember_drag_target(item);
                 }
-                if lock(&STATE).drag.is_some() {
-                    return;
-                }
+                return;
             }
             if move_due(item)
                 && let Some(notice) = item.stack_hover()
@@ -1391,16 +1398,14 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
     on_pointer(
         tile,
         UIElement::PointerExitedEvent(),
-        false,
+        true,
         item,
         |item, args| {
             let _ = args.SetHandled(true);
-            hover(item, Some(false));
+            item.tile_pressed.store(false, Ordering::Relaxed);
+            leave(item);
             if item.stack_slot().is_none() {
                 return;
-            }
-            if stacks::primary_button_down() && lock(&STATE).drag.is_none() {
-                begin_drag(item);
             }
             if let Some(notice) = item.stack_hover() {
                 notice.post(false, false);
@@ -1410,7 +1415,7 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
     on_pointer(
         tile,
         UIElement::PointerPressedEvent(),
-        false,
+        true,
         item,
         |item, args| {
             if !stacks::primary_button_down() {
@@ -1420,6 +1425,7 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
             if item.stack_slot().is_none() {
                 return;
             }
+            item.tile_pressed.store(true, Ordering::Relaxed);
             begin_drag(item);
             if let Some(notice) = item.stack_hover() {
                 notice.post(false, false);
@@ -1429,14 +1435,19 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
     on_pointer(
         tile,
         UIElement::PointerReleasedEvent(),
-        false,
+        true,
         item,
         |item, args| {
-            let _ = args.SetHandled(true);
-            if finish_drag(item) {
+            if stacks::primary_button_down() {
                 return;
             }
-            if let Some(notice) = item.stack_hover() {
+            let pressed = item.tile_pressed.swap(false, Ordering::Relaxed);
+            if finish_drag(item) {
+                let _ = args.SetHandled(true);
+                return;
+            }
+            if pressed && let Some(notice) = item.stack_hover() {
+                let _ = args.SetHandled(true);
                 notice.post(true, true);
             }
         },
@@ -1528,7 +1539,7 @@ fn begin_drag(item: &Pinned) -> bool {
         start: point,
         started: unsafe { GetTickCount64() },
         last_target: Vec::new(),
-        last_bounds: RECT::default(),
+        last_target_ms: 0,
     });
     true
 }
@@ -1545,30 +1556,153 @@ fn remember_drag_target(item: &Pinned) {
         x: (target.left + target.right) / 2,
         y: (target.top + target.bottom) / 2,
     };
-    let mut state = lock(&STATE);
-    if let Some(drag) = &mut state.drag
-        && !proto::same_id(&drag.source, &item.app_id)
-        && unsafe { IsWindow(drag.bar as HWND) }.as_bool()
-        && same_monitor(center, drag.bar)
-    {
+    let previous = {
+        let mut state = lock(&STATE);
+        let Some(drag) = &mut state.drag else {
+            return;
+        };
+        if proto::same_id(&drag.source, &item.app_id)
+            || !unsafe { IsWindow(drag.bar as HWND) }.as_bool()
+            || !same_monitor(center, drag.bar)
+        {
+            return;
+        }
+        let changed = !proto::same_id(&drag.last_target, &item.app_id);
+        let previous_id = if changed {
+            Some(drag.last_target.clone())
+        } else {
+            None
+        };
         drag.last_target = item.app_id.clone();
-        drag.last_bounds = target;
+        drag.last_target_ms = unsafe { GetTickCount64() };
+        previous_id.and_then(|id| {
+            state
+                .pinned
+                .iter()
+                .find(|other| other.root == item.root && proto::same_id(&other.app_id, &id))
+                .cloned()
+        })
+    };
+    if let Some(previous) = previous {
+        let queue = previous.queue.clone();
+        enqueue(&queue, move || drag_target(&previous, false));
     }
+    drag_target(item, true);
+}
+
+fn near_bounds(point: POINT, bounds: &RECT, x: i32, y: i32) -> bool {
+    bounds.right > bounds.left
+        && bounds.bottom > bounds.top
+        && point.x >= bounds.left - x
+        && point.x < bounds.right + x
+        && point.y >= bounds.top - y
+        && point.y < bounds.bottom + y
+}
+
+fn recent_drag_target(point: POINT, bounds: &RECT, remembered: u64, now: u64) -> bool {
+    if remembered == 0 {
+        return false;
+    }
+    let age = now.wrapping_sub(remembered);
+    // A quick release gets a small tolerance. If the pointer rests on an icon before release,
+    // keep the target only inside its actual bounds; native reorder may stop move events.
+    (age <= 350 && near_bounds(point, bounds, 12, 12))
+        || (age <= 2_000 && near_bounds(point, bounds, 0, 0))
+}
+
+/// A release checks only its own element and the last remembered target. Explorer may reorder
+/// buttons during a drag, so a remembered AppId is valid only when its live element still has it.
+/// Ambiguous or unknown targets are left to the app's bounded UI Automation hit test.
+fn drop_target_at(
+    point: POINT,
+    source: &[u16],
+    release: Option<&(Vec<u16>, RECT)>,
+    remembered: Option<&(Vec<u16>, RECT)>,
+    remembered_id: &[u16],
+    remembered_at: u64,
+    now: u64,
+) -> Vec<u16> {
+    let release_hit = release.filter(|(id, rect)| {
+        !id.is_empty() && !proto::same_id(id, source) && near_bounds(point, rect, 0, 0)
+    });
+    let remembered = remembered.filter(|(id, _)| {
+        !id.is_empty() && !proto::same_id(id, source) && proto::same_id(id, remembered_id)
+    });
+    let remembered_hit = remembered.filter(|(_, rect)| near_bounds(point, rect, 0, 0));
+    match (release_hit, remembered_hit) {
+        (Some((released_id, _)), Some((remembered_id, _)))
+            if !proto::same_id(released_id, remembered_id) =>
+        {
+            return Vec::new();
+        }
+        (Some((id, _)), _) | (_, Some((id, _))) => return id.clone(),
+        _ => {}
+    }
+    remembered
+        .filter(|(_, rect)| recent_drag_target(point, rect, remembered_at, now))
+        .map_or_else(Vec::new, |(id, _)| id.clone())
+}
+
+/// A single live peer supplies both the AppId and bounds. Tracked AppIds may be stale if Explorer
+/// recycled a taskbar button between the last move and release.
+fn visible_button_snapshot(item: &Pinned) -> Option<(Vec<u16>, RECT)> {
+    let button = item.button.get()?;
+    let visible = button
+        .cast::<UIElement>()
+        .and_then(|b| b.Visibility())
+        .is_ok_and(|v| v == VISIBLE);
+    if !visible {
+        return None;
+    }
+    let peer = FrameworkElementAutomationPeer::CreatePeerForElement(&button).ok()?;
+    let id = parse_app_id(&peer.GetAutomationId().ok()?);
+    if id.is_empty() {
+        return None;
+    }
+    let rect = peer.GetBoundingRectangle().ok().filter(usable)?;
+    Some((
+        id,
+        RECT {
+            left: rect.x as i32,
+            top: rect.y as i32,
+            right: (rect.x + rect.width) as i32,
+            bottom: (rect.y + rect.height) as i32,
+        },
+    ))
 }
 
 /// Ends an observed drag. Returns true when the release belonged to a drag (moved at least
 /// 24 px), so it must not count as a click. Only a drop on the same taskbar is reported.
 fn finish_drag(released: &Pinned) -> bool {
+    // Another button's release is not the end of the primary-button drag.
+    if stacks::primary_button_down() {
+        return false;
+    }
     let Some(point) = cursor() else {
         return false;
     };
-    let (drag, receiver) = {
+    let (drag, receiver, previous, release_on_bar) = {
         let mut state = lock(&STATE);
         let Some(drag) = state.drag.take() else {
             return false;
         };
-        (drag, state.receiver)
+        let release_on_bar = released.root != 0 && state.owner(released.root) == drag.bar;
+        let previous = state
+            .pinned
+            .iter()
+            .find(|item| {
+                !drag.last_target.is_empty()
+                    && proto::same_id(&item.app_id, &drag.last_target)
+                    && state.owner(item.root) == drag.bar
+            })
+            .cloned();
+        (drag, state.receiver, previous, release_on_bar)
     };
+    if let Some(previous) = &previous {
+        let queue = previous.queue.clone();
+        let previous = Arc::clone(previous);
+        enqueue(&queue, move || drag_target(&previous, false));
+    }
     let (dx, dy) = (
         i64::from(point.x) - i64::from(drag.start.x),
         i64::from(point.y) - i64::from(drag.start.y),
@@ -1582,36 +1716,37 @@ fn finish_drag(released: &Pinned) -> bool {
         || !same_monitor(point, drag.bar)
         || receiver == 0
         || !unsafe { IsWindow(receiver as HWND) }.as_bool()
-        || unsafe { GetTickCount64() }.wrapping_sub(drag.started) > 5000
+        || unsafe { GetTickCount64() }.wrapping_sub(drag.started) > 20_000
     {
         return true;
     }
-    let inside = |r: &RECT, x: i32, y: i32| {
-        r.right > r.left
-            && r.bottom > r.top
-            && point.x >= r.left - x
-            && point.x < r.right + x
-            && point.y >= r.top - y
-            && point.y < r.bottom + y
+    // Both XAML reads stay on this callback's UI thread, after releasing STATE. A remembered
+    // button from another root is never accessed here, even when it shares the taskbar HWND.
+    let release_snapshot = release_on_bar
+        .then(|| visible_button_snapshot(released))
+        .flatten();
+    let same_element = previous
+        .as_ref()
+        .is_some_and(|item| std::ptr::eq(item.as_ref(), released));
+    let remembered_snapshot = previous.as_ref().and_then(|item| {
+        (release_on_bar && item.root == released.root && !same_element)
+            .then(|| visible_button_snapshot(item))
+            .flatten()
+    });
+    let remembered = if same_element {
+        release_snapshot.as_ref()
+    } else {
+        remembered_snapshot.as_ref()
     };
-    let mut target = Vec::new();
-    if !released.app_id.is_empty() && !proto::same_id(&released.app_id, &drag.source) {
-        let hit = released.button.get().filter(|b| {
-            b.cast::<UIElement>()
-                .and_then(|b| b.Visibility())
-                .is_ok_and(|v| v == VISIBLE)
-        });
-        if hit
-            .as_ref()
-            .and_then(bounds)
-            .is_some_and(|r| inside(&r, 0, 0))
-        {
-            target = released.app_id.clone();
-        }
-    }
-    if target.is_empty() && inside(&drag.last_bounds, 80, 30) {
-        target = drag.last_target;
-    }
+    let target = drop_target_at(
+        point,
+        &drag.source,
+        release_snapshot.as_ref(),
+        remembered,
+        &drag.last_target,
+        drag.last_target_ms,
+        unsafe { GetTickCount64() },
+    );
     // The app gets one last bounded UI Automation hit test if the target is still unknown.
     let drop = proto::Drop {
         taskbar: drag.bar as u64,
@@ -1634,6 +1769,22 @@ fn hover(item: &Pinned, hovering: Option<bool>) {
     };
     let hovering = hovering.unwrap_or(state.hovering);
     motion::hover(&panel, &mut state, mode, hovering);
+}
+
+fn drag_target(item: &Pinned, active: bool) {
+    let mode = lock(&STATE).hover_mode;
+    let (Some(panel), Ok(mut state)) = (item.panel.get(), item.motion.try_lock()) else {
+        return;
+    };
+    motion::drag_target(&panel, &mut state, mode, active);
+}
+
+fn leave(item: &Pinned) {
+    let mode = lock(&STATE).hover_mode;
+    let (Some(panel), Ok(mut state)) = (item.panel.get(), item.motion.try_lock()) else {
+        return;
+    };
+    motion::leave(&panel, &mut state, mode);
 }
 
 fn on_wheel(item: &Arc<Pinned>, args: &PointerRoutedEventArgs) {
@@ -1676,16 +1827,19 @@ fn on_wheel(item: &Arc<Pinned>, args: &PointerRoutedEventArgs) {
 
 /// Taskbar AppId from the button's automation id `Appid: <id>`; stable across reorder and
 /// open/close. Empty when the button has none.
-fn app_id(button: &FrameworkElement) -> Vec<u16> {
-    let id = FrameworkElementAutomationPeer::CreatePeerForElement(button)
-        .and_then(|peer| peer.GetAutomationId())
-        .unwrap_or_default();
+fn parse_app_id(id: &str) -> Vec<u16> {
     match id.strip_prefix("Appid: ") {
         Some(id) if !id.is_empty() && id.encode_utf16().count() <= 256 => {
             id.encode_utf16().collect()
         }
         _ => Vec::new(),
     }
+}
+
+fn app_id(button: &FrameworkElement) -> Vec<u16> {
+    FrameworkElementAutomationPeer::CreatePeerForElement(button)
+        .and_then(|peer| peer.GetAutomationId())
+        .map_or_else(|_| Vec::new(), |id| parse_app_id(&id))
 }
 
 /// Auto-hide reveal: animate the XAML content of one taskbar. Returns the number of roots.
@@ -1735,8 +1889,12 @@ fn start_entrance(w: WPARAM, l: LPARAM) -> LRESULT {
     };
     for item in &targets {
         let item = item.clone();
+        let generation = item.entrance_generation.fetch_add(1, Ordering::Relaxed) + 1;
         let queue = item.queue.clone();
         enqueue(&queue, move || {
+            if item.entrance_generation.load(Ordering::Relaxed) != generation {
+                return;
+            }
             let Some(element) = item.element.get() else {
                 return;
             };
@@ -1880,9 +2038,151 @@ pub(crate) fn restore_all() {
                 }
                 if let (Some(panel), Ok(mut state)) = (item.panel.get(), item.motion.try_lock()) {
                     let hovering = state.hovering;
+                    motion::drag_target(&panel, &mut state, 0, false);
                     motion::hover(&panel, &mut state, 0, hovering);
                 }
             });
         }));
+    }
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::*;
+
+    #[test]
+    fn remembered_target_only_applies_near_a_recent_real_icon() {
+        let icon = RECT {
+            left: 100,
+            top: 500,
+            right: 148,
+            bottom: 548,
+        };
+        assert!(recent_drag_target(
+            POINT { x: 124, y: 524 },
+            &icon,
+            1000,
+            1200
+        ));
+        assert!(!recent_drag_target(
+            POINT { x: 196, y: 524 },
+            &icon,
+            1000,
+            1200
+        ));
+        assert!(recent_drag_target(
+            POINT { x: 124, y: 524 },
+            &icon,
+            1000,
+            1351
+        ));
+        assert!(!recent_drag_target(
+            POINT { x: 155, y: 524 },
+            &icon,
+            1000,
+            1351
+        ));
+        assert!(!recent_drag_target(
+            POINT { x: 124, y: 524 },
+            &icon,
+            1000,
+            3001
+        ));
+        assert!(!recent_drag_target(POINT { x: 124, y: 524 }, &icon, 0, 200));
+    }
+
+    #[test]
+    fn release_uses_current_button_bounds_after_reorder() {
+        let id = |name: &str| name.encode_utf16().collect::<Vec<_>>();
+        let rect = |left| RECT {
+            left,
+            top: 500,
+            right: left + 48,
+            bottom: 548,
+        };
+        // "b" was hovered at x=100, but Explorer moved "c" there before release.
+        let source = id("a");
+        let remembered = (id("b"), rect(200));
+        let release = (id("c"), rect(100));
+        assert_eq!(
+            drop_target_at(
+                POINT { x: 124, y: 524 },
+                &source,
+                Some(&release),
+                Some(&remembered),
+                &id("b"),
+                1000,
+                1200
+            ),
+            id("c")
+        );
+        assert_eq!(
+            drop_target_at(
+                POINT { x: 224, y: 524 },
+                &source,
+                Some(&release),
+                Some(&remembered),
+                &id("b"),
+                1000,
+                1200
+            ),
+            id("b")
+        );
+        assert_eq!(
+            drop_target_at(
+                POINT { x: 254, y: 524 },
+                &source,
+                Some(&release),
+                Some(&remembered),
+                &id("b"),
+                1000,
+                1200
+            ),
+            id("b")
+        );
+        let overlapping = (id("b"), rect(100));
+        assert!(
+            drop_target_at(
+                POINT { x: 124, y: 524 },
+                &source,
+                Some(&release),
+                Some(&overlapping),
+                &id("b"),
+                1000,
+                1200
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn stale_or_unknown_release_target_is_deferred_to_app_hit_test() {
+        let id = |name: &str| name.encode_utf16().collect::<Vec<_>>();
+        let rect = RECT {
+            left: 100,
+            top: 500,
+            right: 148,
+            bottom: 548,
+        };
+        let point = POINT { x: 124, y: 524 };
+        let source = id("a");
+        let recycled_remembered = (id("c"), rect);
+        assert!(
+            drop_target_at(
+                point,
+                &source,
+                None,
+                Some(&recycled_remembered),
+                &id("b"),
+                1000,
+                1200
+            )
+            .is_empty()
+        );
+        assert!(drop_target_at(point, &source, None, None, &id("b"), 1000, 1200).is_empty());
+        let source_button = (source.clone(), rect);
+        assert!(
+            drop_target_at(point, &source, Some(&source_button), None, &[], 0, 1200).is_empty()
+        );
     }
 }

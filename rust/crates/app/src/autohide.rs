@@ -56,6 +56,19 @@ fn hidden(bar: &Taskbar) -> bool {
 }
 
 impl AutoHide {
+    /// Remember the current positions before listening for Explorer's next location event.
+    /// Otherwise the first reveal after startup has no preceding hidden event to compare with.
+    pub fn seed_entrance(&mut self, bars: &[Taskbar]) {
+        for bar in bars {
+            self.was_hidden
+                .entry(bar.handle as isize)
+                .or_insert_with(|| {
+                    let visible = bar.bounds.intersect(&bar.screen.bounds);
+                    visible.height() <= 2 || visible.width() <= 2
+                });
+        }
+    }
+
     pub fn enabled(&mut self) -> bool {
         let now = Instant::now();
         match self.cached {
@@ -379,5 +392,46 @@ mod tests {
     #[test]
     fn colorref_swaps_red_and_blue() {
         assert_eq!(colorref(0x8BB8E8), 0xE8B88B);
+    }
+
+    #[test]
+    fn seeds_a_hidden_bar_without_overwriting_its_next_transition() {
+        let screen = Rect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let bar = Taskbar {
+            handle: 1 as HWND,
+            bounds: Rect {
+                left: 0,
+                top: 1078,
+                right: 1920,
+                bottom: 1150,
+            },
+            screen: crate::win::Screen {
+                handle: core::ptr::null_mut(),
+                device: String::new(),
+                bounds: screen,
+                work: screen,
+                primary: true,
+            },
+        };
+        let mut state = AutoHide::default();
+        state.seed_entrance(std::slice::from_ref(&bar));
+        assert_eq!(state.was_hidden.get(&1), Some(&true));
+        // A later refresh must not make the first location event lose the hidden state.
+        let visible = Taskbar {
+            handle: 1 as HWND,
+            bounds: Rect {
+                top: 1008,
+                bottom: 1080,
+                ..bar.bounds
+            },
+            screen: bar.screen,
+        };
+        state.seed_entrance(std::slice::from_ref(&visible));
+        assert_eq!(state.was_hidden.get(&1), Some(&true));
     }
 }
