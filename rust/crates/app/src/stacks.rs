@@ -277,7 +277,7 @@ fn upper(unit: u16) -> u16 {
 }
 
 /// The large shell icon of an app (`StackAppIcon`), or null. The caller destroys it.
-fn app_icon(member: &StackMember) -> HICON {
+pub(crate) fn app_icon(member: &StackMember) -> HICON {
     let mut info = SHFILEINFOW::default();
     let size = size_of::<SHFILEINFOW>() as u32;
     if !member.app_id.contains('\\') {

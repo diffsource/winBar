@@ -19,6 +19,14 @@ jobs:
       - name: Bindings are up to date
         run: |
           cargo run -q -p gen
+      - uses: actions/upload-artifact@v4
+        with:
+          name: generated-bindings
+          path: |
+            rust/crates/tap/src/bindings.rs
+            rust/crates/app/src/bindings.rs
+      - name: Compare generated bindings
+        run: |
           git diff --exit-code -- crates/tap/src/bindings.rs crates/app/src/bindings.rs
       - name: Simplified Chinese coverage
         run: python ../localization/check.py
