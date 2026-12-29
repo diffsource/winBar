@@ -1829,12 +1829,9 @@ fn app_drop_intent(drag: &Drag, point: POINT, now: u64, live: Option<Vec<u16>>) 
     if !drag.snapshot.is_empty() {
         return armed_drag_target(drag, point, now, live);
     }
-    // With no snapshot, only an observed Enter/Move at the target center can establish intent.
-    // Elapsed time since pressing the source alone would misclassify Explorer's native reorder.
-    if !drag.snapshot_tried
-        && !drag.last_target.is_empty()
-        && entered_center_armed(drag, point, now)
-    {
+    // With no usable snapshot, only an observed Enter/Move at the target center can establish
+    // intent, even if a snapshot attempt failed. Elapsed time on its own is insufficient.
+    if !drag.last_target.is_empty() && entered_center_armed(drag, point, now) {
         drag.last_target.clone()
     } else {
         Vec::new()
@@ -2731,8 +2728,10 @@ mod drag_tests {
         assert!(app_drop_intent(&drag, center, 4979, None).is_empty());
         assert_eq!(app_drop_intent(&drag, center, 4980, None), drag.last_target);
         assert!(app_drop_intent(&drag, POINT { x: 200, y: 524 }, 5000, None).is_empty());
-        // A failed snapshot is not replaced with the now-shifted live icon rectangle.
+        // A failed snapshot still permits the separately observed target-center hold.
         drag.snapshot_tried = true;
+        assert_eq!(app_drop_intent(&drag, center, 5000, None), drag.last_target);
+        drag.entered_center_point = Some(POINT { x: 120, y: 524 });
         assert!(app_drop_intent(&drag, center, 5000, None).is_empty());
     }
 
