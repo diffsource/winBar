@@ -1018,15 +1018,26 @@ impl Page<'_> {
                 "Windows blendet die Taskleiste aus, bis du die Maus an den Bildschirmrand bewegst.",
                 "Windows blendet d Taskleischte us, bis d Muus a de Bildschirmrand gaht.",
             )),
-            check(
-                self.l("Show a subtle edge handle while the taskbar is hidden", "Schmalen Griff am Rand zeigen, wenn die Taskleiste verborgen ist", "Schmale Griff am Rand zeige, wänn d Taskleischte versteckt isch"),
-                s.edge_handle,
-                set_flag("EdgeHandle"),
+            choice(
+                self.l("Edge indicator", "Anzeige am Bildschirmrand", "Aazeig am Bildschirmrand"),
+                vec![
+                    self.l("Off", "Aus", "Us"),
+                    self.l("Accent line", "Akzentlinie", "Akzentlinie"),
+                    self.l("Home indicator", "Home-Indikator", "Home-Indikator"),
+                ],
+                if s.edge_handle { 1 + s.edge_handle_style } else { 0 },
+                true,
+                act(|shell, selected| {
+                    save(shell, |e| {
+                        e.store.set("EdgeHandle", (selected != 0).into());
+                        e.store.set("EdgeHandleStyle", u32::from(selected == 2).into());
+                    });
+                }),
             ),
             Row::Hint(self.l(
-                "Only appears with Windows auto-hide. The handle never blocks the screen edge.",
-                "Erscheint nur beim automatischen Ausblenden. Der Griff blockiert den Bildschirmrand nicht.",
-                "Erschiint nur bim automatische Uusblände. De Griff blockiert de Bildschirmrand nöd.",
+                "Appears only while Windows auto-hide hides the taskbar. The indicator never blocks the screen edge.",
+                "Erscheint nur, während Windows die Taskleiste automatisch ausblendet. Die Anzeige blockiert den Bildschirmrand nicht.",
+                "Erschiint nur, wänn Windows d Taskleischte automatisch usbländet. D Aazeig blockiert de Bildschirmrand nöd.",
             )),
             check(
                 self.l("Hide the taskbar completely while winBar runs", "Taskleiste komplett verstecken (solange winBar läuft)", "Taskleischte ganz verstecke (solang winBar lauft)"),
@@ -2638,6 +2649,27 @@ impl Page<'_> {
         rows.push(Row::Buttons(buttons));
 
         rows.push(Row::Section(self.l(
+            "Configuration",
+            "Konfiguration",
+            "Konfiguration",
+        )));
+        rows.push(Row::Hint(self.l(
+            "Save or load all winBar settings in one file. Exports include saved app and folder paths, profiles, scenes and workspaces.",
+            "Alle winBar-Einstellungen in einer Datei speichern oder laden. Exporte enthalten gespeicherte App- und Ordnerpfade, Profile, Szenen und Arbeitsbereiche.",
+            "Alli winBar-Iistellige i einere Datei speichere oder lade. Export enthaltet gspeichereti App- und Ordnerpfad, Profil, Szene und Arbetsbriich.",
+        )));
+        rows.push(Row::Buttons(vec![
+            (
+                self.l("Export config…", "Konfiguration exportieren…", "Konfiguration exportiere…"),
+                act(move |_, _| export_config(lang)),
+            ),
+            (
+                self.l("Import config…", "Konfiguration importieren…", "Konfiguration importiere…"),
+                act(move |shell, _| import_config(shell, lang)),
+            ),
+        ]));
+
+        rows.push(Row::Section(self.l(
             "Holm notch",
             "Holm-Notch",
             "Holm-Notch",
@@ -2919,6 +2951,121 @@ fn edit_workspaces(shell: HWND, id: &str, change: impl FnOnce(&mut Vec<Value>, u
         }
         e.store.set("Workspaces", list.into());
     });
+}
+
+fn config_filter(lang: Language) -> String {
+    tr(
+        lang,
+        "winBar configuration (*.json)\0*.json",
+        "winBar-Konfiguration (*.json)\0*.json",
+        "winBar-Konfiguration (*.json)\0*.json",
+    )
+}
+
+fn export_config(lang: Language) {
+    let Some(path) = file_dialog(true, &config_filter(lang), "json", "winBar-config.json") else {
+        return;
+    };
+    let result = ENGINE.with_borrow(|engine| {
+        engine.as_ref().map(|engine| {
+            engine
+                .store
+                .export_config(std::path::Path::new(&path), true)
+        })
+    });
+    match result {
+        Some(Ok(())) => inform(&tr(
+            lang,
+            "Configuration exported.",
+            "Konfiguration exportiert.",
+            "Konfiguration exportiert.",
+        )),
+        _ => inform(&tr(
+            lang,
+            "The configuration could not be saved. Check the file name and destination.",
+            "Die Konfiguration konnte nicht gespeichert werden. Prüfe Dateiname und Speicherort.",
+            "D Konfiguration het nöd chöne gspeicheret wärde. Prüef Dateiname und Speicherort.",
+        )),
+    }
+}
+
+fn import_config(shell: HWND, lang: Language) {
+    let Some(path) = file_dialog(false, &config_filter(lang), "json", "") else {
+        return;
+    };
+    let imported = match settings::Store::read_config(std::path::Path::new(&path)) {
+        Ok(imported) => imported,
+        Err(_) => {
+            inform(&tr(
+                lang,
+                "This file is not a readable full winBar configuration.",
+                "Diese Datei ist keine lesbare vollständige winBar-Konfiguration.",
+                "Die Datei isch kei läsbari vollständigi winBar-Konfiguration.",
+            ));
+            return;
+        }
+    };
+    let preview = format!(
+        "{}\n\n{} {}\n{} {}\n{} {}\n{} {}\n\n{}",
+        tr(
+            lang,
+            "Replace all current winBar settings with this file?",
+            "Alle aktuellen winBar-Einstellungen durch diese Datei ersetzen?",
+            "Alli aktuelle winBar-Iistellige mit dere Datei ersetze?",
+        ),
+        tr(lang, "Saved with winBar:", "Gespeichert mit winBar:", "Gspeicheret mit winBar:"),
+        imported.app_version(),
+        tr(lang, "Settings entries:", "Einstellungseinträge:", "Iistelligsiiträg:"),
+        imported.key_count(),
+        tr(lang, "App folders:", "App-Ordner:", "App-Ordner:"),
+        imported.settings().app_stacks.groups.len(),
+        tr(lang, "Scenes:", "Szenen:", "Szene:"),
+        imported.settings().scenes.len(),
+        tr(
+            lang,
+            "Your current settings will be backed up before import.",
+            "Deine aktuellen Einstellungen werden vor dem Import gesichert.",
+            "Dini aktuelle Iistellige wärdet vor em Import gsicheret.",
+        ),
+    );
+    if !confirm(&preview) {
+        return;
+    }
+    let result = ENGINE.with_borrow_mut(|engine| {
+        engine
+            .as_mut()
+            .map(|engine| engine.store.apply_config(imported))
+    });
+    match result {
+        Some(Ok(backup)) => {
+            crate::change_settings(shell, |_| {});
+            ui::rebuild_all();
+            let mut message = tr(
+                lang,
+                "Configuration imported.",
+                "Konfiguration importiert.",
+                "Konfiguration importiert.",
+            );
+            if let Some(backup) = backup {
+                message.push_str("\n\n");
+                message.push_str(&tr(
+                    lang,
+                    "Previous settings backup:",
+                    "Sicherung der vorherigen Einstellungen:",
+                    "Sicherig vo de vorherige Iistellige:",
+                ));
+                message.push('\n');
+                message.push_str(&backup.display().to_string());
+            }
+            inform(&message);
+        }
+        _ => inform(&tr(
+            lang,
+            "The configuration could not be imported. Your current settings were kept.",
+            "Die Konfiguration konnte nicht importiert werden. Deine aktuellen Einstellungen blieben erhalten.",
+            "D Konfiguration het nöd chöne importiert wärde. Dini aktuelle Iistellige sind blibe.",
+        )),
+    }
 }
 
 fn share_design(lang: Language) {

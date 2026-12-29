@@ -121,6 +121,7 @@ Integers unless noted. Defaults in brackets.
 | `RightModes` (int[4]) | Clock, Quick Settings, tray icons, language indicator. Each: 0 always, 1 Alt or nearby pointer, 2 off, 3 only with Alt |
 | `HidePinnedUntilAlt` (bool) | Hide pinned apps until Alt is held |
 | `EdgeHandle` (bool) [false] | Click-through cue at the screen edge while Windows auto-hide hides a horizontal taskbar |
+| `EdgeHandleStyle` [0] | Edge cue style: 0 accent line, 1 centered home indicator; requires `EdgeHandle` and Windows auto-hide |
 | `KeepPinnedCount` [0] | 0-5 pinned favorites that stay visible when the above is on |
 | `WheelCycleWindows` (bool) [false] | Scroll over a desktop app icon to cycle its open windows; window discovery happens only on a wheel notch |
 | `FocusLens` (bool) | Show only the active app; reveal other running apps with Alt |
