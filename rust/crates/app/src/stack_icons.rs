@@ -9,6 +9,11 @@ use windows_core::Interface;
 const MINI_SIDE: usize = 34;
 const MINI_POSITIONS: [(usize, usize); 4] = [(10, 10), (52, 10), (10, 52), (52, 52)];
 
+fn tile_icon_count(members: usize) -> usize {
+    // WBS1 uses '+' in the fourth cell for a larger folder. Preserve that quiet overflow hint.
+    if members > 4 { 3 } else { members.min(4) }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IconMember {
     app_id: String,
@@ -32,13 +37,11 @@ impl Source {
             if icons.is_empty() {
                 return true;
             }
-            let expected: &[StackMember] =
-                settings.app_stacks.groups.get(slot).map_or(&[], |saved| {
-                    saved
-                        .members
-                        .get(..saved.members.len().min(4))
-                        .unwrap_or(&[])
-                });
+            let expected: &[StackMember] = settings
+                .app_stacks
+                .groups
+                .get(slot)
+                .map_or(&[], |saved| saved.members.get(..icons.len()).unwrap_or(&[]));
             icons.len() == expected.len()
                 && icons.iter().zip(expected).all(|(stored, current)| {
                     stored.app_id == current.app_id && stored.launch_path == current.launch_path
@@ -59,7 +62,7 @@ impl Source {
             source.icons[slot] = saved
                 .members
                 .iter()
-                .take(4)
+                .take(tile_icon_count(group.ids.len()))
                 .map(|member| IconMember {
                     app_id: member.app_id.clone(),
                     launch_path: member.launch_path.clone(),
@@ -183,5 +186,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn larger_folders_keep_the_fourth_cell_for_more_apps() {
+        assert_eq!(tile_icon_count(2), 2);
+        assert_eq!(tile_icon_count(4), 4);
+        assert_eq!(tile_icon_count(5), 3);
+        assert_eq!(tile_icon_count(12), 3);
     }
 }
