@@ -2248,8 +2248,16 @@ pub mod Windows {
                     *mut *mut core::ffi::c_void,
                 )
                     -> windows_core::HRESULT,
-                PointerCaptureLostEvent: usize,
-                PointerCanceledEvent: usize,
+                pub PointerCaptureLostEvent: unsafe extern "system" fn(
+                    *mut core::ffi::c_void,
+                    *mut *mut core::ffi::c_void,
+                )
+                    -> windows_core::HRESULT,
+                pub PointerCanceledEvent: unsafe extern "system" fn(
+                    *mut core::ffi::c_void,
+                    *mut *mut core::ffi::c_void,
+                )
+                    -> windows_core::HRESULT,
                 pub PointerWheelChangedEvent: unsafe extern "system" fn(
                     *mut core::ffi::c_void,
                     *mut *mut core::ffi::c_void,
@@ -2584,6 +2592,26 @@ pub mod Windows {
                     Self::IUIElementStatics(|this| unsafe {
                         let mut result__ = core::mem::zeroed();
                         (windows_core::Interface::vtable(this).PointerExitedEvent)(
+                            windows_core::Interface::as_raw(this),
+                            &mut result__,
+                        )
+                        .and_then(|| windows_core::imp::from_abi(result__))
+                    })
+                }
+                pub fn PointerCaptureLostEvent() -> windows_core::Result<RoutedEvent> {
+                    Self::IUIElementStatics(|this| unsafe {
+                        let mut result__ = core::mem::zeroed();
+                        (windows_core::Interface::vtable(this).PointerCaptureLostEvent)(
+                            windows_core::Interface::as_raw(this),
+                            &mut result__,
+                        )
+                        .and_then(|| windows_core::imp::from_abi(result__))
+                    })
+                }
+                pub fn PointerCanceledEvent() -> windows_core::Result<RoutedEvent> {
+                    Self::IUIElementStatics(|this| unsafe {
+                        let mut result__ = core::mem::zeroed();
+                        (windows_core::Interface::vtable(this).PointerCanceledEvent)(
                             windows_core::Interface::as_raw(this),
                             &mut result__,
                         )

@@ -129,6 +129,8 @@ struct RootDragWatch {
     content: Arc<UiWeak<UIElement>>,
     moved: bool,
     released: bool,
+    canceled: bool,
+    capture_lost: bool,
 }
 
 struct State {
@@ -149,7 +151,7 @@ struct State {
     groups: Vec<proto::StackGroup>,
     hovered: Option<Hovered>,
     drag: Option<Drag>,
-    /// One handled-too move/release observer per XAML root. Weak references do not retain roots.
+    /// One handled-too pointer observer per XAML root. Weak references do not retain roots.
     drag_roots: Vec<RootDragWatch>,
 }
 
@@ -1321,14 +1323,24 @@ fn watch_drag_root(button: &UIElement, root: usize) {
         .drag_roots
         .iter()
         .find(|watch| watch.root == root)
-        .map(|watch| (Arc::clone(&watch.content), watch.moved, watch.released));
-    let (had_move, had_release) = existing
-        .filter(|(weak, _, _)| {
+        .map(|watch| {
+            (
+                Arc::clone(&watch.content),
+                watch.moved,
+                watch.released,
+                watch.canceled,
+                watch.capture_lost,
+            )
+        });
+    let (had_move, had_release, had_cancel, had_capture_lost) = existing
+        .filter(|(weak, _, _, _, _)| {
             weak.get()
                 .is_some_and(|previous| identity(&previous) == identity(&content))
         })
-        .map_or((false, false), |(_, moved, released)| (moved, released));
-    if had_move && had_release {
+        .map_or((false, false, false, false), |(_, moved, released, cancel, lost)| {
+            (moved, released, cancel, lost)
+        });
+    if had_move && had_release && had_cancel && had_capture_lost {
         return;
     }
     // Weak XAML references can only be resolved on their owning UI thread. Prune expired roots
@@ -1366,7 +1378,23 @@ fn watch_drag_root(button: &UIElement, root: usize) {
             root,
             finish_drag_from_root,
         );
-    if moved || released {
+    // Explorer can end a press through cancellation or capture loss without a routed release.
+    // A held primary button still belongs to Explorer's native drag, so leave that gesture alone.
+    let canceled = had_cancel
+        || on_root_pointer(
+            &content,
+            UIElement::PointerCanceledEvent(),
+            root,
+            clear_released_drag_from_root,
+        );
+    let capture_lost = had_capture_lost
+        || on_root_pointer(
+            &content,
+            UIElement::PointerCaptureLostEvent(),
+            root,
+            clear_released_drag_from_root,
+        );
+    if moved || released || canceled || capture_lost {
         let mut state = lock(&STATE);
         state.drag_roots.retain(|watch| watch.root != root);
         state.drag_roots.push(RootDragWatch {
@@ -1374,6 +1402,8 @@ fn watch_drag_root(button: &UIElement, root: usize) {
             content: Arc::new(weak),
             moved,
             released,
+            canceled,
+            capture_lost,
         });
         if state.drag_roots.len() > MAX_DRAG_ROOT_WATCHES {
             let active = state
@@ -1405,6 +1435,10 @@ fn finish_drag_from_root(root: usize) {
     if let Some(item) = item {
         finish_drag(&item);
     }
+}
+
+fn clear_released_drag_from_root(_: usize) {
+    clear_released_drag();
 }
 
 /// Hover springs, wheel notches, stack hover and drags on an app button. Explorer may
@@ -1832,9 +1866,7 @@ fn source_peer_rect(
     snapshot: &[(Vec<u16>, RECT)],
     fallback: impl FnOnce() -> Option<RECT>,
 ) -> Option<RECT> {
-    let mut matches = snapshot
-        .iter()
-        .filter(|(id, _)| proto::same_id(id, source));
+    let mut matches = snapshot.iter().filter(|(id, _)| proto::same_id(id, source));
     match (matches.next(), matches.next()) {
         (Some((_, rect)), None) => Some(*rect),
         _ => fallback(),
