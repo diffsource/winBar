@@ -686,7 +686,9 @@ impl Engine {
                     if source.has_members() {
                         let latest = self.stack_icon_generation.clone();
                         let receiver = tap as usize;
-                        std::thread::spawn(move || {
+                        // Failure to create a worker leaves the WBS1 initial tile usable. It
+                        // must not panic on the app message thread and exit winBar.
+                        let _ = std::thread::Builder::new().spawn(move || {
                             if latest.load(Ordering::Acquire) != generation {
                                 return;
                             }
