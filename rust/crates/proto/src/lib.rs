@@ -35,6 +35,11 @@ pub const MSG_HOVER_MOTION: u32 = WM_APP + 7;
 pub const MSG_ENTRANCE: u32 = WM_APP + 8;
 /// wParam 1 sends `WBC1` wheel events to the hover receiver, 0 stops them.
 pub const MSG_WHEEL: u32 = WM_APP + 9;
+/// Read-only helper diagnostic query. wParam selects a counter; 0 returns the protocol magic.
+/// Unknown or older helpers return 0. No setting or XAML element is changed by this message.
+pub const MSG_DIAG: u32 = WM_APP + 10;
+/// Reply to `MSG_DIAG` selector 0, identifying a helper with read-only diagnostics.
+pub const DIAG_MAGIC: usize = 0x5742_4447; // WBDG
 /// `COPYDATASTRUCT::dwData` of a per-monitor snapshot.
 pub const WBM6: usize = 0x5742_4D36;
 /// `COPYDATASTRUCT::dwData` of a wheel notch over an app icon, DLL to app.

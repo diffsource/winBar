@@ -42,10 +42,14 @@ fn time(ms: i64) -> TimeSpan {
 
 fn animations_enabled() -> bool {
     // The filtered bindings have no constructor; activate the class directly.
-    windows_core::factory::<UISettings, windows_core::imp::IGenericFactory>()
+    let enabled = windows_core::factory::<UISettings, windows_core::imp::IGenericFactory>()
         .and_then(|f| f.ActivateInstance::<UISettings>())
         .and_then(|s| s.AnimationsEnabled())
-        .unwrap_or(false)
+        .unwrap_or(false);
+    if !enabled {
+        crate::diag::policy_disabled();
+    }
+    enabled
 }
 
 /// Scale, spring damping and rise in pixels for a hover mode (1 magnify, 2 lift, 3 quick pop).
@@ -62,10 +66,17 @@ fn hover_curve(mode: u32, hovering: bool) -> (f32, f32, f32) {
 /// running-state transitions.
 pub(crate) fn hover(panel: &FrameworkElement, motion: &mut Motion, mode: u32, hovering: bool) {
     motion.hovering = hovering;
+    if hovering {
+        crate::diag::motion_attempt();
+    }
+    if motion.unavailable {
+        crate::diag::motion_unavailable();
+    }
     if motion.unavailable || (mode != 0 && !hovering && !motion.prepared) {
         return;
     }
     if apply_hover(panel, motion, mode, hovering, false).is_err() {
+        crate::diag::motion_failed();
         restore_hover(panel, motion);
         motion.unavailable = true;
     }
