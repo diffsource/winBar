@@ -29,6 +29,13 @@ static LIVE_QUERY_MAX_MS: AtomicU32 = AtomicU32::new(0);
 static PRESS_SNAPSHOT_MAX_MS: AtomicU32 = AtomicU32::new(0);
 static LIVE_X_CENTER_Y_OUTSIDE: AtomicU32 = AtomicU32::new(0);
 static CANDIDATE_SWITCHED: AtomicU32 = AtomicU32::new(0);
+static PRESS_HANDLER_REGISTERED: AtomicU32 = AtomicU32::new(0);
+static PRESS_HANDLER_FAILED: AtomicU32 = AtomicU32::new(0);
+static PRESS_CALLBACK_RAW: AtomicU32 = AtomicU32::new(0);
+static PRESS_CALLBACK_RESOLVED: AtomicU32 = AtomicU32::new(0);
+static PRESS_WITHOUT_APP_ID: AtomicU32 = AtomicU32::new(0);
+static PRESS_WITHOUT_PRIMARY_DOWN: AtomicU32 = AtomicU32::new(0);
+static PRESS_WITHOUT_RECEIVER: AtomicU32 = AtomicU32::new(0);
 
 macro_rules! event {
     ($name:ident, $counter:ident) => {
@@ -62,6 +69,13 @@ event!(release_intent, RELEASE_INTENT);
 event!(drop_queued, DROP_QUEUED);
 event!(live_x_center_y_outside, LIVE_X_CENTER_Y_OUTSIDE);
 event!(candidate_switched, CANDIDATE_SWITCHED);
+event!(press_handler_registered, PRESS_HANDLER_REGISTERED);
+event!(press_handler_failed, PRESS_HANDLER_FAILED);
+event!(press_callback_raw, PRESS_CALLBACK_RAW);
+event!(press_callback_resolved, PRESS_CALLBACK_RESOLVED);
+event!(press_without_app_id, PRESS_WITHOUT_APP_ID);
+event!(press_without_primary_down, PRESS_WITHOUT_PRIMARY_DOWN);
+event!(press_without_receiver, PRESS_WITHOUT_RECEIVER);
 
 pub(crate) fn record_live_query_ms(elapsed: u64) {
     LIVE_QUERY_MAX_MS.fetch_max(elapsed.min(u32::MAX as u64) as u32, Ordering::Relaxed);
@@ -102,6 +116,15 @@ pub(crate) fn read(selector: usize, dormant: bool) -> isize {
         26 => RELEASE_ENV_FAIL.load(Ordering::Relaxed) as isize,
         27 => LIVE_X_CENTER_Y_OUTSIDE.load(Ordering::Relaxed) as isize,
         28 => CANDIDATE_SWITCHED.load(Ordering::Relaxed) as isize,
+        29 => PRESS_HANDLER_REGISTERED.load(Ordering::Relaxed) as isize,
+        30 => PRESS_HANDLER_FAILED.load(Ordering::Relaxed) as isize,
+        31 => PRESS_CALLBACK_RAW.load(Ordering::Relaxed) as isize,
+        32 => PRESS_CALLBACK_RESOLVED.load(Ordering::Relaxed) as isize,
+        33 => PRESS_WITHOUT_APP_ID.load(Ordering::Relaxed) as isize,
+        34 => PRESS_WITHOUT_PRIMARY_DOWN.load(Ordering::Relaxed) as isize,
+        35 => PRESS_WITHOUT_RECEIVER.load(Ordering::Relaxed) as isize,
+        36 => crate::guard(0, || crate::xaml::diagnostic_pinned_count() as isize),
+        37 => crate::guard(0, || crate::xaml::diagnostic_receiver_present() as isize),
         _ => 0,
     }
 }
