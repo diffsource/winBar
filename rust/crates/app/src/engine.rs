@@ -70,6 +70,8 @@ struct Sent {
     receiver: Option<usize>,
     stacks: Option<(u64, usize)>,
     stack_groups: Option<Vec<u8>>,
+    /// WBS1 bytes last evaluated for icon sources; normal pointer refreshes need no decode.
+    stack_icon_wire: Option<Vec<u8>>,
     stack_icons: Option<stack_icons::Source>,
 }
 
@@ -668,15 +670,17 @@ impl Engine {
             if !legacy
                 && self.sent.stack_groups.as_ref() == groups_payload.as_ref()
                 && let Some(groups) = self.sent.stack_groups.as_ref()
+                && (self.sent.stack_icon_wire.as_ref() != Some(groups)
+                    || !self
+                        .sent
+                        .stack_icons
+                        .as_ref()
+                        .is_some_and(|known| known.matches_settings(&s)))
                 && let Some(wire) = proto::decode_stacks(groups)
             {
-                if !self
-                    .sent
-                    .stack_icons
-                    .as_ref()
-                    .is_some_and(|known| known.matches(&s, &wire))
-                {
-                    let source = stack_icons::Source::from_settings(&s, &wire);
+                self.sent.stack_icon_wire = Some(groups.clone());
+                let source = stack_icons::Source::from_settings(&s, &wire);
+                if self.sent.stack_icons.as_ref() != Some(&source) {
                     self.sent.stack_icons = Some(source.clone());
                     let generation = self.stack_icon_generation.fetch_add(1, Ordering::AcqRel) + 1;
                     if source.has_members() {

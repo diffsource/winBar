@@ -24,7 +24,7 @@ windows_core::imp::define_interface!(
     0x905a0fef_bc53_11df_8c49_001e4fc686da
 );
 #[repr(C)]
-pub(crate) struct IBufferByteAccess_Vtbl {
+pub struct IBufferByteAccess_Vtbl {
     base__: windows_core::IUnknown_Vtbl,
     buffer:
         unsafe extern "system" fn(*mut core::ffi::c_void, *mut *mut u8) -> windows_core::HRESULT,

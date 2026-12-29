@@ -25,28 +25,24 @@ pub struct Source {
 impl Source {
     /// Common pointer/foreground refreshes compare borrowed strings and avoid allocating or
     /// starting a worker. Folder edits and helper restarts take the slower snapshot path.
-    pub fn matches(&self, settings: &Settings, wire: &[proto::StackGroup; 4]) -> bool {
-        wire.iter().enumerate().all(|(slot, group)| {
-            if self.members[slot] != proto::stack_icon_members(group) {
-                return false;
+    pub fn matches_settings(&self, settings: &Settings) -> bool {
+        self.icons.iter().enumerate().all(|(slot, icons)| {
+            // Unused or invalid WBS1 slots deliberately have no icon source. A membership edit
+            // changes the WBS1 bytes and takes the slow re-evaluation path.
+            if icons.is_empty() {
+                return true;
             }
-            let expected: &[StackMember] = if group.ids.len() >= 2 {
+            let expected: &[StackMember] =
                 settings.app_stacks.groups.get(slot).map_or(&[], |saved| {
                     saved
                         .members
                         .get(..saved.members.len().min(4))
                         .unwrap_or(&[])
+                });
+            icons.len() == expected.len()
+                && icons.iter().zip(expected).all(|(stored, current)| {
+                    stored.app_id == current.app_id && stored.launch_path == current.launch_path
                 })
-            } else {
-                &[]
-            };
-            self.icons[slot].len() == expected.len()
-                && self.icons[slot]
-                    .iter()
-                    .zip(expected)
-                    .all(|(stored, current)| {
-                        stored.app_id == current.app_id && stored.launch_path == current.launch_path
-                    })
         })
     }
 
