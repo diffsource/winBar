@@ -106,6 +106,8 @@ struct Drag {
     root: usize,
     from_folder_tile: bool,
     start: POINT,
+    /// Translation from Explorer's automation-peer rectangles to displayed screen pixels.
+    peer_offset: POINT,
     started: u64,
     last_target: Vec<u16>,
     last_target_ms: u64,
@@ -1413,12 +1415,12 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
         UIElement::PointerPressedEvent(),
         true,
         item,
-        |item, _| {
+        |item, args| {
             // A press on the child folder tile bubbles here too. Keep its drag origin.
             if item.tile_pressed.load(Ordering::Relaxed) {
                 return;
             }
-            begin_drag(item, false);
+            begin_drag(item, false, Some(args));
         },
     );
     on_pointer(
@@ -1616,7 +1618,7 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
                 return;
             }
             item.tile_pressed.store(true, Ordering::Relaxed);
-            begin_drag(item, true);
+            begin_drag(item, true, None);
             if let Some(notice) = item.stack_hover() {
                 notice.post(false, false);
             }
@@ -1732,7 +1734,106 @@ fn press_snapshot(root: usize, source: &[u16]) -> Vec<(Vec<u16>, RECT)> {
     snapshot
 }
 
-fn begin_drag(item: &Pinned, from_folder_tile: bool) -> bool {
+/// Explorer may park the auto-hidden taskbar below the screen while composition renders its
+/// buttons at the visible edge. Use the press event's button-local position to translate peer
+/// rectangles into the same screen coordinates as GetCursorPos. Invalid readings stay unshifted.
+fn peer_offset_from_pointer(
+    screen: POINT,
+    local: (f64, f64),
+    element: (f64, f64),
+    peer: RECT,
+) -> Option<POINT> {
+    let (width, height) = (
+        f64::from(peer.right) - f64::from(peer.left),
+        f64::from(peer.bottom) - f64::from(peer.top),
+    );
+    let (element_width, element_height) = element;
+    let (local_x, local_y) = local;
+    if width < 16.0
+        || height < 16.0
+        || ![element_width, element_height, local_x, local_y]
+            .iter()
+            .all(|value| value.is_finite())
+        || element_width < 8.0
+        || element_height < 8.0
+        || local_x < -2.0
+        || local_y < -2.0
+        || local_x > element_width + 2.0
+        || local_y > element_height + 2.0
+    {
+        return None;
+    }
+    let (scale_x, scale_y) = (width / element_width, height / element_height);
+    if !(0.75..=4.0).contains(&scale_x)
+        || !(0.75..=4.0).contains(&scale_y)
+        || (scale_x - scale_y).abs() > 0.3
+    {
+        return None;
+    }
+    let dx = f64::from(screen.x) - (f64::from(peer.left) + local_x * scale_x);
+    let dy = f64::from(screen.y) - (f64::from(peer.top) + local_y * scale_y);
+    if !dx.is_finite() || !dy.is_finite() || dx.abs() > 160.0 || dy.abs() > 160.0 {
+        return None;
+    }
+    Some(POINT {
+        x: dx.round() as i32,
+        y: dy.round() as i32,
+    })
+}
+
+fn translated_rect(rect: RECT, offset: POINT) -> Option<RECT> {
+    Some(RECT {
+        left: rect.left.checked_add(offset.x)?,
+        top: rect.top.checked_add(offset.y)?,
+        right: rect.right.checked_add(offset.x)?,
+        bottom: rect.bottom.checked_add(offset.y)?,
+    })
+}
+
+fn translate_snapshot(snapshot: &mut [(Vec<u16>, RECT)], offset: POINT) -> bool {
+    if snapshot
+        .iter()
+        .any(|(_, rect)| translated_rect(*rect, offset).is_none())
+    {
+        return false;
+    }
+    for (_, rect) in snapshot {
+        if let Some(shifted) = translated_rect(*rect, offset) {
+            *rect = shifted;
+        }
+    }
+    true
+}
+
+fn press_peer_offset(
+    item: &Pinned,
+    args: &PointerRoutedEventArgs,
+    screen: POINT,
+    snapshot: &[(Vec<u16>, RECT)],
+) -> Option<POINT> {
+    let mut source = snapshot
+        .iter()
+        .filter(|(id, _)| proto::same_id(id, &item.app_id));
+    let peer = source.next()?.1;
+    if source.next().is_some() {
+        return None;
+    }
+    let button = item.button.get()?;
+    let ui = button.cast::<UIElement>().ok()?;
+    let local = args.GetCurrentPoint(&ui).ok()?.Position().ok()?;
+    peer_offset_from_pointer(
+        screen,
+        (f64::from(local.x), f64::from(local.y)),
+        (button.ActualWidth().ok()?, button.ActualHeight().ok()?),
+        peer,
+    )
+}
+
+fn begin_drag(
+    item: &Pinned,
+    from_folder_tile: bool,
+    args: Option<&PointerRoutedEventArgs>,
+) -> bool {
     if item.app_id.is_empty() || !stacks::primary_button_down() {
         return false;
     }
@@ -1761,11 +1862,18 @@ fn begin_drag(item: &Pinned, from_folder_tile: bool) -> bool {
     if bar == 0 || bar == AMBIGUOUS {
         return false;
     }
-    let snapshot = if from_folder_tile {
+    let mut snapshot = if from_folder_tile {
         Vec::new()
     } else {
         press_snapshot(item.root, &item.app_id)
     };
+    let mut peer_offset = args
+        .filter(|_| !from_folder_tile && !snapshot.is_empty())
+        .and_then(|args| press_peer_offset(item, args, point, &snapshot))
+        .unwrap_or_default();
+    if !translate_snapshot(&mut snapshot, peer_offset) {
+        peer_offset = POINT::default();
+    }
     let snapshot_tried = !snapshot.is_empty();
     lock(&STATE).drag = Some(Drag {
         source: item.app_id.clone(),
@@ -1773,6 +1881,7 @@ fn begin_drag(item: &Pinned, from_folder_tile: bool) -> bool {
         root: item.root,
         from_folder_tile,
         start: point,
+        peer_offset,
         started: unsafe { GetTickCount64() },
         last_target: Vec::new(),
         last_target_ms: 0,
@@ -1920,6 +2029,7 @@ fn live_target_at(
     point: POINT,
     source: &[u16],
     snapshot: &[(Vec<u16>, RECT)],
+    peer_offset: POINT,
 ) -> Option<Vec<u16>> {
     if snapshot.is_empty() {
         return None;
@@ -1963,7 +2073,9 @@ fn live_target_at(
     let live = buttons
         .iter()
         .filter_map(|item| {
-            visible_button_snapshot(item).filter(|(id, _)| proto::same_id(id, &item.app_id))
+            visible_button_snapshot(item)
+                .filter(|(id, _)| proto::same_id(id, &item.app_id))
+                .and_then(|(id, rect)| translated_rect(rect, peer_offset).map(|rect| (id, rect)))
         })
         .collect::<Vec<_>>();
     unique_live_center(point, source, &live)
@@ -1977,7 +2089,7 @@ fn observe_drag_motion(root: usize) {
     }
     let Some(point) = cursor() else { return };
     let now = unsafe { GetTickCount64() };
-    let (started, source, mut snapshot, buttons) = {
+    let (started, source, mut snapshot, buttons, peer_offset) = {
         let mut state = lock(&STATE);
         if state.receiver == 0 {
             return;
@@ -1998,12 +2110,14 @@ fn observe_drag_motion(root: usize) {
                 drag.source.clone(),
                 drag.snapshot.clone(),
                 Vec::new(),
+                drag.peer_offset,
             )
         } else {
             drag.snapshot_tried = true;
             drag.last_sample_ms = now;
             let started = drag.started;
             let source = drag.source.clone();
+            let peer_offset = drag.peer_offset;
             let buttons = state
                 .pinned
                 .iter()
@@ -2011,7 +2125,7 @@ fn observe_drag_motion(root: usize) {
                 .take(DRAG_SNAPSHOT_LIMIT + 1)
                 .cloned()
                 .collect::<Vec<_>>();
-            (started, source, Vec::new(), buttons)
+            (started, source, Vec::new(), buttons, peer_offset)
         }
     };
     // Every object belongs to this XAML root and is read on its UI thread, outside STATE.
@@ -2024,8 +2138,11 @@ fn observe_drag_motion(root: usize) {
         } else {
             Vec::new()
         };
+        if !translate_snapshot(&mut snapshot, peer_offset) {
+            snapshot.clear();
+        }
     }
-    let live = live_target_at(root, point, &source, &snapshot);
+    let live = live_target_at(root, point, &source, &snapshot, peer_offset);
     let mut state = lock(&STATE);
     if let Some(drag) = state
         .drag
@@ -2042,7 +2159,18 @@ fn remember_drag_target(item: &Pinned) {
     if item.app_id.is_empty() || !stacks::primary_button_down() {
         return;
     }
-    let Some(target) = item.button.get().as_ref().and_then(bounds) else {
+    let peer_offset = lock(&STATE)
+        .drag
+        .as_ref()
+        .filter(|drag| drag.root == item.root)
+        .map_or(POINT::default(), |drag| drag.peer_offset);
+    let Some(target) = item
+        .button
+        .get()
+        .as_ref()
+        .and_then(bounds)
+        .and_then(|rect| translated_rect(rect, peer_offset))
+    else {
         return;
     };
     let center = POINT {
@@ -2278,7 +2406,13 @@ fn finish_drag(released: &Pinned) -> bool {
         if released.root != drag.root {
             return true;
         }
-        let live = live_target_at(drag.root, point, &drag.source, &drag.snapshot);
+        let live = live_target_at(
+            drag.root,
+            point,
+            &drag.source,
+            &drag.snapshot,
+            drag.peer_offset,
+        );
         let target = app_drop_intent(&drag, point, now, live);
         if target.is_empty() {
             return true;
@@ -2623,6 +2757,7 @@ mod drag_tests {
             root: 1,
             from_folder_tile: false,
             start: POINT { x: 124, y: 524 },
+            peer_offset: POINT::default(),
             started: 1000,
             last_target: Vec::new(),
             last_target_ms: 0,
@@ -2642,6 +2777,74 @@ mod drag_tests {
             last_live_point: None,
             last_live_ms: 0,
         }
+    }
+
+    #[test]
+    fn parked_peer_rectangles_are_aligned_to_the_visible_press() {
+        let source = RECT {
+            left: 900,
+            top: 1078,
+            right: 966,
+            bottom: 1150,
+        };
+        let offset = peer_offset_from_pointer(
+            POINT { x: 933, y: 1044 },
+            (22.0, 24.0),
+            (44.0, 48.0),
+            source,
+        );
+        assert_eq!(offset, Some(POINT { x: 0, y: -70 }));
+        let mut snapshot = vec![
+            ("a".encode_utf16().collect(), source),
+            (
+                "b".encode_utf16().collect(),
+                RECT {
+                    left: 966,
+                    right: 1032,
+                    ..source
+                },
+            ),
+        ];
+        let drop_point = POINT { x: 999, y: 1044 };
+        assert!(center_target(drop_point, &snapshot[0].0, &snapshot).is_empty());
+        assert!(translate_snapshot(
+            &mut snapshot,
+            offset.unwrap_or_default()
+        ));
+        assert_eq!(
+            center_target(drop_point, &snapshot[0].0, &snapshot),
+            "b".encode_utf16().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn invalid_pointer_geometry_does_not_shift_taskbar_buttons() {
+        let source = icon(100);
+        let unchanged = peer_offset_from_pointer(
+            POINT { x: 124, y: 524 },
+            (24.0, 24.0),
+            (48.0, 48.0),
+            source,
+        );
+        assert_eq!(unchanged, Some(POINT::default()));
+        let outside = peer_offset_from_pointer(
+            POINT { x: 124, y: 524 },
+            (100.0, 24.0),
+            (48.0, 48.0),
+            source,
+        );
+        assert!(outside.is_none());
+        let excessive = peer_offset_from_pointer(
+            POINT { x: 124, y: 524 },
+            (24.0, 24.0),
+            (48.0, 48.0),
+            RECT {
+                top: -1000,
+                bottom: -952,
+                ..source
+            },
+        );
+        assert!(excessive.is_none());
     }
 
     #[test]

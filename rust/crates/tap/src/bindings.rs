@@ -2,6 +2,23 @@ pub mod Windows {
     pub mod Foundation {
         #[repr(C)]
         #[derive(Clone, Copy, Debug, Default, PartialEq)]
+        pub struct Point {
+            pub x: f32,
+            pub y: f32,
+        }
+        impl windows_core::imp::TypeKind for Point {
+            type TypeKind = windows_core::imp::CopyType;
+        }
+        impl windows_core::RuntimeType for Point {
+            const SIGNATURE: windows_core::imp::ConstBuffer =
+                windows_core::imp::ConstBuffer::from_slice(
+                    b"struct(Windows.Foundation.Point;f4;f4)",
+                );
+            const NAME: windows_core::imp::ConstBuffer =
+                windows_core::imp::ConstBuffer::from_slice(b"Windows.Foundation.Point");
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy, Debug, Default, PartialEq)]
         pub struct Rect {
             pub x: f32,
             pub y: f32,
@@ -1282,6 +1299,16 @@ pub mod Windows {
                 0xe995317d_7296_42d9_8233_c5be73b74a4a
             );
             impl IPointerPoint {
+                pub fn Position(&self) -> windows_core::Result<super::super::Foundation::Point> {
+                    unsafe {
+                        let mut result__ = core::mem::zeroed();
+                        (windows_core::Interface::vtable(self).Position)(
+                            windows_core::Interface::as_raw(self),
+                            &mut result__,
+                        )
+                        .map(|| result__)
+                    }
+                }
                 pub fn Properties(&self) -> windows_core::Result<PointerPointProperties> {
                     unsafe {
                         let mut result__ = core::mem::zeroed();
@@ -1297,7 +1324,10 @@ pub mod Windows {
             pub struct IPointerPoint_Vtbl {
                 pub base__: windows_core::IInspectable_Vtbl,
                 PointerDevice: usize,
-                Position: usize,
+                pub Position: unsafe extern "system" fn(
+                    *mut core::ffi::c_void,
+                    *mut super::super::Foundation::Point,
+                ) -> windows_core::HRESULT,
                 RawPosition: usize,
                 PointerId: usize,
                 FrameId: usize,
