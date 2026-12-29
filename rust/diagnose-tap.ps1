@@ -29,7 +29,9 @@ $names = @(
     'pointer enters', 'pointer presses', 'pointer handlers attached', 'hover attempts',
     'animations disabled or unavailable', 'hover failures', 'hover already unavailable',
     'stack drops queued', 'visual tree advise HRESULT', 'hover mode', 'active app folders',
-    'drop receiver configured'
+    'drop receiver configured', 'pointer event getter failures', 'pointer handler boxing failures',
+    'AddHandler failures', 'first AddHandler HRESULT', 'last AddHandler HRESULT',
+    'last pointer event HRESULT', 'last pointer handler boxing HRESULT'
 )
 for ($selector = 0; $selector -lt $names.Count; $selector++) {
     $reply = [UIntPtr]::Zero
