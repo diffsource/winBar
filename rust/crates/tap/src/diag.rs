@@ -167,6 +167,7 @@ pub(crate) fn read(selector: usize, dormant: bool) -> isize {
         43 => DRAG_RELEASE_WRONG_ROOT.load(Ordering::Relaxed) as isize,
         44 => DRAG_RELEASE_NO_INTENT.load(Ordering::Relaxed) as isize,
         45 => DRAG_RELEASE_INTENT.load(Ordering::Relaxed) as isize,
+        46 => crate::guard(0, || crate::xaml::diagnostic_create_enabled() as isize),
         _ => 0,
     }
 }

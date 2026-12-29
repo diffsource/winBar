@@ -37,7 +37,8 @@ $names = @(
     'drag snapshot started', 'drag snapshot nonempty', 'drag candidate seen',
     'drag release called', 'drag release primary key down', 'drag release no cursor',
     'drag release no source', 'drag release moved 24px', 'drag release environment ok',
-    'drag release wrong XAML root', 'drag release no app intent', 'drag release app intent'
+    'drag release wrong XAML root', 'drag release no app intent', 'drag release app intent',
+    'app folder creation enabled'
 )
 for ($selector = 0; $selector -lt $names.Count; $selector++) {
     $reply = [UIntPtr]::Zero

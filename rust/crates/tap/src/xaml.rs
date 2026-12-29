@@ -1453,6 +1453,10 @@ pub(crate) fn diagnostic_config() -> (u32, usize, bool) {
     )
 }
 
+pub(crate) fn diagnostic_create_enabled() -> bool {
+    lock(&STATE).can_create_folder
+}
+
 /// `PointerEventHandler` boxed as `IReference<T>`, the form C++/WinRT's `box_value` gives
 /// `UIElement::AddHandler`. The newtype only adds `Send + Sync`, which the stock
 /// `IReference::from` asks for: WinRT delegates are agile.
@@ -1958,6 +1962,7 @@ fn press_snapshot(root: usize, source: &[u16]) -> Vec<(Vec<u16>, RECT)> {
         if !state.can_create_folder || state.receiver == 0 {
             return Vec::new();
         }
+        crate::diag::drag_snapshot_started();
         state
             .pinned
             .iter()
@@ -1976,6 +1981,7 @@ fn press_snapshot(root: usize, source: &[u16]) -> Vec<(Vec<u16>, RECT)> {
     if snapshot.len() < 2 || !snapshot.iter().any(|(id, _)| proto::same_id(id, source)) {
         return Vec::new();
     }
+    crate::diag::drag_snapshot_nonempty();
     snapshot
 }
 
