@@ -2694,7 +2694,10 @@ mod drag_tests {
         let original_b_center = POINT { x: 172, y: 524 };
         update_drag_candidate(&mut shifted, original_b_center, 1100, Some(id("c")));
         update_drag_candidate(&mut shifted, original_b_center, 1250, Some(id("c")));
-        assert_eq!(armed_drag_target(&shifted, original_b_center, 1280, None), id("c"));
+        assert_eq!(
+            armed_drag_target(&shifted, original_b_center, 1280, None),
+            id("c")
+        );
     }
 
     #[test]
