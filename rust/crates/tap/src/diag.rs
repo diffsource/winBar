@@ -19,6 +19,13 @@ static POLICY_DISABLED: AtomicU32 = AtomicU32::new(0);
 static MOTION_FAILED: AtomicU32 = AtomicU32::new(0);
 static MOTION_UNAVAILABLE: AtomicU32 = AtomicU32::new(0);
 static STACK_DROP_QUEUED: AtomicU32 = AtomicU32::new(0);
+static HANDLER_EVENT_FAILED: AtomicU32 = AtomicU32::new(0);
+static HANDLER_BOX_FAILED: AtomicU32 = AtomicU32::new(0);
+static HANDLER_ADD_FAILED: AtomicU32 = AtomicU32::new(0);
+static FIRST_HANDLER_ADD_HRESULT: AtomicI32 = AtomicI32::new(0);
+static LAST_HANDLER_ADD_HRESULT: AtomicI32 = AtomicI32::new(0);
+static LAST_HANDLER_EVENT_HRESULT: AtomicI32 = AtomicI32::new(0);
+static LAST_HANDLER_BOX_HRESULT: AtomicI32 = AtomicI32::new(0);
 
 pub(crate) fn reset_advised() {
     ADVISE_STATE.store(-1, Ordering::Release);
@@ -51,6 +58,27 @@ event!(motion_failed, MOTION_FAILED);
 event!(motion_unavailable, MOTION_UNAVAILABLE);
 event!(drop_queued, STACK_DROP_QUEUED);
 
+pub(crate) fn handler_event_failed(code: windows_core::HRESULT) {
+    HANDLER_EVENT_FAILED.fetch_add(1, Ordering::Relaxed);
+    LAST_HANDLER_EVENT_HRESULT.store(code.0, Ordering::Relaxed);
+}
+
+pub(crate) fn handler_box_failed(code: windows_core::HRESULT) {
+    HANDLER_BOX_FAILED.fetch_add(1, Ordering::Relaxed);
+    LAST_HANDLER_BOX_HRESULT.store(code.0, Ordering::Relaxed);
+}
+
+pub(crate) fn handler_add_failed(code: windows_core::HRESULT) {
+    HANDLER_ADD_FAILED.fetch_add(1, Ordering::Relaxed);
+    let _ = FIRST_HANDLER_ADD_HRESULT.compare_exchange(
+        0,
+        code.0,
+        Ordering::Relaxed,
+        Ordering::Relaxed,
+    );
+    LAST_HANDLER_ADD_HRESULT.store(code.0, Ordering::Relaxed);
+}
+
 pub(crate) fn set_tracked(pinned: usize, with_id: usize) {
     TRACKED.store(pinned.min(u32::MAX as usize) as u32, Ordering::Relaxed);
     TRACKED_WITH_ID.store(with_id.min(u32::MAX as usize) as u32, Ordering::Relaxed);
@@ -82,6 +110,13 @@ pub(crate) fn read(selector: usize, dormant: bool) -> isize {
         18 => crate::guard(0, || crate::xaml::diagnostic_config().0 as isize),
         19 => crate::guard(0, || crate::xaml::diagnostic_config().1 as isize),
         20 => crate::guard(0, || crate::xaml::diagnostic_config().2 as isize),
+        21 => HANDLER_EVENT_FAILED.load(Ordering::Relaxed) as isize,
+        22 => HANDLER_BOX_FAILED.load(Ordering::Relaxed) as isize,
+        23 => HANDLER_ADD_FAILED.load(Ordering::Relaxed) as isize,
+        24 => FIRST_HANDLER_ADD_HRESULT.load(Ordering::Relaxed) as isize,
+        25 => LAST_HANDLER_ADD_HRESULT.load(Ordering::Relaxed) as isize,
+        26 => LAST_HANDLER_EVENT_HRESULT.load(Ordering::Relaxed) as isize,
+        27 => LAST_HANDLER_BOX_HRESULT.load(Ordering::Relaxed) as isize,
         _ => 0,
     }
 }
