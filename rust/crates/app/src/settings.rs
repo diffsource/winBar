@@ -1115,8 +1115,8 @@ impl Store {
         envelope.insert("version".into(), CONFIG_VERSION.into());
         envelope.insert("appVersion".into(), env!("CARGO_PKG_VERSION").into());
         envelope.insert("settings".into(), Value::Object(self.doc.clone()));
-        let mut bytes = serde_json::to_vec_pretty(&Value::Object(envelope))
-            .map_err(io::Error::other)?;
+        let mut bytes =
+            serde_json::to_vec_pretty(&Value::Object(envelope)).map_err(io::Error::other)?;
         bytes.push(b'\n');
         if bytes.len() as u64 > MAX_CONFIG_BYTES {
             return Err(invalid_config("configuration is too large to export"));
@@ -1165,9 +1165,7 @@ impl Store {
     /// The in-memory document changes only after the atomic settings write succeeds.
     pub fn apply_config(&mut self, imported: ConfigImport) -> io::Result<Option<PathBuf>> {
         if self.unreadable {
-            return Err(io::Error::other(
-                "settings.json could not be read at start",
-            ));
+            return Err(io::Error::other("settings.json could not be read at start"));
         }
         let backup = backup_before_import(&self.path)?;
         let mut next = Self {
@@ -2558,11 +2556,13 @@ mod tests {
             io::ErrorKind::AlreadyExists
         );
         Store::load(&source).export_config(&export, true).unwrap();
-        let exported: Value =
-            serde_json::from_slice(&std::fs::read(&export).unwrap()).unwrap();
+        let exported: Value = serde_json::from_slice(&std::fs::read(&export).unwrap()).unwrap();
         assert_eq!(exported["format"], CONFIG_FORMAT);
         assert_eq!(exported["version"], CONFIG_VERSION);
-        assert_eq!(exported["settings"]["Unknown"]["Future"], serde_json::json!([1, 2]));
+        assert_eq!(
+            exported["settings"]["Unknown"]["Future"],
+            serde_json::json!([1, 2])
+        );
         let imported = Store::read_config(&export).unwrap();
         assert_eq!(imported.app_version(), env!("CARGO_PKG_VERSION"));
         assert_eq!(imported.settings().style, 5); // validated and clamped on import
@@ -2572,7 +2572,10 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), previous);
         assert_eq!(store.settings.style, 5);
         assert_eq!(Store::load(&current).settings.style, 5);
-        assert_eq!(store.value("Unknown"), Some(&serde_json::json!({"Future":[1,2]})));
+        assert_eq!(
+            store.value("Unknown"),
+            Some(&serde_json::json!({"Future":[1,2]}))
+        );
         assert_eq!(store.value("Profiles").unwrap()[0]["Name"], "Work");
         for path in [source, export, current, backup] {
             std::fs::remove_file(path).unwrap();
