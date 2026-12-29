@@ -39,6 +39,7 @@ const COLLAPSED: Visibility = Visibility(1);
 const AMBIGUOUS: isize = -1;
 const DRAG_SNAPSHOT_THRESHOLD: i64 = 8 * 8;
 const DRAG_SNAPSHOT_LIMIT: usize = 64;
+const PRESS_SNAPSHOT_LIMIT: usize = 32;
 const DRAG_SAMPLE_INTERVAL_MS: u64 = 32;
 const MAX_DRAG_ROOT_WATCHES: usize = 16;
 const STACK_DROP_DWELL_MS: u64 = 180;
@@ -134,6 +135,8 @@ struct State {
     /// Icon hover motion: 0 off, 1 magnify, 2 lift, 3 quick pop.
     hover_mode: u32,
     wheel_cycle: bool,
+    /// AppStacks.Enabled, carried separately from folder count so an empty setup can create one.
+    can_create_folder: bool,
     /// App window that receives stack hover, drops (`proto::WBD1`) and wheel notches (`proto::WBC1`), or 0.
     receiver: isize,
     /// AppId groups from `proto::WBS1`; empty until the app sends them.
@@ -166,6 +169,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     pinned: Vec::new(),
     hover_mode: 0,
     wheel_cycle: false,
+    can_create_folder: false,
     receiver: 0,
     groups: Vec::new(),
     hovered: None,
@@ -1408,6 +1412,7 @@ pub(crate) fn on_message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> 
                 let previous = state.config(root);
                 state.global.stack_ranges = stacks::sanitize_spans(w as u64);
                 state.global.identity_mask = ((l as u32) >> 3) & 15;
+                state.can_create_folder = (l as usize) & proto::STACKS_ALLOW_CREATE != 0;
                 state.global.reveal_stacks = l & 1 != 0;
                 state.global.collapse_stacks = l & 4 != 0;
                 let effective = state.config(root);
@@ -1944,6 +1949,40 @@ fn bounds(button: &FrameworkElement) -> Option<RECT> {
     })
 }
 
+/// Capture the original icon positions before Explorer starts its native reorder. This only
+/// runs for an enabled folder gesture, on the owning XAML thread, and never holds STATE during
+/// UI Automation calls. Crowded bars retain the existing move-time snapshot fallback.
+fn press_snapshot(root: usize, source: &[u16]) -> Vec<(Vec<u16>, RECT)> {
+    let buttons = {
+        let state = lock(&STATE);
+        if !state.can_create_folder || state.receiver == 0 {
+            return Vec::new();
+        }
+        state
+            .pinned
+            .iter()
+            .filter(|item| item.root == root)
+            .take(PRESS_SNAPSHOT_LIMIT + 1)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    if buttons.len() > PRESS_SNAPSHOT_LIMIT {
+        return Vec::new();
+    }
+    let snapshot = buttons
+        .iter()
+        .filter_map(|item| visible_button_snapshot(item))
+        .collect::<Vec<_>>();
+    if snapshot.len() < 2
+        || !snapshot
+            .iter()
+            .any(|(id, _)| proto::same_id(id, source))
+    {
+        return Vec::new();
+    }
+    snapshot
+}
+
 fn begin_drag(item: &Pinned, from_folder_tile: bool) -> bool {
     if item.app_id.is_empty() {
         crate::diag::drag_begin_no_id();
@@ -1972,6 +2011,12 @@ fn begin_drag(item: &Pinned, from_folder_tile: bool) -> bool {
         crate::diag::drag_begin_no_bar();
         return false;
     }
+    let snapshot = if from_folder_tile {
+        Vec::new()
+    } else {
+        press_snapshot(item.root, &item.app_id)
+    };
+    let snapshot_tried = !snapshot.is_empty();
     lock(&STATE).drag = Some(Drag {
         source: item.app_id.clone(),
         bar,
@@ -1984,8 +2029,8 @@ fn begin_drag(item: &Pinned, from_folder_tile: bool) -> bool {
         last_target_point: None,
         entered_center_since: 0,
         entered_center_point: None,
-        snapshot_tried: false,
-        snapshot: Vec::new(),
+        snapshot_tried,
+        snapshot,
         candidate: Vec::new(),
         candidate_since: 0,
         last_sample_ms: 0,
@@ -2082,8 +2127,8 @@ fn armed_drag_target(drag: &Drag, point: POINT, now: u64) -> Vec<u16> {
     }
 }
 
-/// One bounded XAML snapshot per actual drag, before Explorer slides the destination aside.
-/// Source-button capture and root bubbling both feed this observer; scans are throttled to 32 ms.
+/// Press-time positions take precedence. If the early snapshot was unavailable, take one bounded
+/// snapshot on motion. Source-button capture and root bubbling feed the 32 ms candidate samples.
 fn observe_drag_motion(root: usize) {
     if root == 0 || !stacks::primary_button_down() {
         return;
