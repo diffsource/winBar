@@ -1951,10 +1951,7 @@ fn begin_drag(
             .find(|(id, _)| proto::same_id(id, &item.app_id));
         let geometry = source_rect.map_or((0, 0, 0, 0), |(_, rect)| rect_geometry(point, rect));
         crate::live_diag::record_press_source_geometry(
-            geometry.0,
-            geometry.1,
-            geometry.2,
-            geometry.3,
+            geometry.0, geometry.1, geometry.2, geometry.3,
         );
         crate::live_diag::record_press_y(
             point.y,
@@ -2054,10 +2051,7 @@ fn diagnose_original_target(
         == 1;
     if release {
         crate::live_diag::record_release_nearest_geometry(
-            geometry.0,
-            geometry.1,
-            geometry.2,
-            geometry.3,
+            geometry.0, geometry.1, geometry.2, geometry.3,
         );
         crate::live_diag::record_release_y(
             point.y,
@@ -2069,10 +2063,7 @@ fn diagnose_original_target(
         }
     } else {
         crate::live_diag::record_motion_nearest_geometry(
-            geometry.0,
-            geometry.1,
-            geometry.2,
-            geometry.3,
+            geometry.0, geometry.1, geometry.2, geometry.3,
         );
         if unique_center {
             crate::live_diag::motion_original_center();
