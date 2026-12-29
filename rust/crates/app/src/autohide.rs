@@ -273,6 +273,13 @@ impl AutoHide {
         });
     }
 
+    /// Hide existing indicators when Windows auto-hide is switched off outside winBar.
+    pub fn hide_pills(&self) {
+        for &pill in self.pills.values() {
+            let _ = unsafe { ShowWindow(pill, 0) }; // SW_HIDE
+        }
+    }
+
     /// Exit: release a marked window and remove the edge handles.
     pub fn release(&mut self) {
         self.release_marked();

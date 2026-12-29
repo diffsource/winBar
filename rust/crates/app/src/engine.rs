@@ -1165,6 +1165,7 @@ impl Engine {
     pub fn taskbar_moved(&mut self, bar: HWND) {
         let s = &self.store.settings;
         if s.hide_taskbar || !self.autohide.enabled() {
+            self.autohide.hide_pills();
             return;
         }
         let (mode, duration) = (s.entrance_animation, s.entrance_ms);
