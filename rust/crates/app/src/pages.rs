@@ -761,7 +761,11 @@ impl Page<'_> {
             Row::Section(self.l("Themes", "Designs", "Designs")),
             self.theme_choice(),
             check(
-                self.l("Follow Windows light and dark mode", "Hellen und dunklen Windows-Modus übernehmen", "Hälle und dunkle Windows-Modus übernäh"),
+                self.l(
+                    "Follow Windows light and dark mode",
+                    "Hellen und dunklen Windows-Modus übernehmen",
+                    "Hälle und dunkle Windows-Modus übernäh",
+                ),
                 follow,
                 act(|shell, on| {
                     save(shell, |e| {
@@ -773,20 +777,28 @@ impl Page<'_> {
         ];
         if follow || self.search_mode {
             rows.extend([
-            choice(
-                self.l("Theme in light mode", "Design im hellen Modus", "Design im hälle Modus"),
-                names.clone(),
-                theme_ids(&s.light_theme_id).unwrap_or(0),
-                follow,
-                pick("LightThemeId"),
-            ),
-            choice(
-                self.l("Theme in dark mode", "Design im dunklen Modus", "Design im dunkle Modus"),
-                names,
-                theme_ids(&s.dark_theme_id).unwrap_or(1),
-                follow,
-                pick("DarkThemeId"),
-            ),
+                choice(
+                    self.l(
+                        "Theme in light mode",
+                        "Design im hellen Modus",
+                        "Design im hälle Modus",
+                    ),
+                    names.clone(),
+                    theme_ids(&s.light_theme_id).unwrap_or(0),
+                    follow,
+                    pick("LightThemeId"),
+                ),
+                choice(
+                    self.l(
+                        "Theme in dark mode",
+                        "Design im dunklen Modus",
+                        "Design im dunkle Modus",
+                    ),
+                    names,
+                    theme_ids(&s.dark_theme_id).unwrap_or(1),
+                    follow,
+                    pick("DarkThemeId"),
+                ),
             ]);
         }
         rows.extend([
@@ -813,8 +825,8 @@ impl Page<'_> {
                 _ => self.l("Transparent, with a contrast layer that follows the wallpaper so icons stay readable.", "Transparent, mit einer Kontrastschicht nach dem Hintergrundbild, damit Symbole lesbar bleiben.", "Transparänt, mit ere Kontrascht-Schicht nach em Hintergrundbild, damit d Symbol läsbar bliibet."),
             }),
         ]);
-        let tinted = (2..=4).contains(&s.style)
-            || (s.context_style && (2..=4).contains(&s.maximized_style));
+        let tinted =
+            (2..=4).contains(&s.style) || (s.context_style && (2..=4).contains(&s.maximized_style));
         let automatic = s.auto_contrast || s.wallpaper_accent || s.app_accent;
         if (tinted && !automatic) || self.search_mode {
             rows.push(button(
@@ -842,73 +854,73 @@ impl Page<'_> {
         let alpha = s.color >> 24;
         if tinted || self.search_mode {
             rows.extend([
-            choice(
-                self.l("Opacity", "Deckkraft", "Deckchraft"),
-                (0..=10).map(|i| format!("{} %", i * 10)).collect(),
-                ((f64::from(alpha) / 25.5).round() as usize).min(10),
-                tinted,
-                act(|shell, i| {
-                    save(shell, |e| {
-                        let alpha = (i as u32 * 255 / 10) << 24;
-                        let color = alpha | (e.store.settings.color & 0xFF_FFFF);
-                        set_color(e, color);
-                    })
-                }),
-            ),
-            Row::Section(self.l(
-                "Automatic tint",
-                "Automatische Tönung",
-                "Automatischi Tönig",
-            )),
-            check(
-                self.l(
-                    "Adapt to the Windows accent color and light or dark mode",
-                    "An Windows-Akzentfarbe und hellen oder dunklen Modus anpassen",
-                    "A d Windows-Akzäntfarb und de hälle oder dunkle Modus aapasse",
+                choice(
+                    self.l("Opacity", "Deckkraft", "Deckchraft"),
+                    (0..=10).map(|i| format!("{} %", i * 10)).collect(),
+                    ((f64::from(alpha) / 25.5).round() as usize).min(10),
+                    tinted,
+                    act(|shell, i| {
+                        save(shell, |e| {
+                            let alpha = (i as u32 * 255 / 10) << 24;
+                            let color = alpha | (e.store.settings.color & 0xFF_FFFF);
+                            set_color(e, color);
+                        })
+                    }),
                 ),
-                s.auto_contrast,
-                act(|shell, on| {
-                    save(shell, |e| {
-                        e.store.set("AutoContrast", (on != 0).into());
-                        if on != 0 {
-                            e.store.set("WallpaperAccent", false.into());
-                        }
-                    })
-                }),
-            ),
-            check(
-                self.l(
-                    "Take a calm tint from the wallpaper of each monitor",
-                    "Ruhige Tönung aus dem Hintergrundbild jedes Monitors",
-                    "Ruhigi Tönig us em Hintergrundbild vo jedem Monitor",
+                Row::Section(self.l(
+                    "Automatic tint",
+                    "Automatische Tönung",
+                    "Automatischi Tönig",
+                )),
+                check(
+                    self.l(
+                        "Adapt to the Windows accent color and light or dark mode",
+                        "An Windows-Akzentfarbe und hellen oder dunklen Modus anpassen",
+                        "A d Windows-Akzäntfarb und de hälle oder dunkle Modus aapasse",
+                    ),
+                    s.auto_contrast,
+                    act(|shell, on| {
+                        save(shell, |e| {
+                            e.store.set("AutoContrast", (on != 0).into());
+                            if on != 0 {
+                                e.store.set("WallpaperAccent", false.into());
+                            }
+                        })
+                    }),
                 ),
-                s.wallpaper_accent,
-                act(|shell, on| {
-                    save(shell, |e| {
-                        e.store.set("WallpaperAccent", (on != 0).into());
-                        if on != 0 {
-                            e.store.set("AutoContrast", false.into());
-                            e.store.set("AppAccent", false.into());
-                        }
-                    })
-                }),
-            ),
-            check(
-                self.l(
-                    "Take a subtle tint from the active app's icon",
-                    "Dezente Tönung aus dem Symbol der aktiven App",
-                    "Dezänti Tönig us em Symbol vo de aktive App",
+                check(
+                    self.l(
+                        "Take a calm tint from the wallpaper of each monitor",
+                        "Ruhige Tönung aus dem Hintergrundbild jedes Monitors",
+                        "Ruhigi Tönig us em Hintergrundbild vo jedem Monitor",
+                    ),
+                    s.wallpaper_accent,
+                    act(|shell, on| {
+                        save(shell, |e| {
+                            e.store.set("WallpaperAccent", (on != 0).into());
+                            if on != 0 {
+                                e.store.set("AutoContrast", false.into());
+                                e.store.set("AppAccent", false.into());
+                            }
+                        })
+                    }),
                 ),
-                s.app_accent,
-                act(|shell, on| {
-                    save(shell, |e| {
-                        e.store.set("AppAccent", (on != 0).into());
-                        if on != 0 {
-                            e.store.set("WallpaperAccent", false.into());
-                        }
-                    })
-                }),
-            ),
+                check(
+                    self.l(
+                        "Take a subtle tint from the active app's icon",
+                        "Dezente Tönung aus dem Symbol der aktiven App",
+                        "Dezänti Tönig us em Symbol vo de aktive App",
+                    ),
+                    s.app_accent,
+                    act(|shell, on| {
+                        save(shell, |e| {
+                            e.store.set("AppAccent", (on != 0).into());
+                            if on != 0 {
+                                e.store.set("WallpaperAccent", false.into());
+                            }
+                        })
+                    }),
+                ),
             ]);
         } else {
             rows.push(Row::Hint(self.l(
@@ -956,8 +968,7 @@ impl Page<'_> {
             ),
         ]);
         if s.context_style || self.search_mode {
-            rows.push(
-            choice(
+            rows.push(choice(
                 self.l(
                     "Style with a maximized window",
                     "Stil bei maximiertem Fenster",
@@ -967,8 +978,7 @@ impl Page<'_> {
                 s.maximized_style as usize,
                 s.context_style,
                 set("MaximizedStyle"),
-            ),
-            );
+            ));
         }
         rows.extend([
             Row::Section(self.l(
