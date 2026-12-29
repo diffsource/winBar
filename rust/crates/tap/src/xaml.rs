@@ -1957,6 +1957,13 @@ fn bounds(button: &FrameworkElement) -> Option<RECT> {
 /// runs for an enabled folder gesture, on the owning XAML thread, and never holds STATE during
 /// UI Automation calls. Crowded bars retain the existing move-time snapshot fallback.
 fn press_snapshot(root: usize, source: &[u16]) -> Vec<(Vec<u16>, RECT)> {
+    let started = unsafe { GetTickCount64() };
+    let snapshot = press_snapshot_inner(root, source);
+    crate::diag::record_press_snapshot_ms(unsafe { GetTickCount64() }.wrapping_sub(started));
+    snapshot
+}
+
+fn press_snapshot_inner(root: usize, source: &[u16]) -> Vec<(Vec<u16>, RECT)> {
     let buttons = {
         let state = lock(&STATE);
         if !state.can_create_folder || state.receiver == 0 {

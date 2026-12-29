@@ -44,6 +44,7 @@ static DRAG_RELEASE_ENV_OK: AtomicU32 = AtomicU32::new(0);
 static DRAG_RELEASE_WRONG_ROOT: AtomicU32 = AtomicU32::new(0);
 static DRAG_RELEASE_NO_INTENT: AtomicU32 = AtomicU32::new(0);
 static DRAG_RELEASE_INTENT: AtomicU32 = AtomicU32::new(0);
+static PRESS_SNAPSHOT_MAX_MS: AtomicU32 = AtomicU32::new(0);
 
 pub(crate) fn reset_advised() {
     ADVISE_STATE.store(-1, Ordering::Release);
@@ -93,6 +94,10 @@ event!(drag_release_env_ok, DRAG_RELEASE_ENV_OK);
 event!(drag_release_wrong_root, DRAG_RELEASE_WRONG_ROOT);
 event!(drag_release_no_intent, DRAG_RELEASE_NO_INTENT);
 event!(drag_release_intent, DRAG_RELEASE_INTENT);
+
+pub(crate) fn record_press_snapshot_ms(elapsed: u64) {
+    PRESS_SNAPSHOT_MAX_MS.fetch_max(elapsed.min(u32::MAX as u64) as u32, Ordering::Relaxed);
+}
 
 pub(crate) fn handler_event_failed(code: windows_core::HRESULT) {
     HANDLER_EVENT_FAILED.fetch_add(1, Ordering::Relaxed);
@@ -168,6 +173,7 @@ pub(crate) fn read(selector: usize, dormant: bool) -> isize {
         44 => DRAG_RELEASE_NO_INTENT.load(Ordering::Relaxed) as isize,
         45 => DRAG_RELEASE_INTENT.load(Ordering::Relaxed) as isize,
         46 => crate::guard(0, || crate::xaml::diagnostic_create_enabled() as isize),
+        47 => PRESS_SNAPSHOT_MAX_MS.load(Ordering::Relaxed) as isize,
         _ => 0,
     }
 }
