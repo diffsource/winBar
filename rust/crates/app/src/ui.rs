@@ -1726,13 +1726,12 @@ fn main_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRES
                 for control in &ui.controls {
                     if control.kind == Kind::Slider
                         && (control.saved != control.index || control.applied != control.index)
+                        && let Some(act) = &control.act
                     {
-                        if let Some(act) = &control.act {
-                            act(
-                                crate::SHELL.load(std::sync::atomic::Ordering::Acquire),
-                                control.index as i64,
-                            );
-                        }
+                        act(
+                            crate::SHELL.load(std::sync::atomic::Ordering::Acquire),
+                            control.index as i64,
+                        );
                     }
                 }
                 for font in ui.fonts {
