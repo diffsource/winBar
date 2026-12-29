@@ -27,6 +27,7 @@
     clippy::restriction
 )]
 mod bindings;
+mod live_diag;
 mod motion;
 mod stacks;
 mod xaml;
@@ -272,6 +273,10 @@ fn create_control_window() -> bool {
 }
 
 unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // Atomic diagnostics remain readable even when the guarded XAML helper went dormant.
+    if message == proto::MSG_LIVE_DIAG {
+        return live_diag::read(w, DORMANT.load(Ordering::Acquire));
+    }
     let handled = guard(None, || xaml::on_message(message, w, l));
     match handled {
         Some(result) => result,
