@@ -1742,17 +1742,6 @@ impl Default for ICONINFO {
         unsafe { core::mem::zeroed() }
     }
 }
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct INITCOMMONCONTROLSEX {
-    pub dwSize: DWORD,
-    pub dwICC: DWORD,
-}
-impl Default for INITCOMMONCONTROLSEX {
-    fn default() -> Self {
-        unsafe { core::mem::zeroed() }
-    }
-}
 windows_core::imp::define_winrt_interface!(
     ICurrentSessionChangedEventArgs,
     ICurrentSessionChangedEventArgs_Vtbl,
@@ -6451,6 +6440,12 @@ windows_core::imp::define_winrt_interface!(
 #[repr(C)]
 pub struct IMediaPropertiesChangedEventArgs_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct INITCOMMONCONTROLSEX {
+    pub dwSize: DWORD,
+    pub dwICC: DWORD,
 }
 pub type INT = i32;
 pub type INTERNET_PORT = u16;
