@@ -40,6 +40,7 @@ const AMBIGUOUS: isize = -1;
 const DRAG_SNAPSHOT_THRESHOLD: i64 = 8 * 8;
 const DRAG_SNAPSHOT_LIMIT: usize = 64;
 const PRESS_SNAPSHOT_LIMIT: usize = 32;
+const LIVE_TARGET_LIMIT: usize = 3;
 const DRAG_SAMPLE_INTERVAL_MS: u64 = 32;
 const MAX_DRAG_ROOT_WATCHES: usize = 16;
 const STACK_DROP_DWELL_MS: u64 = 180;
@@ -116,6 +117,9 @@ struct Drag {
     candidate: Vec<u16>,
     candidate_since: u64,
     last_sample_ms: u64,
+    last_live_target: Vec<u16>,
+    last_live_point: Option<POINT>,
+    last_live_ms: u64,
 }
 
 struct RootDragWatch {
@@ -1768,6 +1772,9 @@ fn begin_drag(item: &Pinned, from_folder_tile: bool) -> bool {
         candidate: Vec::new(),
         candidate_since: 0,
         last_sample_ms: 0,
+        last_live_target: Vec::new(),
+        last_live_point: None,
+        last_live_ms: 0,
     });
     true
 }
@@ -1818,9 +1825,9 @@ fn entered_center_armed(drag: &Drag, point: POINT, now: u64) -> bool {
             .is_some_and(|center| drag_distance_squared(point, center) <= 16 * 16)
 }
 
-fn app_drop_intent(drag: &Drag, point: POINT, now: u64) -> Vec<u16> {
+fn app_drop_intent(drag: &Drag, point: POINT, now: u64, live: Option<Vec<u16>>) -> Vec<u16> {
     if !drag.snapshot.is_empty() {
-        return armed_drag_target(drag, point, now);
+        return armed_drag_target(drag, point, now, live);
     }
     // With no snapshot, only an observed Enter/Move at the target center can establish intent.
     // Elapsed time since pressing the source alone would misclassify Explorer's native reorder.
@@ -1834,27 +1841,123 @@ fn app_drop_intent(drag: &Drag, point: POINT, now: u64) -> Vec<u16> {
     }
 }
 
-fn update_drag_candidate(drag: &mut Drag, point: POINT, now: u64) {
-    let target = center_target(point, &drag.source, &drag.snapshot);
+fn resolved_drag_target(drag: &Drag, point: POINT, live: Option<Vec<u16>>) -> Vec<u16> {
+    live.unwrap_or_else(|| center_target(point, &drag.source, &drag.snapshot))
+}
+
+fn update_drag_candidate(drag: &mut Drag, point: POINT, now: u64, live: Option<Vec<u16>>) {
+    if let Some(target) = &live {
+        if target.is_empty() {
+            drag.last_live_target.clear();
+            drag.last_live_point = None;
+            drag.last_live_ms = 0;
+        } else {
+            drag.last_live_target = target.clone();
+            drag.last_live_point = Some(point);
+            drag.last_live_ms = now;
+        }
+    }
+    let target = resolved_drag_target(drag, point, live);
     if !proto::same_id(&target, &drag.candidate) {
         drag.candidate_since = if target.is_empty() { 0 } else { now };
         drag.candidate = target;
     }
 }
 
-fn armed_drag_target(drag: &Drag, point: POINT, now: u64) -> Vec<u16> {
+fn armed_drag_target(drag: &Drag, point: POINT, now: u64, live: Option<Vec<u16>>) -> Vec<u16> {
     if drag.candidate.is_empty()
         || drag.candidate_since == 0
         || now.wrapping_sub(drag.candidate_since) < STACK_DROP_DWELL_MS
     {
         return Vec::new();
     }
-    let at_release = center_target(point, &drag.source, &drag.snapshot);
+    let live_missing = live.is_none();
+    let at_release = resolved_drag_target(drag, point, live);
     if proto::same_id(&at_release, &drag.candidate) {
         at_release
+    } else if live_missing
+        && at_release.is_empty()
+        && proto::same_id(&drag.last_live_target, &drag.candidate)
+        && drag.last_live_ms != 0
+        && now.wrapping_sub(drag.last_live_ms) <= 150
+        && drag
+            .last_live_point
+            .is_some_and(|last| drag_distance_squared(point, last) <= 16 * 16)
+    {
+        drag.candidate.clone()
     } else {
         Vec::new()
     }
+}
+
+/// A native reorder can shift the visible destination one icon slot from its press position.
+/// Inspect only a few originally nearby buttons, and accept exactly one live center hit. None
+/// means the immutable press snapshot remains authoritative; Some(empty) means an ambiguous hit.
+fn unique_live_center(point: POINT, source: &[u16], live: &[(Vec<u16>, RECT)]) -> Option<Vec<u16>> {
+    let mut found = None;
+    for (id, rect) in live {
+        if proto::same_id(id, source) || !in_icon_center(point, rect) {
+            continue;
+        }
+        if found.is_some() {
+            return Some(Vec::new());
+        }
+        found = Some(id.clone());
+    }
+    found
+}
+
+fn live_target_at(
+    root: usize,
+    point: POINT,
+    source: &[u16],
+    snapshot: &[(Vec<u16>, RECT)],
+) -> Option<Vec<u16>> {
+    if snapshot.is_empty() {
+        return None;
+    }
+    let near = snapshot
+        .iter()
+        .filter(|(id, rect)| {
+            let width = i64::from(rect.right) - i64::from(rect.left);
+            let height = i64::from(rect.bottom) - i64::from(rect.top);
+            let center_x = (i64::from(rect.left) + i64::from(rect.right)) / 2;
+            let center_y = (i64::from(rect.top) + i64::from(rect.bottom)) / 2;
+            !proto::same_id(id, source)
+                && width >= 16
+                && height >= 16
+                && (i64::from(point.x) - center_x).abs() <= width * 3 / 2
+                && (i64::from(point.y) - center_y).abs() <= height
+        })
+        .map(|(id, _)| id)
+        .collect::<Vec<_>>();
+    if near.is_empty() {
+        return None;
+    }
+    if near.len() > LIVE_TARGET_LIMIT {
+        return Some(Vec::new());
+    }
+    let buttons = {
+        let state = lock(&STATE);
+        state
+            .pinned
+            .iter()
+            .filter(|item| item.root == root && near.iter().any(|id| proto::same_id(id, &item.app_id)))
+            .take(LIVE_TARGET_LIMIT + 1)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    if buttons.len() > LIVE_TARGET_LIMIT {
+        return Some(Vec::new());
+    }
+    let live = buttons
+        .iter()
+        .filter_map(|item| {
+            visible_button_snapshot(item)
+                .filter(|(id, _)| proto::same_id(id, &item.app_id))
+        })
+        .collect::<Vec<_>>();
+    unique_live_center(point, source, &live)
 }
 
 /// Press-time positions take precedence. If the early snapshot was unavailable, take one bounded
@@ -1865,7 +1968,7 @@ fn observe_drag_motion(root: usize) {
     }
     let Some(point) = cursor() else { return };
     let now = unsafe { GetTickCount64() };
-    let (started, buttons) = {
+    let (started, source, mut snapshot, buttons) = {
         let mut state = lock(&STATE);
         if state.receiver == 0 {
             return;
@@ -1877,33 +1980,38 @@ fn observe_drag_motion(root: usize) {
             return;
         }
         if drag.snapshot_tried {
-            if now.wrapping_sub(drag.last_sample_ms) >= DRAG_SAMPLE_INTERVAL_MS {
-                drag.last_sample_ms = now;
-                update_drag_candidate(drag, point, now);
+            if now.wrapping_sub(drag.last_sample_ms) < DRAG_SAMPLE_INTERVAL_MS {
+                return;
             }
-            return;
+            drag.last_sample_ms = now;
+            (drag.started, drag.source.clone(), drag.snapshot.clone(), Vec::new())
+        } else {
+            drag.snapshot_tried = true;
+            drag.last_sample_ms = now;
+            let started = drag.started;
+            let source = drag.source.clone();
+            let buttons = state
+                .pinned
+                .iter()
+                .filter(|item| item.root == root)
+                .take(DRAG_SNAPSHOT_LIMIT + 1)
+                .cloned()
+                .collect::<Vec<_>>();
+            (started, source, Vec::new(), buttons)
         }
-        drag.snapshot_tried = true;
-        drag.last_sample_ms = now;
-        let started = drag.started;
-        let buttons = state
-            .pinned
-            .iter()
-            .filter(|item| item.root == root)
-            .take(DRAG_SNAPSHOT_LIMIT + 1)
-            .cloned()
-            .collect::<Vec<_>>();
-        (started, buttons)
     };
     // Every object belongs to this XAML root and is read on its UI thread, outside STATE.
-    let snapshot = if buttons.len() <= DRAG_SNAPSHOT_LIMIT {
-        buttons
-            .iter()
-            .filter_map(|item| visible_button_snapshot(item))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    if !buttons.is_empty() {
+        snapshot = if buttons.len() <= DRAG_SNAPSHOT_LIMIT {
+            buttons
+                .iter()
+                .filter_map(|item| visible_button_snapshot(item))
+                .collect()
+        } else {
+            Vec::new()
+        };
+    }
+    let live = live_target_at(root, point, &source, &snapshot);
     let mut state = lock(&STATE);
     if let Some(drag) = state
         .drag
@@ -1911,7 +2019,7 @@ fn observe_drag_motion(root: usize) {
         .filter(|drag| drag.root == root && drag.started == started)
     {
         drag.snapshot = snapshot;
-        update_drag_candidate(drag, point, now);
+        update_drag_candidate(drag, point, now, live);
     }
 }
 
@@ -2156,7 +2264,8 @@ fn finish_drag(released: &Pinned) -> bool {
         if released.root != drag.root {
             return true;
         }
-        let target = app_drop_intent(&drag, point, now);
+        let live = live_target_at(drag.root, point, &drag.source, &drag.snapshot);
+        let target = app_drop_intent(&drag, point, now, live);
         if target.is_empty() {
             return true;
         }
@@ -2515,6 +2624,9 @@ mod drag_tests {
             candidate: Vec::new(),
             candidate_since: 0,
             last_sample_ms: 0,
+            last_live_target: Vec::new(),
+            last_live_point: None,
+            last_live_ms: 0,
         }
     }
 
@@ -2538,14 +2650,35 @@ mod drag_tests {
     fn held_original_center_survives_native_reorder_but_quick_release_does_not() {
         let mut drag = drag_with_snapshot();
         let point = POINT { x: 172, y: 524 };
-        update_drag_candidate(&mut drag, point, 1100);
-        assert!(armed_drag_target(&drag, point, 1279).is_empty());
+        update_drag_candidate(&mut drag, point, 1100, None);
+        assert!(armed_drag_target(&drag, point, 1279, None).is_empty());
         // The live icon may have slid to x=220. The frozen hit still names the intended app.
         assert_eq!(
-            armed_drag_target(&drag, point, 1280),
+            armed_drag_target(&drag, point, 1280, None),
             "b".encode_utf16().collect::<Vec<_>>()
         );
-        assert!(armed_drag_target(&drag, POINT { x: 151, y: 524 }, 1400).is_empty());
+        assert!(armed_drag_target(&drag, POINT { x: 151, y: 524 }, 1400, None).is_empty());
+    }
+
+    #[test]
+    fn shifted_visible_target_requires_unique_center_and_dwell() {
+        let id = |name: &str| name.encode_utf16().collect::<Vec<_>>();
+        let point = POINT { x: 124, y: 524 };
+        let b = id("b");
+        let live = vec![(b.clone(), icon(100))];
+        assert_eq!(unique_live_center(point, &id("a"), &live), Some(b.clone()));
+
+        let mut drag = drag_with_snapshot();
+        update_drag_candidate(&mut drag, point, 1100, Some(b.clone()));
+        assert!(armed_drag_target(&drag, point, 1279, Some(b.clone())).is_empty());
+        update_drag_candidate(&mut drag, point, 1250, Some(b.clone()));
+        assert_eq!(armed_drag_target(&drag, point, 1280, Some(b.clone())), b);
+        // Explorer can snap the icon away during release; a recent verified center survives.
+        assert_eq!(armed_drag_target(&drag, point, 1280, None), id("b"));
+
+        let overlap = vec![(id("b"), icon(100)), (id("c"), icon(100))];
+        assert_eq!(unique_live_center(point, &id("a"), &overlap), Some(Vec::new()));
+        assert!(armed_drag_target(&drag, point, 1280, Some(Vec::new())).is_empty());
     }
 
     #[test]
@@ -2553,16 +2686,16 @@ mod drag_tests {
         let mut drag = drag_with_snapshot();
         let b = POINT { x: 172, y: 524 };
         let c = POINT { x: 220, y: 524 };
-        update_drag_candidate(&mut drag, b, 1100);
-        update_drag_candidate(&mut drag, c, 1200);
-        assert!(armed_drag_target(&drag, c, 1279).is_empty());
+        update_drag_candidate(&mut drag, b, 1100, None);
+        update_drag_candidate(&mut drag, c, 1200, None);
+        assert!(armed_drag_target(&drag, c, 1279, None).is_empty());
         assert_eq!(
-            armed_drag_target(&drag, c, 1380),
+            armed_drag_target(&drag, c, 1380, None),
             "c".encode_utf16().collect::<Vec<_>>()
         );
-        update_drag_candidate(&mut drag, POINT { x: 192, y: 524 }, 1400);
+        update_drag_candidate(&mut drag, POINT { x: 192, y: 524 }, 1400, None);
         assert!(drag.candidate.is_empty());
-        assert!(armed_drag_target(&drag, c, 1800).is_empty());
+        assert!(armed_drag_target(&drag, c, 1800, None).is_empty());
     }
 
     #[test]
@@ -2573,15 +2706,15 @@ mod drag_tests {
         drag.last_target = "b".encode_utf16().collect();
         let center = POINT { x: 172, y: 524 };
         // A long press followed by native reordering does not establish a folder target.
-        assert!(app_drop_intent(&drag, center, 5000).is_empty());
+        assert!(app_drop_intent(&drag, center, 5000, None).is_empty());
         drag.entered_center_since = 4800;
         drag.entered_center_point = Some(center);
-        assert!(app_drop_intent(&drag, center, 4979).is_empty());
-        assert_eq!(app_drop_intent(&drag, center, 4980), drag.last_target);
-        assert!(app_drop_intent(&drag, POINT { x: 200, y: 524 }, 5000).is_empty());
+        assert!(app_drop_intent(&drag, center, 4979, None).is_empty());
+        assert_eq!(app_drop_intent(&drag, center, 4980, None), drag.last_target);
+        assert!(app_drop_intent(&drag, POINT { x: 200, y: 524 }, 5000, None).is_empty());
         // A failed snapshot is not replaced with the now-shifted live icon rectangle.
         drag.snapshot_tried = true;
-        assert!(app_drop_intent(&drag, center, 5000).is_empty());
+        assert!(app_drop_intent(&drag, center, 5000, None).is_empty());
     }
 
     #[test]
