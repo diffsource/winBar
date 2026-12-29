@@ -321,12 +321,24 @@ pub(crate) fn send_copy_data(
     kind: usize,
     payload: Vec<u8>,
 ) {
-    let _ = std::thread::Builder::new().spawn(move || {
+    let is_drop = kind == proto::WBD1;
+    let spawned = std::thread::Builder::new().spawn(move || {
+        if is_drop {
+            crate::drop_send_diag::worker_started();
+        }
         let receiver = receiver as crate::bindings::Windows::Win32::HWND;
         let taskbar_gone = taskbar.is_some_and(|taskbar| {
             !unsafe { IsWindow(taskbar as crate::bindings::Windows::Win32::HWND) }.as_bool()
         });
-        if !unsafe { IsWindow(receiver) }.as_bool() || taskbar_gone {
+        let receiver_valid = unsafe { IsWindow(receiver) }.as_bool();
+        if is_drop {
+            if receiver_valid {
+                crate::drop_send_diag::receiver_valid();
+            } else {
+                crate::drop_send_diag::receiver_invalid();
+            }
+        }
+        if !receiver_valid || taskbar_gone {
             return;
         }
         let data = COPYDATASTRUCT {
@@ -335,7 +347,7 @@ pub(crate) fn send_copy_data(
             lpData: payload.as_ptr() as *mut _,
         };
         let mut reply = 0;
-        unsafe {
+        let sent = unsafe {
             SendMessageTimeoutW(
                 receiver,
                 WM_COPYDATA,
@@ -346,7 +358,28 @@ pub(crate) fn send_copy_data(
                 &mut reply,
             )
         };
+        if is_drop {
+            if sent != 0 {
+                crate::drop_send_diag::send_completed();
+                if reply != 0 {
+                    crate::drop_send_diag::reply_accepted();
+                } else {
+                    crate::drop_send_diag::reply_rejected();
+                }
+            } else {
+                let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
+                crate::drop_send_diag::send_error(code);
+                crate::drop_send_diag::send_failed();
+            }
+        }
     });
+    if is_drop {
+        if spawned.is_ok() {
+            crate::drop_send_diag::spawned();
+        } else {
+            crate::drop_send_diag::spawn_failed();
+        }
+    }
 }
 
 #[cfg(test)]

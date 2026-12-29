@@ -27,6 +27,7 @@
     clippy::restriction
 )]
 mod bindings;
+mod drop_send_diag;
 mod motion;
 mod stacks;
 mod xaml;
@@ -46,6 +47,8 @@ const E_POINTER: HRESULT = HRESULT(0x80004003_u32 as i32);
 
 static DORMANT: AtomicBool = AtomicBool::new(false);
 static CONTROL_WINDOW: AtomicIsize = AtomicIsize::new(0);
+/// Read-only WBD1 send counters for this diagnostic preview; no payload or HWND is exposed.
+const WM_DROP_SEND_DIAG: u32 = 0x800A;
 
 /// Runs `f` unless the DLL went dormant. A panic makes the DLL dormant and returns `fallback`.
 pub(crate) fn guard<R>(fallback: R, f: impl FnOnce() -> R) -> R {
@@ -272,7 +275,13 @@ fn create_control_window() -> bool {
 }
 
 unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    let handled = guard(None, || xaml::on_message(message, w, l));
+    let handled = guard(None, || {
+        if message == WM_DROP_SEND_DIAG {
+            Some(drop_send_diag::read(w))
+        } else {
+            xaml::on_message(message, w, l)
+        }
+    });
     match handled {
         Some(result) => result,
         None => unsafe { DefWindowProcW(window, message, w, l) },
