@@ -1385,9 +1385,9 @@ impl Page<'_> {
         let stacks = &s.app_stacks;
         let mut rows = Vec::new();
         rows.push(Row::Hint(self.l(
-            "Drag one taskbar app onto another to create a folder. Up to 4 folders with 12 apps each.",
-            "Ziehe eine Taskleisten-App auf eine andere, um einen Ordner zu erstellen. Bis zu 4 Ordner mit je 12 Apps.",
-            "Zieh e Taskleischte-App uf en anderi, zum en Ordner z mache. Bis zu 4 Ordner mit je 12 Apps.",
+            "To create a folder, drag an app to the center of another icon, pause briefly, then release. Up to 4 folders with 12 apps each.",
+            "Für einen Ordner ziehe eine App in die Mitte eines anderen Symbols, halte dort kurz an und lasse los. Bis zu 4 Ordner mit je 12 Apps.",
+            "Für en Ordner zieh e App i d Mitti vomene andere Symbol, halt det churz a und lah los. Bis zu 4 Ordner mit je 12 Apps.",
         )));
         rows.push(check(
             self.l(

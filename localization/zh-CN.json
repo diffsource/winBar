@@ -108,7 +108,7 @@
   "Lists open apps and apps already chosen. Private apps stay open; turn presentation mode off to restore their buttons.": "列出已打开的应用程序和已选择的应用程序。私人应用保持打开状态；关闭演示模式即可恢复其按钮。",
   "App folders": "应用程序文件夹",
   "Group taskbar apps into folders": "将任务栏应用分组到文件夹中",
-  "Drag one taskbar app onto another to create a folder. Up to 4 folders with 12 apps each.": "将一个任务栏应用拖到另一个应用上，即可创建文件夹。最多可创建 4 个文件夹，每个文件夹可放 12 个应用。",
+  "To create a folder, drag an app to the center of another icon, pause briefly, then release. Up to 4 folders with 12 apps each.": "要创建文件夹，将一个应用拖到另一个图标的中央，稍作停留后松开。最多可创建 4 个文件夹，每个文件夹可放 12 个应用。",
   "No shortcut": "无快捷键",
   "apps": "个应用",
   "Remove folder": "删除文件夹",
