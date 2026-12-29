@@ -48,7 +48,10 @@ $names = @(
     'motion samples in unique original center', 'release in unique original center',
     'live near prefilter nonempty', 'last live peer count',
     'press cursor y', 'press source rect top', 'press source rect bottom',
-    'release cursor y', 'release nearest rect top', 'release nearest rect bottom'
+    'release cursor y', 'release nearest rect top', 'release nearest rect bottom',
+    'peer calibration attempted', 'peer calibration accepted',
+    'peer calibration rejected', 'last peer offset x', 'last peer offset y',
+    'translated source contains press'
 )
 for ($selector = 0; $selector -lt $names.Count; $selector++) {
     $reply = [UIntPtr]::Zero

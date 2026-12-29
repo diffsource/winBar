@@ -1959,12 +1959,24 @@ fn begin_drag(
             source_rect.map_or(0, |(_, rect)| rect.bottom),
         );
     }
-    let mut peer_offset = args
+    let proposed_offset = args
         .filter(|_| !from_folder_tile && !snapshot.is_empty())
-        .and_then(|args| press_peer_offset(item, args, point, &snapshot, bar))
-        .unwrap_or_default();
-    if !translate_snapshot(&mut snapshot, peer_offset) {
+        .and_then(|args| press_peer_offset(item, args, point, &snapshot, bar));
+    let mut peer_offset = proposed_offset.unwrap_or_default();
+    let translation_ok = translate_snapshot(&mut snapshot, peer_offset);
+    if !translation_ok {
         peer_offset = POINT::default();
+    }
+    if !from_folder_tile && !snapshot.is_empty() {
+        let source_hit = snapshot.iter().any(|(id, rect)| {
+            proto::same_id(id, &item.app_id) && near_bounds(point, rect, 0, 0)
+        });
+        crate::live_diag::record_peer_calibration(
+            peer_offset.x,
+            peer_offset.y,
+            proposed_offset.is_some() && translation_ok,
+            source_hit,
+        );
     }
     let snapshot_tried = !snapshot.is_empty();
     lock(&STATE).drag = Some(Drag {

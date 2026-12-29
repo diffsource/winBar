@@ -58,6 +58,12 @@ static PRESS_SOURCE_BOTTOM: AtomicI32 = AtomicI32::new(0);
 static RELEASE_CURSOR_Y: AtomicI32 = AtomicI32::new(0);
 static RELEASE_NEAREST_TOP: AtomicI32 = AtomicI32::new(0);
 static RELEASE_NEAREST_BOTTOM: AtomicI32 = AtomicI32::new(0);
+static PEER_CALIBRATION_ATTEMPTED: AtomicU32 = AtomicU32::new(0);
+static PEER_CALIBRATION_ACCEPTED: AtomicU32 = AtomicU32::new(0);
+static PEER_CALIBRATION_REJECTED: AtomicU32 = AtomicU32::new(0);
+static LAST_PEER_OFFSET_X: AtomicI32 = AtomicI32::new(0);
+static LAST_PEER_OFFSET_Y: AtomicI32 = AtomicI32::new(0);
+static TRANSLATED_SOURCE_PRESS_HIT: AtomicU32 = AtomicU32::new(0);
 
 macro_rules! event {
     ($name:ident, $counter:ident) => {
@@ -113,6 +119,25 @@ pub(crate) fn record_press_y(cursor: i32, top: i32, bottom: i32) {
     PRESS_CURSOR_Y.store(cursor, Ordering::Relaxed);
     PRESS_SOURCE_TOP.store(top, Ordering::Relaxed);
     PRESS_SOURCE_BOTTOM.store(bottom, Ordering::Relaxed);
+}
+
+pub(crate) fn record_peer_calibration(
+    offset_x: i32,
+    offset_y: i32,
+    accepted: bool,
+    source_hit: bool,
+) {
+    PEER_CALIBRATION_ATTEMPTED.fetch_add(1, Ordering::Relaxed);
+    if accepted {
+        PEER_CALIBRATION_ACCEPTED.fetch_add(1, Ordering::Relaxed);
+    } else {
+        PEER_CALIBRATION_REJECTED.fetch_add(1, Ordering::Relaxed);
+    }
+    LAST_PEER_OFFSET_X.store(offset_x, Ordering::Relaxed);
+    LAST_PEER_OFFSET_Y.store(offset_y, Ordering::Relaxed);
+    if source_hit {
+        TRANSLATED_SOURCE_PRESS_HIT.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 pub(crate) fn record_motion_nearest_geometry(dx: i32, dy: i32, width: i32, height: i32) {
@@ -209,6 +234,12 @@ pub(crate) fn read(selector: usize, dormant: bool) -> isize {
         57 => RELEASE_CURSOR_Y.load(Ordering::Relaxed) as isize,
         58 => RELEASE_NEAREST_TOP.load(Ordering::Relaxed) as isize,
         59 => RELEASE_NEAREST_BOTTOM.load(Ordering::Relaxed) as isize,
+        60 => PEER_CALIBRATION_ATTEMPTED.load(Ordering::Relaxed) as isize,
+        61 => PEER_CALIBRATION_ACCEPTED.load(Ordering::Relaxed) as isize,
+        62 => PEER_CALIBRATION_REJECTED.load(Ordering::Relaxed) as isize,
+        63 => LAST_PEER_OFFSET_X.load(Ordering::Relaxed) as isize,
+        64 => LAST_PEER_OFFSET_Y.load(Ordering::Relaxed) as isize,
+        65 => TRANSLATED_SOURCE_PRESS_HIT.load(Ordering::Relaxed) as isize,
         _ => 0,
     }
 }
