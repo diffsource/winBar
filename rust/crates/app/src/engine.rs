@@ -1183,20 +1183,27 @@ impl Engine {
     pub fn stack_drop(&mut self, drop: &proto::Drop) {
         let s = &self.store.settings;
         if !s.app_stacks.enabled || s.hide_taskbar || self.presentation {
+            crate::drop_diag::settings_rejected();
             return;
         }
+        crate::drop_diag::settings_allowed();
         let bars = win::taskbars();
         let Some(bar) = bars.iter().find(|b| b.handle as u64 == drop.taskbar) else {
+            crate::drop_diag::bar_missing();
             return;
         };
+        crate::drop_diag::bar_matched();
         let windows = crate::cycle::app_windows();
         let apps = crate::cycle::taskbar_apps(bar.handle, &windows);
+        crate::drop_diag::app_count(apps.len());
         // Explorer can reorder buttons during its own drag gesture. The current UI Automation
         // rectangles may therefore no longer match the source's *start* rectangle. Prefer the
         // AppIds observed by the Explorer helper, and use coordinates only when it missed one.
         let Some((source, target)) = stack_drop_ids(drop, &apps) else {
+            crate::drop_diag::ids_missing();
             return;
         };
+        crate::drop_diag::ids_resolved();
         let member = |id: &str| {
             apps.iter()
                 .find(|a| a.app_id.eq_ignore_ascii_case(id))
@@ -1207,15 +1214,24 @@ impl Engine {
                 })
         };
         let (Some(source), Some(target)) = (member(&source), member(&target)) else {
+            crate::drop_diag::members_missing();
             return;
         };
+        crate::drop_diag::members_resolved();
         let mut stacks = s.app_stacks.clone();
         let Some(key) = stacks.apply_drop(&source, &target) else {
+            crate::drop_diag::apply_rejected();
             return;
         };
+        crate::drop_diag::apply_accepted();
         let device = bar.screen.device.clone();
         self.store.set_stacks(&stacks, Some((&device, &key)));
-        let _ = self.store.save();
+        crate::drop_diag::stacks_set();
+        if self.store.save().is_ok() {
+            crate::drop_diag::save_succeeded();
+        } else {
+            crate::drop_diag::save_failed();
+        }
     }
 
     /// Explorer moved a taskbar window: start the entrance motion when its auto-hide reveal
