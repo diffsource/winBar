@@ -137,6 +137,7 @@ fn icon_pixels(factory: &IWICImagingFactory, icon: HICON) -> Option<Vec<u8>> {
                 MINI_SIDE as u32,
                 3, // Fant interpolation
             )
+            .ok()
             .ok()?;
         let converter = factory.CreateFormatConverter().ok()?;
         converter
@@ -148,6 +149,7 @@ fn icon_pixels(factory: &IWICImagingFactory, icon: HICON) -> Option<Vec<u8>> {
                 0.0,
                 0,
             )
+            .ok()
             .ok()?;
         let mut pixels = vec![0u8; MINI_SIDE * MINI_SIDE * 4];
         converter
@@ -157,6 +159,7 @@ fn icon_pixels(factory: &IWICImagingFactory, icon: HICON) -> Option<Vec<u8>> {
                 pixels.len() as u32,
                 pixels.as_mut_ptr(),
             )
+            .ok()
             .ok()?;
         Some(pixels)
     }
