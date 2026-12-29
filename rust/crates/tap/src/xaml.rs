@@ -2565,9 +2565,9 @@ fn set_drop_cue(item: &Pinned, active: bool) {
         if active && !created_now {
             let _ = stacks::paint_drop_cue(&cue, accent);
         }
-        let _ = cue.cast::<UIElement>().and_then(|element| {
-            element.SetVisibility(if active { VISIBLE } else { COLLAPSED })
-        });
+        let _ = cue
+            .cast::<UIElement>()
+            .and_then(|element| element.SetVisibility(if active { VISIBLE } else { COLLAPSED }));
     }
 }
 
