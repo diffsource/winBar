@@ -702,10 +702,17 @@ fn apply_pinned(item: &Arc<Pinned>) {
     };
     let pinned_only = states.as_ref().is_some_and(pinned_only);
     let (position, pinned_before) = position_in_row(&button, &siblings);
+    // A provisional button-level observer cannot host the folder tile. Keep all members
+    // accessible until every button in this row has a real Grid panel for its badge.
+    let stack_panels_ready = siblings.iter().all(|sibling| sibling.panel_quality > 0);
     let mut stack = position
-        .filter(|_| config.collapse_stacks)
+        .filter(|_| config.collapse_stacks && stack_panels_ready)
         .and_then(|position| stacks::stack_for_position(position, config.stack_ranges));
-    if config.collapse_stacks && config.identity_mask != 0 && !item.app_id.is_empty() {
+    if config.collapse_stacks
+        && stack_panels_ready
+        && config.identity_mask != 0
+        && !item.app_id.is_empty()
+    {
         let present: Vec<&[u16]> = siblings
             .iter()
             .filter(|s| s.button.get().is_some())
@@ -1214,6 +1221,9 @@ fn track_pinned_element(candidate: FrameworkElement, handle: InstanceHandle, ico
         );
         replaced
     };
+    let panel_became_ready = replaced
+        .as_ref()
+        .is_some_and(|old| old.panel_quality == 0 && item.panel_quality > 0);
     if let Some(old) = replaced {
         retire_pinned(&old);
     }
@@ -1236,6 +1246,20 @@ fn track_pinned_element(candidate: FrameworkElement, handle: InstanceHandle, ico
     watch_pointer(&ui, &item);
     watch_drag_root(&ui, item.root);
     apply_pinned(&item);
+    if item.panel_quality == 0 || panel_became_ready {
+        let stack_layout_active = {
+            let state = lock(&STATE);
+            state.global.stack_ranges != 0
+                || state.global.identity_mask != 0
+                || state
+                    .monitors
+                    .iter()
+                    .any(|config| config.stack_ranges != 0 || config.identity_mask != 0)
+        };
+        if stack_layout_active {
+            refresh_pinned();
+        }
+    }
 }
 
 pub(crate) fn on_removed(handle: InstanceHandle) {
