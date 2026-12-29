@@ -1734,14 +1734,15 @@ fn press_snapshot(root: usize, source: &[u16]) -> Vec<(Vec<u16>, RECT)> {
     snapshot
 }
 
-/// Explorer may park the auto-hidden taskbar below the screen while composition renders its
-/// buttons at the visible edge. Use the press event's button-local position to translate peer
-/// rectangles into the same screen coordinates as GetCursorPos. Invalid readings stay unshifted.
+/// Explorer may report taskbar automation bounds in XAML-local coordinates or park the auto-hide
+/// HWND below the screen. The press event maps the source button to actual screen coordinates.
+/// Accept the mapping only when the translated button remains near its owning taskbar.
 fn peer_offset_from_pointer(
     screen: POINT,
     local: (f64, f64),
     element: (f64, f64),
     peer: RECT,
+    taskbar: RECT,
 ) -> Option<POINT> {
     let (width, height) = (
         f64::from(peer.right) - f64::from(peer.left),
@@ -1772,13 +1773,26 @@ fn peer_offset_from_pointer(
     }
     let dx = f64::from(screen.x) - (f64::from(peer.left) + local_x * scale_x);
     let dy = f64::from(screen.y) - (f64::from(peer.top) + local_y * scale_y);
-    if !dx.is_finite() || !dy.is_finite() || dx.abs() > 160.0 || dy.abs() > 160.0 {
+    if !dx.is_finite() || !dy.is_finite() || dx.abs() > 32768.0 || dy.abs() > 32768.0 {
         return None;
     }
-    Some(POINT {
+    let offset = POINT {
         x: dx.round() as i32,
         y: dy.round() as i32,
-    })
+    };
+    let source = translated_rect(peer, offset)?;
+    let bar_width = i64::from(taskbar.right) - i64::from(taskbar.left);
+    let bar_height = i64::from(taskbar.bottom) - i64::from(taskbar.top);
+    if !(16..=256).contains(&bar_height) || bar_width < bar_height * 2 {
+        return None;
+    }
+    let vertical_margin = bar_height + 8;
+    let horizontal_margin = 24;
+    (i64::from(source.left) >= i64::from(taskbar.left) - horizontal_margin
+        && i64::from(source.right) <= i64::from(taskbar.right) + horizontal_margin
+        && i64::from(source.top) >= i64::from(taskbar.top) - vertical_margin
+        && i64::from(source.bottom) <= i64::from(taskbar.bottom) + vertical_margin)
+        .then_some(offset)
 }
 
 fn translated_rect(rect: RECT, offset: POINT) -> Option<RECT> {
@@ -1810,6 +1824,7 @@ fn press_peer_offset(
     args: &PointerRoutedEventArgs,
     screen: POINT,
     snapshot: &[(Vec<u16>, RECT)],
+    bar: isize,
 ) -> Option<POINT> {
     let mut source = snapshot
         .iter()
@@ -1821,11 +1836,16 @@ fn press_peer_offset(
     let button = item.button.get()?;
     let ui = button.cast::<UIElement>().ok()?;
     let local = args.GetCurrentPoint(&ui).ok()?.Position().ok()?;
+    let mut bar_rect = RECT::default();
+    if !unsafe { GetWindowRect(bar as HWND, &mut bar_rect) }.as_bool() {
+        return None;
+    }
     peer_offset_from_pointer(
         screen,
         (f64::from(local.x), f64::from(local.y)),
         (button.ActualWidth().ok()?, button.ActualHeight().ok()?),
         peer,
+        bar_rect,
     )
 }
 
@@ -1869,7 +1889,7 @@ fn begin_drag(
     };
     let mut peer_offset = args
         .filter(|_| !from_folder_tile && !snapshot.is_empty())
-        .and_then(|args| press_peer_offset(item, args, point, &snapshot))
+        .and_then(|args| press_peer_offset(item, args, point, &snapshot, bar))
         .unwrap_or_default();
     if !translate_snapshot(&mut snapshot, peer_offset) {
         peer_offset = POINT::default();
@@ -2787,11 +2807,18 @@ mod drag_tests {
             right: 966,
             bottom: 1150,
         };
+        let taskbar = RECT {
+            left: 0,
+            top: 1078,
+            right: 1920,
+            bottom: 1150,
+        };
         let offset = peer_offset_from_pointer(
             POINT { x: 933, y: 1044 },
             (22.0, 24.0),
             (44.0, 48.0),
             source,
+            taskbar,
         );
         assert_eq!(offset, Some(POINT { x: 0, y: -70 }));
         let source_id = "a".encode_utf16().collect::<Vec<_>>();
@@ -2819,16 +2846,80 @@ mod drag_tests {
     }
 
     #[test]
+    fn taskbar_local_peer_bounds_are_aligned_with_the_visible_button() {
+        let source = RECT {
+            left: 900,
+            top: 0,
+            right: 966,
+            bottom: 72,
+        };
+        let taskbar = RECT {
+            left: 0,
+            top: 1078,
+            right: 1920,
+            bottom: 1150,
+        };
+        let offset = peer_offset_from_pointer(
+            POINT { x: 933, y: 1033 },
+            (22.0, 16.666_666_666_7),
+            (44.0, 48.0),
+            source,
+            taskbar,
+        );
+        assert_eq!(offset, Some(POINT { x: 0, y: 1008 }));
+        assert_eq!(
+            offset.and_then(|offset| translated_rect(source, offset)),
+            Some(RECT {
+                top: 1008,
+                bottom: 1080,
+                ..source
+            })
+        );
+        let source_id = "a".encode_utf16().collect::<Vec<_>>();
+        let target_id = "b".encode_utf16().collect::<Vec<_>>();
+        let mut snapshot = vec![
+            (source_id.clone(), source),
+            (
+                target_id.clone(),
+                RECT {
+                    left: 966,
+                    right: 1032,
+                    ..source
+                },
+            ),
+        ];
+        let release = POINT { x: 999, y: 1032 };
+        assert!(center_target(release, &source_id, &snapshot).is_empty());
+        assert!(translate_snapshot(
+            &mut snapshot,
+            offset.unwrap_or_default()
+        ));
+        assert_eq!(center_target(release, &source_id, &snapshot), target_id);
+    }
+
+    #[test]
     fn invalid_pointer_geometry_does_not_shift_taskbar_buttons() {
         let source = icon(100);
-        let unchanged =
-            peer_offset_from_pointer(POINT { x: 124, y: 524 }, (24.0, 24.0), (48.0, 48.0), source);
+        let taskbar = RECT {
+            left: 0,
+            top: 500,
+            right: 1920,
+            bottom: 548,
+        };
+        let unchanged = peer_offset_from_pointer(
+            POINT { x: 124, y: 524 },
+            (24.0, 24.0),
+            (48.0, 48.0),
+            source,
+            taskbar,
+        );
         assert_eq!(unchanged, Some(POINT::default()));
         let outside = peer_offset_from_pointer(
             POINT { x: 124, y: 524 },
             (100.0, 24.0),
             (48.0, 48.0),
             source,
+            taskbar,
         );
         assert!(outside.is_none());
         let excessive = peer_offset_from_pointer(
@@ -2839,6 +2930,11 @@ mod drag_tests {
                 top: -1000,
                 bottom: -952,
                 ..source
+            },
+            RECT {
+                top: 900,
+                bottom: 948,
+                ..taskbar
             },
         );
         assert!(excessive.is_none());
