@@ -4963,6 +4963,23 @@ pub mod Windows {
                         )
                             -> windows_core::HRESULT,
                     }
+                    windows_core::imp::define_winrt_interface!(
+                        IWriteableBitmapFactory,
+                        IWriteableBitmapFactory_Vtbl,
+                        0x5563ebb1_3ef2_42c5_9c6d_1cf5dcc041ff
+                    );
+                    #[repr(C)]
+                    pub struct IWriteableBitmapFactory_Vtbl {
+                        pub base__: windows_core::IInspectable_Vtbl,
+                        pub CreateInstanceWithDimensions:
+                            unsafe extern "system" fn(
+                                *mut core::ffi::c_void,
+                                i32,
+                                i32,
+                                *mut *mut core::ffi::c_void,
+                            )
+                                -> windows_core::HRESULT,
+                    }
                     #[repr(transparent)]
                     #[derive(Clone, Debug, Eq, PartialEq)]
                     pub struct WriteableBitmap(windows_core::IUnknown);
@@ -4977,6 +4994,29 @@ pub mod Windows {
                         super::ImageSource,
                         super::super::DependencyObject
                     );
+                    impl WriteableBitmap {
+                        pub fn CreateInstanceWithDimensions(
+                            pixelwidth: i32,
+                            pixelheight: i32,
+                        ) -> windows_core::Result<Self> {
+                            Self::IWriteableBitmapFactory(|this| unsafe {
+                                let mut result__ = core::mem::zeroed();
+                                (windows_core::Interface::vtable (this) . CreateInstanceWithDimensions) (windows_core::Interface::as_raw (this) , pixelwidth , pixelheight , & mut result__) . and_then (|| windows_core::imp::from_abi (result__))
+                            })
+                        }
+                        fn IWriteableBitmapFactory<
+                            R,
+                            F: FnOnce(&IWriteableBitmapFactory) -> windows_core::Result<R>,
+                        >(
+                            callback: F,
+                        ) -> windows_core::Result<R> {
+                            static SHARED: windows_core::imp::FactoryCache<
+                                WriteableBitmap,
+                                IWriteableBitmapFactory,
+                            > = windows_core::imp::FactoryCache::new();
+                            SHARED.call(callback)
+                        }
+                    }
                     impl windows_core::RuntimeType for WriteableBitmap {
                         const SIGNATURE: windows_core::imp::ConstBuffer =
                             windows_core::imp::ConstBuffer::for_class::<Self, IWriteableBitmap>();

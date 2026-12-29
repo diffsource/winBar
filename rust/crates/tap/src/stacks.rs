@@ -418,7 +418,7 @@ pub(crate) fn paint_folder_icons(
     if icons.pixels.len() != proto::STACK_ICON_BYTES {
         return image.SetSource(None::<&ImageSource>);
     }
-    let bitmap = WriteableBitmap::CreateInstance(
+    let bitmap = WriteableBitmap::CreateInstanceWithDimensions(
         proto::STACK_ICON_SIDE as i32,
         proto::STACK_ICON_SIDE as i32,
     )?;
