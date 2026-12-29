@@ -1227,6 +1227,14 @@ pub(crate) fn diagnostic_create_enabled() -> bool {
     lock(&STATE).can_create_folder
 }
 
+pub(crate) fn diagnostic_pinned_count() -> usize {
+    lock(&STATE).pinned.len()
+}
+
+pub(crate) fn diagnostic_receiver_present() -> bool {
+    lock(&STATE).receiver != 0
+}
+
 /// `PointerEventHandler` boxed as `IReference<T>`, the form C++/WinRT's `box_value` gives
 /// `UIElement::AddHandler`. The newtype only adds `Send + Sync`, which the stock
 /// `IReference::from` asks for: WinRT delegates are agile.
@@ -1273,12 +1281,29 @@ fn on_pointer(
     handled_too: bool,
     item: &Arc<Pinned>,
     f: impl Fn(&Arc<Pinned>, &PointerRoutedEventArgs) + Send + Sync + 'static,
-) {
-    let Ok(event) = event else { return };
+) -> bool {
+    on_pointer_inner(element, event, handled_too, item, false, f)
+}
+
+fn on_pointer_inner(
+    element: &UIElement,
+    event: windows_core::Result<RoutedEvent>,
+    handled_too: bool,
+    item: &Arc<Pinned>,
+    trace_press: bool,
+    f: impl Fn(&Arc<Pinned>, &PointerRoutedEventArgs) + Send + Sync + 'static,
+) -> bool {
+    let Ok(event) = event else { return false };
     let target = Arc::downgrade(item);
     let handler = PointerEventHandler::new(move |_, args| {
+        if trace_press {
+            crate::live_diag::press_callback_raw();
+        }
         guard((), || {
             if let (Some(target), Ok(args)) = (target.upgrade(), args.ok()) {
+                if trace_press {
+                    crate::live_diag::press_callback_resolved();
+                }
                 f(&target, args);
             }
         });
@@ -1286,7 +1311,9 @@ fn on_pointer(
     if let Ok(boxed) =
         windows_reference::IReference::from(AgileHandler(handler)).cast::<IInspectable>()
     {
-        let _ = element.AddHandler(&event, &boxed, handled_too);
+        element.AddHandler(&event, &boxed, handled_too).is_ok()
+    } else {
+        false
     }
 }
 
@@ -1414,11 +1441,12 @@ fn finish_drag_from_root(root: usize) {
 /// see handled events.
 fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
     // The child folder tile has its own press handler on this routed event.
-    on_pointer(
+    let press_registered = on_pointer_inner(
         button,
         UIElement::PointerPressedEvent(),
         true,
         item,
+        true,
         |item, args| {
             // A press on the child folder tile bubbles here too. Keep its drag origin.
             if item.tile_pressed.load(Ordering::Relaxed) {
@@ -1427,6 +1455,11 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
             begin_drag(item, false, Some(args));
         },
     );
+    if press_registered {
+        crate::live_diag::press_handler_registered();
+    } else {
+        crate::live_diag::press_handler_failed();
+    }
     on_pointer(
         button,
         UIElement::PointerReleasedEvent(),
@@ -1867,7 +1900,13 @@ fn begin_drag(
     from_folder_tile: bool,
     args: Option<&PointerRoutedEventArgs>,
 ) -> bool {
-    if item.app_id.is_empty() || !stacks::primary_button_down() {
+    if item.app_id.is_empty() {
+        crate::live_diag::press_without_app_id();
+        crate::live_diag::begin_rejected();
+        return false;
+    }
+    if !stacks::primary_button_down() {
+        crate::live_diag::press_without_primary_down();
         crate::live_diag::begin_rejected();
         return false;
     }
@@ -1876,6 +1915,9 @@ fn begin_drag(
     if !from_folder_tile {
         let state = lock(&STATE);
         if !state.can_create_folder || state.receiver == 0 {
+            if state.receiver == 0 {
+                crate::live_diag::press_without_receiver();
+            }
             return false;
         }
     }

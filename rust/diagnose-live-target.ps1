@@ -34,7 +34,11 @@ $names = @(
     'app folder gesture enabled', 'max live query ms', 'max press snapshot ms',
     'release primary key still down', 'release without cursor',
     'release wrong XAML root', 'release environment failed',
-    'live x center but y outside', 'candidate switched'
+    'live x center but y outside', 'candidate switched',
+    'button press handlers registered', 'button press handlers failed',
+    'button press callbacks raw', 'button press callbacks resolved',
+    'press without app id', 'press without primary button down',
+    'press without receiver', 'tracked taskbar buttons', 'receiver present'
 )
 for ($selector = 0; $selector -lt $names.Count; $selector++) {
     $reply = [UIntPtr]::Zero
