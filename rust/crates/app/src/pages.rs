@@ -828,7 +828,7 @@ impl Page<'_> {
         let tinted =
             (2..=4).contains(&s.style) || (s.context_style && (2..=4).contains(&s.maximized_style));
         let automatic = s.auto_contrast || s.wallpaper_accent || s.app_accent;
-        if (tinted && !automatic) || self.search_mode {
+        if tinted && !automatic {
             rows.push(button(
                 format!(
                     "{} #{:06X} – {}",
@@ -849,6 +849,13 @@ impl Page<'_> {
                 "The color is chosen automatically while a tint below is on.",
                 "Die Farbe wird automatisch gewählt, solange unten eine Tönung aktiv ist.",
                 "D Farb wird automatisch gwählt, solang unde e Tönig aa isch.",
+            )));
+        }
+        if !tinted {
+            rows.push(Row::Hint(self.l(
+                "Color and tint controls appear with Tinted color, Blur or Acrylic, including when used for maximized windows.",
+                "Farbe und Tönung erscheinen bei Farbe (getönt), Blur oder Acrylic, auch als Stil für maximierte Fenster.",
+                "Farb und Tönig erschiined bi Farb (tönt), Blur oder Acrylic, au als Stil für maximierti Fänschter.",
             )));
         }
         let alpha = s.color >> 24;
@@ -922,12 +929,6 @@ impl Page<'_> {
                     }),
                 ),
             ]);
-        } else {
-            rows.push(Row::Hint(self.l(
-                "Color and tint controls appear with Tinted color, Blur or Acrylic, including when used for maximized windows.",
-                "Farbe und Tönung erscheinen bei Farbe (getönt), Blur oder Acrylic, auch als Stil für maximierte Fenster.",
-                "Farb und Tönig erschiined bi Farb (tönt), Blur oder Acrylic, au als Stil für maximierti Fänschter.",
-            )));
         }
         rows.extend([
             Row::Section(self.l("Quick looks", "Schnelle Looks", "Schnälli Looks")),
