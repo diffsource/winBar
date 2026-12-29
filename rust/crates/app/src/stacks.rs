@@ -93,7 +93,7 @@ fn glass_treatment(surface: u32) -> (u32, f64, u32, u32) {
     ] {
         for alpha in [base, 0.96, 1.0] {
             for text in candidates {
-                if worst_glass_contrast(text, painted, alpha, 0.05) >= 4.5 {
+                if worst_glass_contrast(text, painted, alpha, 0.12) >= 4.5 {
                     let softer = if text == 0xFFFFFF { 0xEEF3FA } else { 0x46566F };
                     let muted = if worst_glass_contrast(softer, painted, alpha, 0.0) >= 4.5 {
                         softer
@@ -147,7 +147,7 @@ impl Glass {
             palette.folder,
             painted,
             alpha,
-            if light { 0.19 } else { 0.05 },
+            if light { 0.12 } else { 0.08 },
         );
         Self {
             painted,
@@ -571,13 +571,18 @@ impl View {
                 92.0,
             ),
             Owner::Stack { .. } if self.compact() => {
-                let w = if self.tiles.len() <= 2 { 110.0 } else { 94.0 };
-                let left = if self.tiles.len() == 1 {
-                    (self.size.0 - w) / 2.0
+                let width = 94.0;
+                let left = if self.tiles.len() <= 1 {
+                    (self.size.0 - width) / 2.0
                 } else {
-                    18.0 + i as f32 * (w + 8.0)
+                    18.0 + (i % 2) as f32 * (width + 8.0)
                 };
-                (left, 52.0, w, 72.0)
+                let top = if self.tiles.len() <= 2 {
+                    39.0
+                } else {
+                    38.0 + (i / 2) as f32 * 77.0
+                };
+                (left, top, width, 70.0)
             }
             Owner::Stack { .. } => (
                 18.0 + (i % 3) as f32 * 124.0,
@@ -595,13 +600,11 @@ impl View {
                 478.0,
                 (85 + n.div_ceil(4).min(self.visible_rows) * 98 + 18).max(204) as f32,
             ),
-            Owner::Stack { .. } if self.compact() => {
-                let w = if n <= 2 { 110 } else { 94 };
-                (
-                    (36 + n * w + n.saturating_sub(1) * 8).max(260) as f32,
-                    132.0,
-                )
-            }
+            Owner::Stack { .. } if self.compact() => match n {
+                0 | 1 => (180.0, 120.0),
+                2 => (232.0, 120.0),
+                _ => (232.0, 197.0),
+            },
             Owner::Stack { .. } => (
                 404.0,
                 STACK_GRID_Y
@@ -645,9 +648,9 @@ impl View {
             glass.light,
             glass.mark,
         );
-        let shell_radius = if self.compact() { 32.0 } else { 25.0 };
-        // One translucent surface with a bright rim; the dense tint keeps labels readable
-        // even over a bright application window.
+        let compact = self.compact();
+        let shell_radius = if compact { 29.0 } else { 25.0 };
+        // A single translucent shell preserves legibility over either a light or dark window.
         c.fill_round_alpha((0.0, 0.0, w, h), shell_radius, painted, alpha as f32);
         c.outline_round_alpha(
             (0.7, 0.7, w - 1.4, h - 1.4),
@@ -656,26 +659,29 @@ impl View {
             blend(p.edge, p.folder, 0.14),
             if light { 0.6 } else { 0.42 },
         );
-        c.ellipse((22.0, 29.0), 3.0, mark);
         c.text_ellipsis(
             &self.title,
-            (30.0, 16.0, w - 50.0, 27.0),
+            if compact {
+                (16.0, 10.0, w - 32.0, 22.0)
+            } else {
+                (21.0, 15.0, w - 42.0, 25.0)
+            },
             13.0,
             600,
-            Align::Left,
-            muted,
+            if compact { Align::Center } else { Align::Left },
+            text,
         );
         if self.tiles.is_empty() {
             c.text(
                 self.empty,
-                (17.0, 53.0, w - 34.0, 67.0),
+                (17.0, 50.0, w - 34.0, h - 62.0),
                 12.0,
                 400,
                 Align::Center,
                 muted,
             );
         }
-        if !self.compact() {
+        if !compact {
             c.fill_round_alpha(
                 STACK_SEARCH,
                 17.0,
@@ -713,7 +719,9 @@ impl View {
                 );
             }
         }
-        let icon_back = blend(painted, 0xFFFFFF, if light { 0.22 } else { 0.13 });
+        // GDI icons need an opaque base on this layered surface. Matching the shell tint
+        // keeps that base from becoming a grid of decorative cards.
+        let icon_back = painted;
         for (i, index) in self.visible() {
             let tile = &self.tiles[index];
             let (x, y, tw, th) = self.tile_rect(i);
@@ -722,19 +730,16 @@ impl View {
             if hovered || held {
                 c.fill_round_alpha(
                     (x, y, tw, th),
-                    17.0,
+                    15.0,
                     if light { 0xFFFFFF } else { 0xDCEEFF },
                     if held {
-                        if light { 0.30 } else { 0.12 }
+                        if light { 0.20 } else { 0.13 }
                     } else if light {
-                        0.19
+                        0.12
                     } else {
-                        0.05
+                        0.08
                     },
                 );
-            }
-            if hovered {
-                c.outline_round_alpha((x, y, tw, th), 17.0, 1.0, p.edge, 0.48);
             }
             let (ix, iy, size) = (x + (tw - 39.0) / 2.0, y + 5.0, 39.0);
             // A tight opaque base keeps GDI icons with unusual alpha masks intact.
@@ -757,7 +762,11 @@ impl View {
             }
             c.text_ellipsis(
                 &tile.label,
-                (x + 5.0, y + 51.0, tw - 10.0, 19.0),
+                if compact {
+                    (x + 5.0, y + 49.0, tw - 10.0, 18.0)
+                } else {
+                    (x + 5.0, y + 51.0, tw - 10.0, 19.0)
+                },
                 11.5,
                 if hovered { 600 } else { 400 },
                 Align::Center,
@@ -1738,7 +1747,7 @@ mod tests {
         for surface in [0xE1E9F4, 0xDCE7F3, 0x465B74, 0x808080, 0xA15D89] {
             let (painted, alpha, text, muted) = glass_treatment(surface);
             assert!(
-                worst_glass_contrast(text, painted, alpha, 0.05) >= 4.5,
+                worst_glass_contrast(text, painted, alpha, 0.12) >= 4.5,
                 "text over {surface:06X} at {alpha}"
             );
             assert!(
@@ -1824,6 +1833,81 @@ mod tests {
             release_action(Owner::Shelf, None, false, tile),
             Some(ReleaseAction::Activate(Hit::Tile(1)))
         );
+    }
+
+    #[test]
+    fn compact_folder_tiles_fit_and_remain_individually_hittable() {
+        let tiles = (0..4)
+            .map(|index| Tile {
+                target: Target::App(StackMember {
+                    app_id: format!("app-{index}"),
+                    name: format!("App {index}"),
+                    launch_path: None,
+                }),
+                label: format!("App {index}"),
+                icon: core::ptr::null_mut(),
+                running: false,
+                recent: false,
+            })
+            .collect::<Vec<_>>();
+        let mut view = View {
+            owner: Owner::Stack {
+                bar: 0,
+                slot: 0,
+                keyboard: false,
+            },
+            title: "Apps".to_string(),
+            subtitle: "",
+            empty: "",
+            tiles,
+            matches: Vec::new(),
+            query: String::new(),
+            input: Vec::new(),
+            search_hint: "",
+            search_empty: "",
+            search_focused: false,
+            scroll_row: 0,
+            visible_rows: 3,
+            palette: Palette {
+                surface: 0,
+                folder: 0,
+                text: 0,
+                muted: 0,
+                edge: 0,
+            },
+            glass: None,
+            mark: 0,
+            hover: None,
+            size: (0.0, 0.0),
+        };
+        for (count, expected_size) in [
+            (4, (232.0, 197.0)),
+            (3, (232.0, 197.0)),
+            (2, (232.0, 120.0)),
+            (1, (180.0, 120.0)),
+        ] {
+            view.tiles.truncate(count);
+            view.search();
+            view.measure();
+            assert_eq!(view.size, expected_size);
+            let rects: Vec<_> = (0..count).map(|i| view.tile_rect(i)).collect();
+            for (i, &(x, y, w, h)) in rects.iter().enumerate() {
+                assert!(x >= 0.0 && y >= 36.0 && x + w <= view.size.0 && y + h <= view.size.1);
+                assert_eq!(view.hit(x + w / 2.0, y + h / 2.0), Some(Hit::Tile(i)));
+                for &(other_x, other_y, other_w, other_h) in &rects[..i] {
+                    assert!(
+                        x + w <= other_x
+                            || other_x + other_w <= x
+                            || y + h <= other_y
+                            || other_y + other_h <= y,
+                        "compact tiles overlap at {count} apps"
+                    );
+                }
+            }
+            if count == 2 {
+                assert_eq!(view.hit(116.0, 80.0), None);
+            }
+        }
     }
 
     #[test]
