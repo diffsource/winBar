@@ -2234,17 +2234,19 @@ mod drag_tests {
             1200,
         );
         assert_eq!(target, id("b"));
-        assert!(drop_target_at(
-            POINT { x: 180, y: 524 },
-            &source,
-            None,
-            Some(&moved),
-            &id("b"),
-            1000,
-            Some(hovered),
-            1200,
-        )
-        .is_empty());
+        assert!(
+            drop_target_at(
+                POINT { x: 180, y: 524 },
+                &source,
+                None,
+                Some(&moved),
+                &id("b"),
+                1000,
+                Some(hovered),
+                1200,
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -2275,8 +2277,17 @@ mod drag_tests {
         assert!(drop_target_at(point, &source, None, None, &id("b"), 1000, None, 1200).is_empty());
         let source_button = (source.clone(), rect);
         assert!(
-            drop_target_at(point, &source, Some(&source_button), None, &[], 0, None, 1200)
-                .is_empty()
+            drop_target_at(
+                point,
+                &source,
+                Some(&source_button),
+                None,
+                &[],
+                0,
+                None,
+                1200
+            )
+            .is_empty()
         );
     }
 }
