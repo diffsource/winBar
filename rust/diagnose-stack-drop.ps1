@@ -5,22 +5,37 @@ param()
 
 $source = @'
 using System;
+using System.Text;
 using System.Runtime.InteropServices;
 public static class StackDropDiagnosticNative {
-    [DllImport("user32.dll", EntryPoint = "FindWindowW", CharSet = CharSet.Unicode)]
-    public static extern IntPtr FindWindow(string className, string title);
+    private delegate bool EnumWindowsProc(IntPtr window, IntPtr context);
+    [DllImport("user32.dll", EntryPoint = "EnumWindows")]
+    private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr context);
+    [DllImport("user32.dll", EntryPoint = "GetClassNameW", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr window, StringBuilder className, int length);
     [DllImport("user32.dll", SetLastError = true)]
     public static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr selector,
         IntPtr lParam, uint flags, uint timeoutMs, out UIntPtr reply);
     [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    public static IntPtr FindAppWindow() {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((window, context) => {
+            var name = new StringBuilder(128);
+            GetClassName(window, name, name.Capacity);
+            if (!String.Equals(name.ToString(), "winBar.Rust", StringComparison.Ordinal)) return true;
+            found = window;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
 }
 '@
 if (-not ('StackDropDiagnosticNative' -as [type])) {
     Add-Type -TypeDefinition $source
 }
 
-$window = [StackDropDiagnosticNative]::FindWindow('winBar.Rust', $null)
+$window = [StackDropDiagnosticNative]::FindAppWindow()
 if ($window -eq [IntPtr]::Zero) {
     throw 'The winBar app message window is not present.'
 }
