@@ -1091,7 +1091,8 @@ impl Ui {
                         SendMessageW(track, 0x0415, 0, ((max - min) / 10).max(1) as LPARAM); // TBM_SETPAGESIZE
                     }
                     let theme = win::wide("Explorer");
-                    let _ = unsafe { SetWindowTheme(track, PCWSTR(theme.as_ptr()), PCWSTR::null()) };
+                    let _ =
+                        unsafe { SetWindowTheme(track, PCWSTR(theme.as_ptr()), PCWSTR::null()) };
                     let readout = self.label(&format!("{value}{unit}"), 0);
                     let index = self.add(track, Kind::Slider, Some(commit), value as usize);
                     self.controls[index].preview = Some(preview);
