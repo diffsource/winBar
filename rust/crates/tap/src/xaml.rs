@@ -881,10 +881,8 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
     if task_button
         && let Some(button) = element_from(diag, element.Handle)
             .and_then(|object| object.cast::<FrameworkElement>().ok())
-        && let (Some(weak), Ok(queue)) = (
-            UiWeak::new(&button),
-            DispatcherQueue::GetForCurrentThread(),
-        )
+        && let (Some(weak), Ok(queue)) =
+            (UiWeak::new(&button), DispatcherQueue::GetForCurrentThread())
     {
         let handle = element.Handle;
         enqueue(&queue, move || {
