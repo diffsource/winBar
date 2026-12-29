@@ -371,7 +371,8 @@ impl StackGroup {
             content_mode: 2,
             app_click_mode: 0,
             running_mark: 0,
-            open_on_click: false,
+            // A folder created by dropping one app on another opens deliberately on click.
+            open_on_click: true,
             shortcut_key: 0,
             last_used: None,
             start: 1,
@@ -2211,6 +2212,7 @@ mod tests {
         assert_eq!(key.len(), 32);
         assert!(stacks.enabled);
         assert_eq!(stacks.groups[0].name, "B + A");
+        assert!(stacks.groups[0].open_on_click);
         assert_eq!(stacks.groups[0].launch_paths, ["C:\\b.exe", "C:\\a.exe"]);
         assert!(stacks.apply_drop(&member("A"), &member("b")).is_none());
         stacks.apply_drop(&member("c"), &member("d")).unwrap();
