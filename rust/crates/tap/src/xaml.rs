@@ -2794,8 +2794,9 @@ mod drag_tests {
             source,
         );
         assert_eq!(offset, Some(POINT { x: 0, y: -70 }));
+        let source_id = "a".encode_utf16().collect::<Vec<_>>();
         let mut snapshot: Vec<(Vec<u16>, RECT)> = vec![
-            ("a".encode_utf16().collect::<Vec<_>>(), source),
+            (source_id.clone(), source),
             (
                 "b".encode_utf16().collect::<Vec<_>>(),
                 RECT {
@@ -2806,13 +2807,13 @@ mod drag_tests {
             ),
         ];
         let drop_point = POINT { x: 999, y: 1044 };
-        assert!(center_target(drop_point, &snapshot[0].0, &snapshot).is_empty());
+        assert!(center_target(drop_point, &source_id, &snapshot).is_empty());
         assert!(translate_snapshot(
             &mut snapshot,
             offset.unwrap_or_default()
         ));
         assert_eq!(
-            center_target(drop_point, &snapshot[0].0, &snapshot),
+            center_target(drop_point, &source_id, &snapshot),
             "b".encode_utf16().collect::<Vec<_>>()
         );
     }
