@@ -1463,10 +1463,9 @@ fn on_pointer(
     });
     if let Ok(boxed) =
         windows_reference::IReference::from(AgileHandler(handler)).cast::<IInspectable>()
+        && element.AddHandler(&event, &boxed, handled_too).is_ok()
     {
-        if element.AddHandler(&event, &boxed, handled_too).is_ok() {
-            crate::diag::handler_attached();
-        }
+        crate::diag::handler_attached();
     }
 }
 
