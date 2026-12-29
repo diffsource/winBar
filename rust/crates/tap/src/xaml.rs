@@ -1476,7 +1476,13 @@ fn on_pointer(
     item: &Arc<Pinned>,
     f: impl Fn(&Arc<Pinned>, &PointerRoutedEventArgs) + Send + Sync + 'static,
 ) {
-    let Ok(event) = event else { return };
+    let event = match event {
+        Ok(event) => event,
+        Err(error) => {
+            crate::diag::handler_event_failed(error.code());
+            return;
+        }
+    };
     let target = Arc::downgrade(item);
     let handler = PointerEventHandler::new(move |_, args| {
         guard((), || {
@@ -1485,11 +1491,18 @@ fn on_pointer(
             }
         });
     });
-    if let Ok(boxed) =
-        windows_reference::IReference::from(AgileHandler(handler)).cast::<IInspectable>()
-        && element.AddHandler(&event, &boxed, handled_too).is_ok()
+    let boxed = match windows_reference::IReference::from(AgileHandler(handler))
+        .cast::<IInspectable>()
     {
-        crate::diag::handler_attached();
+        Ok(boxed) => boxed,
+        Err(error) => {
+            crate::diag::handler_box_failed(error.code());
+            return;
+        }
+    };
+    match element.AddHandler(&event, &boxed, handled_too) {
+        Ok(()) => crate::diag::handler_attached(),
+        Err(error) => crate::diag::handler_add_failed(error.code()),
     }
 }
 
@@ -1501,18 +1514,33 @@ fn on_root_pointer(
     root: usize,
     f: fn(usize),
 ) -> bool {
-    let Ok(event) = event else { return false };
-    let handler = PointerEventHandler::new(move |_, _| guard((), || f(root)));
-    let Ok(boxed) =
-        windows_reference::IReference::from(AgileHandler(handler)).cast::<IInspectable>()
-    else {
-        return false;
+    let event = match event {
+        Ok(event) => event,
+        Err(error) => {
+            crate::diag::handler_event_failed(error.code());
+            return false;
+        }
     };
-    let attached = element.AddHandler(&event, &boxed, true).is_ok();
-    if attached {
-        crate::diag::handler_attached();
+    let handler = PointerEventHandler::new(move |_, _| guard((), || f(root)));
+    let boxed = match windows_reference::IReference::from(AgileHandler(handler))
+        .cast::<IInspectable>()
+    {
+        Ok(boxed) => boxed,
+        Err(error) => {
+            crate::diag::handler_box_failed(error.code());
+            return false;
+        }
+    };
+    match element.AddHandler(&event, &boxed, true) {
+        Ok(()) => {
+            crate::diag::handler_attached();
+            true
+        }
+        Err(error) => {
+            crate::diag::handler_add_failed(error.code());
+            false
+        }
     }
-    attached
 }
 
 fn watch_drag_root(button: &UIElement, root: usize) {
