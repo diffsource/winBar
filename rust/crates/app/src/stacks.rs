@@ -686,11 +686,7 @@ impl View {
                 STACK_SEARCH,
                 17.0,
                 1.0,
-                if self.search_focused {
-                    mark
-                } else {
-                    p.edge
-                },
+                if self.search_focused { mark } else { p.edge },
                 if self.search_focused { 0.8 } else { 0.3 },
             );
             c.glyph('\u{E721}', (27.0, 63.0, 16.0, 18.0), 13.0, muted);
@@ -742,19 +738,9 @@ impl View {
             }
             let (ix, iy, size) = (x + (tw - 39.0) / 2.0, y + 5.0, 39.0);
             // A tight opaque base keeps GDI icons with unusual alpha masks intact.
-            c.fill_round(
-                (ix, iy, size, size),
-                11.0,
-                icon_back,
-            );
+            c.fill_round((ix, iy, size, size), 11.0, icon_back);
             if tile.running && self.mark == 2 {
-                c.outline_round_alpha(
-                    (ix, iy, size, size),
-                    11.0,
-                    1.5,
-                    mark,
-                    0.9,
-                );
+                c.outline_round_alpha((ix, iy, size, size), 11.0, 1.5, mark, 0.9);
             }
             if tile.icon.is_null() {
                 let initial: String = tile.label.chars().take(1).collect();
