@@ -77,6 +77,9 @@ pub(crate) fn read(selector: usize, dormant: bool) -> isize {
         15 => MOTION_UNAVAILABLE.load(Ordering::Relaxed) as isize,
         16 => STACK_DROP_QUEUED.load(Ordering::Relaxed) as isize,
         17 => ADVISE_HRESULT.load(Ordering::Relaxed) as isize,
+        18 => crate::xaml::diagnostic_config().0 as isize, // hover motion mode
+        19 => crate::xaml::diagnostic_config().1 as isize, // nonempty app folders
+        20 => crate::xaml::diagnostic_config().2 as isize, // receiver HWND configured
         _ => 0,
     }
 }
