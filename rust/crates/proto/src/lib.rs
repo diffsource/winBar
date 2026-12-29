@@ -37,6 +37,9 @@ pub const MSG_HOVER_MOTION: u32 = WM_APP + 7;
 pub const MSG_ENTRANCE: u32 = WM_APP + 8;
 /// wParam 1 sends `WBC1` wheel events to the hover receiver, 0 stops them.
 pub const MSG_WHEEL: u32 = WM_APP + 9;
+/// Read-only counters for the live-target diagnostic build. No setting is changed by a query.
+pub const MSG_LIVE_DIAG: u32 = WM_APP + 10;
+pub const LIVE_DIAG_MAGIC: usize = 0x5742_4C54; // WBLT
 /// `COPYDATASTRUCT::dwData` of a per-monitor snapshot.
 pub const WBM6: usize = 0x5742_4D36;
 /// `COPYDATASTRUCT::dwData` of a wheel notch over an app icon, DLL to app.

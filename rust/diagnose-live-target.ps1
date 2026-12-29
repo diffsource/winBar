@@ -1,0 +1,51 @@
+# Read-only counters from the live-target diagnostic TaskbarTap.dll in Explorer.
+# This script does not change taskbar settings, app folders, or Explorer.
+[CmdletBinding()]
+param()
+
+$source = @'
+using System;
+using System.Runtime.InteropServices;
+public static class LiveTargetDiagnosticNative {
+    [DllImport("user32.dll", EntryPoint = "FindWindowExW", CharSet = CharSet.Unicode)]
+    public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string title);
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr selector,
+        IntPtr lParam, uint flags, uint timeoutMs, out UIntPtr reply);
+}
+'@
+if (-not ('LiveTargetDiagnosticNative' -as [type])) {
+    Add-Type -TypeDefinition $source
+}
+
+$window = [LiveTargetDiagnosticNative]::FindWindowEx([IntPtr](-3), [IntPtr]::Zero,
+    'TaskbarTweakerTapR1', $null)
+if ($window -eq [IntPtr]::Zero) {
+    throw 'TaskbarTap control window is not present in Explorer.'
+}
+
+$names = @(
+    'protocol magic', 'dormant', 'drag begin accepted', 'drag begin rejected',
+    'press snapshot attempted', 'press snapshot nonempty', 'drag motion sampled',
+    'live target missing', 'live target ambiguous', 'live target unique',
+    'candidate set', 'candidate cleared', 'dwell ready', 'release called',
+    'release without drag', 'release moved 24px', 'release environment ok',
+    'release no app intent', 'release app intent', 'drop queued',
+    'app folder gesture enabled', 'max live query ms', 'max press snapshot ms',
+    'release primary key still down', 'release without cursor',
+    'release wrong XAML root', 'release environment failed',
+    'live x center but y outside', 'candidate switched'
+)
+for ($selector = 0; $selector -lt $names.Count; $selector++) {
+    $reply = [UIntPtr]::Zero
+    $ok = [LiveTargetDiagnosticNative]::SendMessageTimeout($window, 0x800A,
+        [UIntPtr]::new([uint64]$selector), [IntPtr]::Zero, 3, 500, [ref]$reply)
+    if ($ok -eq [IntPtr]::Zero) {
+        throw "TaskbarTap did not answer diagnostic selector $selector."
+    }
+    $value = [BitConverter]::ToInt64([BitConverter]::GetBytes($reply.ToUInt64()), 0)
+    if ($selector -eq 0 -and $value -ne 0x57424C54) {
+        throw 'TaskbarTap does not support live-target diagnostics (another DLL is loaded).'
+    }
+    [pscustomobject]@{ Selector = $selector; Name = $names[$selector]; Value = $value }
+}

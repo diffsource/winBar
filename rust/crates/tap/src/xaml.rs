@@ -1221,6 +1221,10 @@ pub(crate) fn on_message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> 
     }
 }
 
+pub(crate) fn diagnostic_create_enabled() -> bool {
+    lock(&STATE).can_create_folder
+}
+
 /// `PointerEventHandler` boxed as `IReference<T>`, the form C++/WinRT's `box_value` gives
 /// `UIElement::AddHandler`. The newtype only adds `Send + Sync`, which the stock
 /// `IReference::from` asks for: WinRT delegates are agile.
@@ -1702,11 +1706,19 @@ fn bounds(button: &FrameworkElement) -> Option<RECT> {
 /// runs for an enabled folder gesture, on the owning XAML thread, and never holds STATE during
 /// UI Automation calls. Crowded bars retain the existing move-time snapshot fallback.
 fn press_snapshot(root: usize, source: &[u16]) -> Vec<(Vec<u16>, RECT)> {
+    let started = unsafe { GetTickCount64() };
+    let snapshot = press_snapshot_inner(root, source);
+    crate::live_diag::record_press_snapshot_ms(unsafe { GetTickCount64() }.wrapping_sub(started));
+    snapshot
+}
+
+fn press_snapshot_inner(root: usize, source: &[u16]) -> Vec<(Vec<u16>, RECT)> {
     let buttons = {
         let state = lock(&STATE);
         if !state.can_create_folder || state.receiver == 0 {
             return Vec::new();
         }
+        crate::live_diag::press_snapshot_attempted();
         state
             .pinned
             .iter()
@@ -1725,14 +1737,17 @@ fn press_snapshot(root: usize, source: &[u16]) -> Vec<(Vec<u16>, RECT)> {
     if snapshot.len() < 2 || !snapshot.iter().any(|(id, _)| proto::same_id(id, source)) {
         return Vec::new();
     }
+    crate::live_diag::press_snapshot_nonempty();
     snapshot
 }
 
 fn begin_drag(item: &Pinned, from_folder_tile: bool) -> bool {
     if item.app_id.is_empty() || !stacks::primary_button_down() {
+        crate::live_diag::begin_rejected();
         return false;
     }
     let Some(point) = cursor() else {
+        crate::live_diag::begin_rejected();
         return false;
     };
     let mut bar = lock(&STATE).owner(item.root);
@@ -1747,6 +1762,7 @@ fn begin_drag(item: &Pinned, from_folder_tile: bool) -> bool {
         bar = taskbar_at(point);
     }
     if bar == 0 || bar == AMBIGUOUS {
+        crate::live_diag::begin_rejected();
         return false;
     }
     let snapshot = if from_folder_tile {
@@ -1776,6 +1792,7 @@ fn begin_drag(item: &Pinned, from_folder_tile: bool) -> bool {
         last_live_point: None,
         last_live_ms: 0,
     });
+    crate::live_diag::begin_accepted();
     true
 }
 
@@ -1859,6 +1876,14 @@ fn update_drag_candidate(drag: &mut Drag, point: POINT, now: u64, live: Option<V
     }
     let target = resolved_drag_target(drag, point, live);
     if !proto::same_id(&target, &drag.candidate) {
+        if target.is_empty() {
+            crate::live_diag::candidate_cleared();
+        } else {
+            crate::live_diag::candidate_set();
+            if !drag.candidate.is_empty() {
+                crate::live_diag::candidate_switched();
+            }
+        }
         drag.candidate_since = if target.is_empty() { 0 } else { now };
         drag.candidate = target;
     }
@@ -1871,6 +1896,7 @@ fn armed_drag_target(drag: &Drag, point: POINT, now: u64, live: Option<Vec<u16>>
     {
         return Vec::new();
     }
+    crate::live_diag::dwell_ready();
     let live_missing = live.is_none();
     let at_release = resolved_drag_target(drag, point, live);
     if proto::same_id(&at_release, &drag.candidate) {
@@ -1894,8 +1920,21 @@ fn armed_drag_target(drag: &Drag, point: POINT, now: u64, live: Option<Vec<u16>>
 /// means the immutable press snapshot remains authoritative; Some(empty) means an ambiguous hit.
 fn unique_live_center(point: POINT, source: &[u16], live: &[(Vec<u16>, RECT)]) -> Option<Vec<u16>> {
     let mut found = None;
+    let mut x_center_y_outside = false;
     for (id, rect) in live {
-        if proto::same_id(id, source) || !in_icon_center(point, rect) {
+        if proto::same_id(id, source) {
+            continue;
+        }
+        if !in_icon_center(point, rect) {
+            let width = rect.right - rect.left;
+            let height = rect.bottom - rect.top;
+            if width >= 16 && height >= 16 {
+                let inset_x = (width / 4).max(4);
+                let inset_y = (height / 4).max(4);
+                x_center_y_outside |= point.x >= rect.left + inset_x
+                    && point.x < rect.right - inset_x
+                    && (point.y < rect.top + inset_y || point.y >= rect.bottom - inset_y);
+            }
             continue;
         }
         if found.is_some() {
@@ -1903,10 +1942,30 @@ fn unique_live_center(point: POINT, source: &[u16], live: &[(Vec<u16>, RECT)]) -
         }
         found = Some(id.clone());
     }
+    if found.is_none() && x_center_y_outside {
+        crate::live_diag::live_x_center_y_outside();
+    }
     found
 }
 
 fn live_target_at(
+    root: usize,
+    point: POINT,
+    source: &[u16],
+    snapshot: &[(Vec<u16>, RECT)],
+) -> Option<Vec<u16>> {
+    let started = unsafe { GetTickCount64() };
+    let target = live_target_at_inner(root, point, source, snapshot);
+    crate::live_diag::record_live_query_ms(unsafe { GetTickCount64() }.wrapping_sub(started));
+    match target.as_ref() {
+        None => crate::live_diag::live_missing(),
+        Some(id) if id.is_empty() => crate::live_diag::live_ambiguous(),
+        Some(_) => crate::live_diag::live_unique(),
+    }
+    target
+}
+
+fn live_target_at_inner(
     root: usize,
     point: POINT,
     source: &[u16],
@@ -2005,6 +2064,7 @@ fn observe_drag_motion(root: usize) {
             (started, source, Vec::new(), buttons)
         }
     };
+    crate::live_diag::motion_sampled();
     // Every object belongs to this XAML root and is read on its UI thread, outside STATE.
     if !buttons.is_empty() {
         snapshot = if buttons.len() <= DRAG_SNAPSHOT_LIMIT {
@@ -2192,16 +2252,20 @@ fn visible_button_snapshot(item: &Pinned) -> Option<(Vec<u16>, RECT)> {
 /// Ends an observed drag. Returns true when the release belonged to a drag (moved at least
 /// 24 px), so it must not count as a click. Only a drop on the same taskbar is reported.
 fn finish_drag(released: &Pinned) -> bool {
+    crate::live_diag::release_called();
     // Another button's release is not the end of the primary-button drag.
     if stacks::primary_button_down() {
+        crate::live_diag::release_key_down();
         return false;
     }
     let Some(point) = cursor() else {
+        crate::live_diag::release_no_cursor();
         return false;
     };
     let (drag, receiver, previous, release_on_bar) = {
         let mut state = lock(&STATE);
         let Some(drag) = state.drag.take() else {
+            crate::live_diag::release_no_drag();
             return false;
         };
         let release_on_bar = released.root != 0 && state.owner(released.root) == drag.bar;
@@ -2225,6 +2289,7 @@ fn finish_drag(released: &Pinned) -> bool {
     if drag_distance_squared(point, drag.start) < 24 * 24 {
         return false;
     }
+    crate::live_diag::release_moved();
     // Explorer's auto-hide HWND can stay offscreen while its XAML icon is visible on the display.
     // Compare monitors, then require a real icon hit.
     let now = unsafe { GetTickCount64() };
@@ -2234,8 +2299,10 @@ fn finish_drag(released: &Pinned) -> bool {
         || !unsafe { IsWindow(receiver as HWND) }.as_bool()
         || now.wrapping_sub(drag.started) > 20_000
     {
+        crate::live_diag::release_env_fail();
         return true;
     }
+    crate::live_diag::release_env_ok();
     let target = if drag.from_folder_tile {
         // The folder tile handles Explorer's pointer gesture itself, so its established merge
         // path can use the live release hit and app-side UI Automation fallback.
@@ -2267,13 +2334,16 @@ fn finish_drag(released: &Pinned) -> bool {
         )
     } else {
         if released.root != drag.root {
+            crate::live_diag::release_wrong_root();
             return true;
         }
         let live = live_target_at(drag.root, point, &drag.source, &drag.snapshot);
         let target = app_drop_intent(&drag, point, now, live);
         if target.is_empty() {
+            crate::live_diag::release_no_intent();
             return true;
         }
+        crate::live_diag::release_intent();
         // A snapshot-less target was seen on Enter/Move. Verify that Explorer still tracks that
         // AppId in this root; recycled buttons must not make folders for a different app.
         if drag.snapshot.is_empty()
@@ -2295,6 +2365,7 @@ fn finish_drag(released: &Pinned) -> bool {
     };
     if let Some(payload) = proto::encode_drop(&drop) {
         motion::send_copy_data(receiver, None, proto::WBD1, payload);
+        crate::live_diag::drop_queued();
     }
     true
 }
