@@ -2660,11 +2660,19 @@ impl Page<'_> {
         )));
         rows.push(Row::Buttons(vec![
             (
-                self.l("Export config…", "Konfiguration exportieren…", "Konfiguration exportiere…"),
+                self.l(
+                    "Export config…",
+                    "Konfiguration exportieren…",
+                    "Konfiguration exportiere…",
+                ),
                 act(move |_, _| export_config(lang)),
             ),
             (
-                self.l("Import config…", "Konfiguration importieren…", "Konfiguration importiere…"),
+                self.l(
+                    "Import config…",
+                    "Konfiguration importieren…",
+                    "Konfiguration importiere…",
+                ),
                 act(move |shell, _| import_config(shell, lang)),
             ),
         ]));
@@ -3013,9 +3021,19 @@ fn import_config(shell: HWND, lang: Language) {
             "Alle aktuellen winBar-Einstellungen durch diese Datei ersetzen?",
             "Alli aktuelle winBar-Iistellige mit dere Datei ersetze?",
         ),
-        tr(lang, "Saved with winBar:", "Gespeichert mit winBar:", "Gspeicheret mit winBar:"),
+        tr(
+            lang,
+            "Saved with winBar:",
+            "Gespeichert mit winBar:",
+            "Gspeicheret mit winBar:"
+        ),
         imported.app_version(),
-        tr(lang, "Settings entries:", "Einstellungseinträge:", "Iistelligsiiträg:"),
+        tr(
+            lang,
+            "Settings entries:",
+            "Einstellungseinträge:",
+            "Iistelligsiiträg:"
+        ),
         imported.key_count(),
         tr(lang, "App folders:", "App-Ordner:", "App-Ordner:"),
         imported.settings().app_stacks.groups.len(),
