@@ -1750,6 +1750,14 @@ fn begin_drag(item: &Pinned, from_folder_tile: bool) -> bool {
         crate::live_diag::begin_rejected();
         return false;
     }
+    // Keep ordinary taskbar presses and native reorders free of UI Automation work when
+    // app-on-app folder creation is off. Folder tiles keep their separate merge path.
+    if !from_folder_tile {
+        let state = lock(&STATE);
+        if !state.can_create_folder || state.receiver == 0 {
+            return false;
+        }
+    }
     let Some(point) = cursor() else {
         crate::live_diag::begin_rejected();
         return false;
