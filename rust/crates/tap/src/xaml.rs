@@ -1282,6 +1282,9 @@ fn watch_drag_root(button: &UIElement, root: usize) {
     else {
         return;
     };
+    let Some(weak) = UiWeak::new(&content) else {
+        return;
+    };
     let moved = on_root_pointer(
         &content,
         UIElement::PointerMovedEvent(),
@@ -1295,11 +1298,9 @@ fn watch_drag_root(button: &UIElement, root: usize) {
         finish_drag_from_root,
     );
     if moved || released {
-        if let Some(weak) = UiWeak::new(&content) {
-            let mut state = lock(&STATE);
-            state.drag_roots.retain(|(id, _)| *id != root);
-            state.drag_roots.push((root, Arc::new(weak)));
-        }
+        let mut state = lock(&STATE);
+        state.drag_roots.retain(|(id, _)| *id != root);
+        state.drag_roots.push((root, Arc::new(weak)));
     }
 }
 
