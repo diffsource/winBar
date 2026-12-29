@@ -354,8 +354,8 @@ fn style_names(lang: Language) -> Vec<String> {
             "Komplett transparänt",
         ),
         tr(lang, "Tinted color", "Farbe (getönt)", "Farb (tönt)"),
-        "Blur".into(),
-        "Acrylic".into(),
+        tr(lang, "Blur", "Blur", "Blur"),
+        tr(lang, "Acrylic", "Acrylic", "Acrylic"),
         tr(
             lang,
             "Clarity (adapts to contrast)",
@@ -760,7 +760,6 @@ impl Page<'_> {
         let mut rows = vec![
             Row::Section(self.l("Themes", "Designs", "Designs")),
             self.theme_choice(),
-            Row::Section(self.l("Automatic light and dark", "Automatisch hell und dunkel", "Automatisch häll und dunkel")),
             check(
                 self.l("Follow Windows light and dark mode", "Hellen und dunklen Windows-Modus übernehmen", "Hälle und dunkle Windows-Modus übernäh"),
                 follow,
@@ -771,6 +770,9 @@ impl Page<'_> {
                     })
                 }),
             ),
+        ];
+        if follow || self.search_mode {
+            rows.extend([
             choice(
                 self.l("Theme in light mode", "Design im hellen Modus", "Design im hälle Modus"),
                 names.clone(),
@@ -785,6 +787,9 @@ impl Page<'_> {
                 follow,
                 pick("DarkThemeId"),
             ),
+            ]);
+        }
+        rows.extend([
             Row::Section(self.l("Style and color", "Stil und Farbe", "Stil und Farb")),
             choice(
                 self.l("Taskbar style", "Taskleisten-Stil", "Taskleischte-Stil"),
@@ -807,10 +812,11 @@ impl Page<'_> {
                 4 => self.l("Frosted glass like Windows menus, tinted with your color.", "Milchglas wie in Windows-Menüs, mit deiner Farbe getönt.", "Milchglas wie i de Windows-Menüs, mit dinere Farb tönt."),
                 _ => self.l("Transparent, with a contrast layer that follows the wallpaper so icons stay readable.", "Transparent, mit einer Kontrastschicht nach dem Hintergrundbild, damit Symbole lesbar bleiben.", "Transparänt, mit ere Kontrascht-Schicht nach em Hintergrundbild, damit d Symbol läsbar bliibet."),
             }),
-        ];
-        let tinted = (2..=4).contains(&s.style);
+        ]);
+        let tinted = (2..=4).contains(&s.style)
+            || (s.context_style && (2..=4).contains(&s.maximized_style));
         let automatic = s.auto_contrast || s.wallpaper_accent || s.app_accent;
-        if tinted && !automatic {
+        if (tinted && !automatic) || self.search_mode {
             rows.push(button(
                 format!(
                     "{} #{:06X} – {}",
@@ -834,7 +840,8 @@ impl Page<'_> {
             )));
         }
         let alpha = s.color >> 24;
-        rows.extend([
+        if tinted || self.search_mode {
+            rows.extend([
             choice(
                 self.l("Opacity", "Deckkraft", "Deckchraft"),
                 (0..=10).map(|i| format!("{} %", i * 10)).collect(),
@@ -902,6 +909,15 @@ impl Page<'_> {
                     })
                 }),
             ),
+            ]);
+        } else {
+            rows.push(Row::Hint(self.l(
+                "Color and tint controls appear with Tinted color, Blur or Acrylic, including when used for maximized windows.",
+                "Farbe und Tönung erscheinen bei Farbe (getönt), Blur oder Acrylic, auch als Stil für maximierte Fenster.",
+                "Farb und Tönig erschiined bi Farb (tönt), Blur oder Acrylic, au als Stil für maximierti Fänschter.",
+            )));
+        }
+        rows.extend([
             Row::Section(self.l("Quick looks", "Schnelle Looks", "Schnälli Looks")),
             Row::Buttons(
                 [
@@ -938,6 +954,9 @@ impl Page<'_> {
                 s.context_style,
                 set_flag("ContextStyle"),
             ),
+        ]);
+        if s.context_style || self.search_mode {
+            rows.push(
             choice(
                 self.l(
                     "Style with a maximized window",
@@ -949,7 +968,8 @@ impl Page<'_> {
                 s.context_style,
                 set("MaximizedStyle"),
             ),
-        ]);
+            );
+        }
         rows.extend([
             Row::Section(self.l(
                 "Share and import",
