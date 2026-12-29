@@ -26,6 +26,24 @@ static FIRST_HANDLER_ADD_HRESULT: AtomicI32 = AtomicI32::new(0);
 static LAST_HANDLER_ADD_HRESULT: AtomicI32 = AtomicI32::new(0);
 static LAST_HANDLER_EVENT_HRESULT: AtomicI32 = AtomicI32::new(0);
 static LAST_HANDLER_BOX_HRESULT: AtomicI32 = AtomicI32::new(0);
+static DRAG_BEGIN_ACCEPTED: AtomicU32 = AtomicU32::new(0);
+static DRAG_BEGIN_NO_ID: AtomicU32 = AtomicU32::new(0);
+static DRAG_BEGIN_KEY_UP: AtomicU32 = AtomicU32::new(0);
+static DRAG_BEGIN_NO_CURSOR: AtomicU32 = AtomicU32::new(0);
+static DRAG_BEGIN_NO_BAR: AtomicU32 = AtomicU32::new(0);
+static DRAG_MOTION_WITH_SOURCE: AtomicU32 = AtomicU32::new(0);
+static DRAG_SNAPSHOT_STARTED: AtomicU32 = AtomicU32::new(0);
+static DRAG_SNAPSHOT_NONEMPTY: AtomicU32 = AtomicU32::new(0);
+static DRAG_CANDIDATE_SEEN: AtomicU32 = AtomicU32::new(0);
+static DRAG_RELEASE_CALLED: AtomicU32 = AtomicU32::new(0);
+static DRAG_RELEASE_KEY_DOWN: AtomicU32 = AtomicU32::new(0);
+static DRAG_RELEASE_NO_CURSOR: AtomicU32 = AtomicU32::new(0);
+static DRAG_RELEASE_NO_SOURCE: AtomicU32 = AtomicU32::new(0);
+static DRAG_RELEASE_MOVED: AtomicU32 = AtomicU32::new(0);
+static DRAG_RELEASE_ENV_OK: AtomicU32 = AtomicU32::new(0);
+static DRAG_RELEASE_WRONG_ROOT: AtomicU32 = AtomicU32::new(0);
+static DRAG_RELEASE_NO_INTENT: AtomicU32 = AtomicU32::new(0);
+static DRAG_RELEASE_INTENT: AtomicU32 = AtomicU32::new(0);
 
 pub(crate) fn reset_advised() {
     ADVISE_STATE.store(-1, Ordering::Release);
@@ -57,6 +75,24 @@ event!(policy_disabled, POLICY_DISABLED);
 event!(motion_failed, MOTION_FAILED);
 event!(motion_unavailable, MOTION_UNAVAILABLE);
 event!(drop_queued, STACK_DROP_QUEUED);
+event!(drag_begin_accepted, DRAG_BEGIN_ACCEPTED);
+event!(drag_begin_no_id, DRAG_BEGIN_NO_ID);
+event!(drag_begin_key_up, DRAG_BEGIN_KEY_UP);
+event!(drag_begin_no_cursor, DRAG_BEGIN_NO_CURSOR);
+event!(drag_begin_no_bar, DRAG_BEGIN_NO_BAR);
+event!(drag_motion_with_source, DRAG_MOTION_WITH_SOURCE);
+event!(drag_snapshot_started, DRAG_SNAPSHOT_STARTED);
+event!(drag_snapshot_nonempty, DRAG_SNAPSHOT_NONEMPTY);
+event!(drag_candidate_seen, DRAG_CANDIDATE_SEEN);
+event!(drag_release_called, DRAG_RELEASE_CALLED);
+event!(drag_release_key_down, DRAG_RELEASE_KEY_DOWN);
+event!(drag_release_no_cursor, DRAG_RELEASE_NO_CURSOR);
+event!(drag_release_no_source, DRAG_RELEASE_NO_SOURCE);
+event!(drag_release_moved, DRAG_RELEASE_MOVED);
+event!(drag_release_env_ok, DRAG_RELEASE_ENV_OK);
+event!(drag_release_wrong_root, DRAG_RELEASE_WRONG_ROOT);
+event!(drag_release_no_intent, DRAG_RELEASE_NO_INTENT);
+event!(drag_release_intent, DRAG_RELEASE_INTENT);
 
 pub(crate) fn handler_event_failed(code: windows_core::HRESULT) {
     HANDLER_EVENT_FAILED.fetch_add(1, Ordering::Relaxed);
@@ -113,6 +149,24 @@ pub(crate) fn read(selector: usize, dormant: bool) -> isize {
         25 => LAST_HANDLER_ADD_HRESULT.load(Ordering::Relaxed) as isize,
         26 => LAST_HANDLER_EVENT_HRESULT.load(Ordering::Relaxed) as isize,
         27 => LAST_HANDLER_BOX_HRESULT.load(Ordering::Relaxed) as isize,
+        28 => DRAG_BEGIN_ACCEPTED.load(Ordering::Relaxed) as isize,
+        29 => DRAG_BEGIN_NO_ID.load(Ordering::Relaxed) as isize,
+        30 => DRAG_BEGIN_KEY_UP.load(Ordering::Relaxed) as isize,
+        31 => DRAG_BEGIN_NO_CURSOR.load(Ordering::Relaxed) as isize,
+        32 => DRAG_BEGIN_NO_BAR.load(Ordering::Relaxed) as isize,
+        33 => DRAG_MOTION_WITH_SOURCE.load(Ordering::Relaxed) as isize,
+        34 => DRAG_SNAPSHOT_STARTED.load(Ordering::Relaxed) as isize,
+        35 => DRAG_SNAPSHOT_NONEMPTY.load(Ordering::Relaxed) as isize,
+        36 => DRAG_CANDIDATE_SEEN.load(Ordering::Relaxed) as isize,
+        37 => DRAG_RELEASE_CALLED.load(Ordering::Relaxed) as isize,
+        38 => DRAG_RELEASE_KEY_DOWN.load(Ordering::Relaxed) as isize,
+        39 => DRAG_RELEASE_NO_CURSOR.load(Ordering::Relaxed) as isize,
+        40 => DRAG_RELEASE_NO_SOURCE.load(Ordering::Relaxed) as isize,
+        41 => DRAG_RELEASE_MOVED.load(Ordering::Relaxed) as isize,
+        42 => DRAG_RELEASE_ENV_OK.load(Ordering::Relaxed) as isize,
+        43 => DRAG_RELEASE_WRONG_ROOT.load(Ordering::Relaxed) as isize,
+        44 => DRAG_RELEASE_NO_INTENT.load(Ordering::Relaxed) as isize,
+        45 => DRAG_RELEASE_INTENT.load(Ordering::Relaxed) as isize,
         _ => 0,
     }
 }

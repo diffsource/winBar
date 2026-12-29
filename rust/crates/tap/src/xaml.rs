@@ -1945,10 +1945,16 @@ fn bounds(button: &FrameworkElement) -> Option<RECT> {
 }
 
 fn begin_drag(item: &Pinned, from_folder_tile: bool) -> bool {
-    if item.app_id.is_empty() || !stacks::primary_button_down() {
+    if item.app_id.is_empty() {
+        crate::diag::drag_begin_no_id();
+        return false;
+    }
+    if !stacks::primary_button_down() {
+        crate::diag::drag_begin_key_up();
         return false;
     }
     let Some(point) = cursor() else {
+        crate::diag::drag_begin_no_cursor();
         return false;
     };
     let mut bar = lock(&STATE).owner(item.root);
@@ -1963,6 +1969,7 @@ fn begin_drag(item: &Pinned, from_folder_tile: bool) -> bool {
         bar = taskbar_at(point);
     }
     if bar == 0 || bar == AMBIGUOUS {
+        crate::diag::drag_begin_no_bar();
         return false;
     }
     lock(&STATE).drag = Some(Drag {
@@ -1983,6 +1990,7 @@ fn begin_drag(item: &Pinned, from_folder_tile: bool) -> bool {
         candidate_since: 0,
         last_sample_ms: 0,
     });
+    crate::diag::drag_begin_accepted();
     true
 }
 
@@ -2051,6 +2059,9 @@ fn app_drop_intent(drag: &Drag, point: POINT, now: u64) -> Vec<u16> {
 fn update_drag_candidate(drag: &mut Drag, point: POINT, now: u64) {
     let target = center_target(point, &drag.source, &drag.snapshot);
     if !proto::same_id(&target, &drag.candidate) {
+        if !target.is_empty() {
+            crate::diag::drag_candidate_seen();
+        }
         drag.candidate_since = if target.is_empty() { 0 } else { now };
         drag.candidate = target;
     }
@@ -2087,6 +2098,7 @@ fn observe_drag_motion(root: usize) {
         let Some(drag) = state.drag.as_mut().filter(|drag| drag.root == root) else {
             return;
         };
+        crate::diag::drag_motion_with_source();
         if drag_distance_squared(point, drag.start) < DRAG_SNAPSHOT_THRESHOLD {
             return;
         }
@@ -2098,6 +2110,7 @@ fn observe_drag_motion(root: usize) {
             return;
         }
         drag.snapshot_tried = true;
+        crate::diag::drag_snapshot_started();
         drag.last_sample_ms = now;
         let started = drag.started;
         let buttons = state
@@ -2118,6 +2131,9 @@ fn observe_drag_motion(root: usize) {
     } else {
         Vec::new()
     };
+    if !snapshot.is_empty() {
+        crate::diag::drag_snapshot_nonempty();
+    }
     let mut state = lock(&STATE);
     if let Some(drag) = state
         .drag
@@ -2166,6 +2182,7 @@ fn remember_drag_target(item: &Pinned) {
         if pointer.is_some_and(|point| in_icon_center(point, &target)) {
             if changed || drag.entered_center_since == 0 {
                 drag.entered_center_since = now;
+                crate::diag::drag_candidate_seen();
             }
             drag.entered_center_point = pointer;
         } else {
@@ -2293,16 +2310,20 @@ fn visible_button_snapshot(item: &Pinned) -> Option<(Vec<u16>, RECT)> {
 /// Ends an observed drag. Returns true when the release belonged to a drag (moved at least
 /// 24 px), so it must not count as a click. Only a drop on the same taskbar is reported.
 fn finish_drag(released: &Pinned) -> bool {
+    crate::diag::drag_release_called();
     // Another button's release is not the end of the primary-button drag.
     if stacks::primary_button_down() {
+        crate::diag::drag_release_key_down();
         return false;
     }
     let Some(point) = cursor() else {
+        crate::diag::drag_release_no_cursor();
         return false;
     };
     let (drag, receiver, previous, release_on_bar) = {
         let mut state = lock(&STATE);
         let Some(drag) = state.drag.take() else {
+            crate::diag::drag_release_no_source();
             return false;
         };
         let release_on_bar = released.root != 0 && state.owner(released.root) == drag.bar;
@@ -2326,6 +2347,7 @@ fn finish_drag(released: &Pinned) -> bool {
     if drag_distance_squared(point, drag.start) < 24 * 24 {
         return false;
     }
+    crate::diag::drag_release_moved();
     // Explorer's auto-hide HWND can stay offscreen while its XAML icon is visible on the display.
     // Compare monitors, then require a real icon hit.
     let now = unsafe { GetTickCount64() };
@@ -2337,6 +2359,7 @@ fn finish_drag(released: &Pinned) -> bool {
     {
         return true;
     }
+    crate::diag::drag_release_env_ok();
     let target = if drag.from_folder_tile {
         // The folder tile handles Explorer's pointer gesture itself, so its established merge
         // path can use the live release hit and app-side UI Automation fallback.
@@ -2368,12 +2391,15 @@ fn finish_drag(released: &Pinned) -> bool {
         )
     } else {
         if released.root != drag.root {
+            crate::diag::drag_release_wrong_root();
             return true;
         }
         let target = app_drop_intent(&drag, point, now);
         if target.is_empty() {
+            crate::diag::drag_release_no_intent();
             return true;
         }
+        crate::diag::drag_release_intent();
         // A snapshot-less target was seen on Enter/Move. Verify that Explorer still tracks that
         // AppId in this root; recycled buttons must not make folders for a different app.
         if drag.snapshot.is_empty()

@@ -31,7 +31,13 @@ $names = @(
     'stack drops queued', 'visual tree advise HRESULT', 'hover mode', 'active app folders',
     'drop receiver configured', 'pointer event getter failures', 'pointer handler boxing failures',
     'AddHandler failures', 'first AddHandler HRESULT', 'last AddHandler HRESULT',
-    'last pointer event HRESULT', 'last pointer handler boxing HRESULT'
+    'last pointer event HRESULT', 'last pointer handler boxing HRESULT',
+    'drag begin accepted', 'drag begin missing AppId', 'drag begin primary key up',
+    'drag begin no cursor', 'drag begin no taskbar', 'drag motion with source',
+    'drag snapshot started', 'drag snapshot nonempty', 'drag candidate seen',
+    'drag release called', 'drag release primary key down', 'drag release no cursor',
+    'drag release no source', 'drag release moved 24px', 'drag release environment ok',
+    'drag release wrong XAML root', 'drag release no app intent', 'drag release app intent'
 )
 for ($selector = 0; $selector -lt $names.Count; $selector++) {
     $reply = [UIntPtr]::Zero
