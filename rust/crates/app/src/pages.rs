@@ -1025,7 +1025,7 @@ impl Page<'_> {
                     self.l("Accent line", "Akzentlinie", "Akzentlinie"),
                     self.l("Home indicator", "Home-Indikator", "Home-Indikator"),
                 ],
-                if s.edge_handle { 1 + s.edge_handle_style } else { 0 },
+                if s.edge_handle { 1 + s.edge_handle_style as usize } else { 0 },
                 true,
                 act(|shell, selected| {
                     save(shell, |e| {
