@@ -19,6 +19,7 @@ mod clock;
 mod colors;
 mod companion;
 mod cycle;
+mod drop_diag;
 mod engine;
 mod gfx;
 mod hider;
@@ -46,6 +47,8 @@ const WM_EXPLORER_SHOW: u32 = 0x8000 + 44;
 const WM_WHEEL_CYCLE: u32 = 0x8000 + 45;
 /// Posted to itself after a WBD1 drop, so Explorer's WM_COPYDATA returns at once.
 const WM_STACK_DROP: u32 = 0x8000 + 46;
+/// Read-only, bounded drop counters for diagnose-stack-drop.ps1.
+const WM_DROP_DIAG: u32 = 0x8000 + 140;
 const WM_COPYDATA: u32 = 0x004A;
 const WM_INPUT: u32 = 0x00FF;
 const WM_DISPLAYCHANGE: u32 = 0x007E;
@@ -1576,13 +1579,18 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
             poll_overlays(shell);
         }
         WM_COPYDATA => {
+            drop_diag::copy_message();
             // A drop of one app icon on another. Reply at once; the UI Automation lookup is slow.
-            if let Some(drop) =
-                read_copy_data(l, proto::WBD1).and_then(|bytes| proto::decode_drop(&bytes))
-            {
-                PENDING_DROP.set(Some(drop));
-                let _ = unsafe { PostMessageW(shell, WM_STACK_DROP, 0, 0) };
-                return Some(1);
+            if let Some(bytes) = read_copy_data(l, proto::WBD1) {
+                drop_diag::copy_payload();
+                if let Some(drop) = proto::decode_drop(&bytes) {
+                    drop_diag::copy_decoded();
+                    PENDING_DROP.set(Some(drop));
+                    if unsafe { PostMessageW(shell, WM_STACK_DROP, 0, 0) }.as_bool() {
+                        drop_diag::posted();
+                    }
+                    return Some(1);
+                }
             }
             // A wheel notch over an app icon. Reply at once; Explorer waits at most 300 ms.
             let wheel =
@@ -1620,10 +1628,23 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         }
         WM_STACK_DROP => {
             if let Some(drop) = PENDING_DROP.take() {
-                ENGINE.with_borrow_mut(|e| e.as_mut().map(|e| e.stack_drop(&drop)));
+                drop_diag::dispatched();
+                ENGINE.with_borrow_mut(|e| {
+                    if let Some(e) = e.as_mut() {
+                        drop_diag::engine_present();
+                        e.stack_drop(&drop);
+                    }
+                });
                 refresh(shell, false);
                 ui::sync();
             }
+        }
+        WM_DROP_DIAG => {
+            let count = ENGINE.with_borrow(|e| {
+                e.as_ref()
+                    .map_or(0, |e| e.store.settings.app_stacks.groups.len())
+            });
+            return Some(drop_diag::read(w, count));
         }
         WM_WHEEL_CYCLE => {
             if let Some(wheel) = PENDING_WHEEL.take() {
