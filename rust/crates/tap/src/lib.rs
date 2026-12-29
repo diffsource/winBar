@@ -27,6 +27,7 @@
     clippy::restriction
 )]
 mod bindings;
+mod diag;
 mod motion;
 mod stacks;
 mod xaml;
@@ -144,10 +145,12 @@ impl IObjectWithSite_Impl for Tap_Impl {
                     .to_interface::<IVisualTreeServiceCallback2>(),
             ));
             // AdviseVisualTreeChange walks the tree on the UI thread and waits for it: calling it here would deadlock.
+            diag::reset_advised();
             std::thread::spawn(move || {
                 guard((), || {
                     let SendCom((tree, callback)) = &callback;
-                    let _ = unsafe { tree.AdviseVisualTreeChange(callback) };
+                    let result = unsafe { tree.AdviseVisualTreeChange(callback) };
+                    diag::set_advised(result);
                 });
             });
             S_OK
@@ -272,6 +275,10 @@ fn create_control_window() -> bool {
 }
 
 unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // Must stay outside `guard`: if a callback panicked, the dormant state is the diagnostic.
+    if message == proto::MSG_DIAG {
+        return diag::read(w, DORMANT.load(Ordering::Acquire));
+    }
     let handled = guard(None, || xaml::on_message(message, w, l));
     match handled {
         Some(result) => result,
