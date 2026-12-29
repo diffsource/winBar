@@ -1,7 +1,7 @@
 //! Read-only, bounded counters for one taskbar app-folder drag diagnosis.
 //! The hot path adds only relaxed atomic increments; no logging or background sampling.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 static BEGIN_ACCEPTED: AtomicU32 = AtomicU32::new(0);
 static BEGIN_REJECTED: AtomicU32 = AtomicU32::new(0);
@@ -36,6 +36,28 @@ static PRESS_CALLBACK_RESOLVED: AtomicU32 = AtomicU32::new(0);
 static PRESS_WITHOUT_APP_ID: AtomicU32 = AtomicU32::new(0);
 static PRESS_WITHOUT_PRIMARY_DOWN: AtomicU32 = AtomicU32::new(0);
 static PRESS_WITHOUT_RECEIVER: AtomicU32 = AtomicU32::new(0);
+static PRESS_SOURCE_DX: AtomicI32 = AtomicI32::new(0);
+static PRESS_SOURCE_DY: AtomicI32 = AtomicI32::new(0);
+static PRESS_SOURCE_WIDTH: AtomicI32 = AtomicI32::new(0);
+static PRESS_SOURCE_HEIGHT: AtomicI32 = AtomicI32::new(0);
+static MOTION_NEAREST_DX: AtomicI32 = AtomicI32::new(0);
+static MOTION_NEAREST_DY: AtomicI32 = AtomicI32::new(0);
+static MOTION_NEAREST_WIDTH: AtomicI32 = AtomicI32::new(0);
+static MOTION_NEAREST_HEIGHT: AtomicI32 = AtomicI32::new(0);
+static RELEASE_NEAREST_DX: AtomicI32 = AtomicI32::new(0);
+static RELEASE_NEAREST_DY: AtomicI32 = AtomicI32::new(0);
+static RELEASE_NEAREST_WIDTH: AtomicI32 = AtomicI32::new(0);
+static RELEASE_NEAREST_HEIGHT: AtomicI32 = AtomicI32::new(0);
+static MOTION_ORIGINAL_CENTER: AtomicU32 = AtomicU32::new(0);
+static RELEASE_ORIGINAL_CENTER: AtomicU32 = AtomicU32::new(0);
+static NEAR_PREFILTER_NONEMPTY: AtomicU32 = AtomicU32::new(0);
+static LAST_LIVE_PEER_COUNT: AtomicU32 = AtomicU32::new(0);
+static PRESS_CURSOR_Y: AtomicI32 = AtomicI32::new(0);
+static PRESS_SOURCE_TOP: AtomicI32 = AtomicI32::new(0);
+static PRESS_SOURCE_BOTTOM: AtomicI32 = AtomicI32::new(0);
+static RELEASE_CURSOR_Y: AtomicI32 = AtomicI32::new(0);
+static RELEASE_NEAREST_TOP: AtomicI32 = AtomicI32::new(0);
+static RELEASE_NEAREST_BOTTOM: AtomicI32 = AtomicI32::new(0);
 
 macro_rules! event {
     ($name:ident, $counter:ident) => {
@@ -76,6 +98,46 @@ event!(press_callback_resolved, PRESS_CALLBACK_RESOLVED);
 event!(press_without_app_id, PRESS_WITHOUT_APP_ID);
 event!(press_without_primary_down, PRESS_WITHOUT_PRIMARY_DOWN);
 event!(press_without_receiver, PRESS_WITHOUT_RECEIVER);
+event!(motion_original_center, MOTION_ORIGINAL_CENTER);
+event!(release_original_center, RELEASE_ORIGINAL_CENTER);
+event!(near_prefilter_nonempty, NEAR_PREFILTER_NONEMPTY);
+
+pub(crate) fn record_press_source_geometry(dx: i32, dy: i32, width: i32, height: i32) {
+    PRESS_SOURCE_DX.store(dx, Ordering::Relaxed);
+    PRESS_SOURCE_DY.store(dy, Ordering::Relaxed);
+    PRESS_SOURCE_WIDTH.store(width, Ordering::Relaxed);
+    PRESS_SOURCE_HEIGHT.store(height, Ordering::Relaxed);
+}
+
+pub(crate) fn record_press_y(cursor: i32, top: i32, bottom: i32) {
+    PRESS_CURSOR_Y.store(cursor, Ordering::Relaxed);
+    PRESS_SOURCE_TOP.store(top, Ordering::Relaxed);
+    PRESS_SOURCE_BOTTOM.store(bottom, Ordering::Relaxed);
+}
+
+pub(crate) fn record_motion_nearest_geometry(dx: i32, dy: i32, width: i32, height: i32) {
+    MOTION_NEAREST_DX.store(dx, Ordering::Relaxed);
+    MOTION_NEAREST_DY.store(dy, Ordering::Relaxed);
+    MOTION_NEAREST_WIDTH.store(width, Ordering::Relaxed);
+    MOTION_NEAREST_HEIGHT.store(height, Ordering::Relaxed);
+}
+
+pub(crate) fn record_release_nearest_geometry(dx: i32, dy: i32, width: i32, height: i32) {
+    RELEASE_NEAREST_DX.store(dx, Ordering::Relaxed);
+    RELEASE_NEAREST_DY.store(dy, Ordering::Relaxed);
+    RELEASE_NEAREST_WIDTH.store(width, Ordering::Relaxed);
+    RELEASE_NEAREST_HEIGHT.store(height, Ordering::Relaxed);
+}
+
+pub(crate) fn record_release_y(cursor: i32, top: i32, bottom: i32) {
+    RELEASE_CURSOR_Y.store(cursor, Ordering::Relaxed);
+    RELEASE_NEAREST_TOP.store(top, Ordering::Relaxed);
+    RELEASE_NEAREST_BOTTOM.store(bottom, Ordering::Relaxed);
+}
+
+pub(crate) fn record_live_peer_count(count: usize) {
+    LAST_LIVE_PEER_COUNT.store(count.min(u32::MAX as usize) as u32, Ordering::Relaxed);
+}
 
 pub(crate) fn record_live_query_ms(elapsed: u64) {
     LIVE_QUERY_MAX_MS.fetch_max(elapsed.min(u32::MAX as u64) as u32, Ordering::Relaxed);
@@ -125,6 +187,28 @@ pub(crate) fn read(selector: usize, dormant: bool) -> isize {
         35 => PRESS_WITHOUT_RECEIVER.load(Ordering::Relaxed) as isize,
         36 => crate::guard(0, || crate::xaml::diagnostic_pinned_count() as isize),
         37 => crate::guard(0, || crate::xaml::diagnostic_receiver_present() as isize),
+        38 => PRESS_SOURCE_DX.load(Ordering::Relaxed) as isize,
+        39 => PRESS_SOURCE_DY.load(Ordering::Relaxed) as isize,
+        40 => PRESS_SOURCE_WIDTH.load(Ordering::Relaxed) as isize,
+        41 => PRESS_SOURCE_HEIGHT.load(Ordering::Relaxed) as isize,
+        42 => MOTION_NEAREST_DX.load(Ordering::Relaxed) as isize,
+        43 => MOTION_NEAREST_DY.load(Ordering::Relaxed) as isize,
+        44 => MOTION_NEAREST_WIDTH.load(Ordering::Relaxed) as isize,
+        45 => MOTION_NEAREST_HEIGHT.load(Ordering::Relaxed) as isize,
+        46 => RELEASE_NEAREST_DX.load(Ordering::Relaxed) as isize,
+        47 => RELEASE_NEAREST_DY.load(Ordering::Relaxed) as isize,
+        48 => RELEASE_NEAREST_WIDTH.load(Ordering::Relaxed) as isize,
+        49 => RELEASE_NEAREST_HEIGHT.load(Ordering::Relaxed) as isize,
+        50 => MOTION_ORIGINAL_CENTER.load(Ordering::Relaxed) as isize,
+        51 => RELEASE_ORIGINAL_CENTER.load(Ordering::Relaxed) as isize,
+        52 => NEAR_PREFILTER_NONEMPTY.load(Ordering::Relaxed) as isize,
+        53 => LAST_LIVE_PEER_COUNT.load(Ordering::Relaxed) as isize,
+        54 => PRESS_CURSOR_Y.load(Ordering::Relaxed) as isize,
+        55 => PRESS_SOURCE_TOP.load(Ordering::Relaxed) as isize,
+        56 => PRESS_SOURCE_BOTTOM.load(Ordering::Relaxed) as isize,
+        57 => RELEASE_CURSOR_Y.load(Ordering::Relaxed) as isize,
+        58 => RELEASE_NEAREST_TOP.load(Ordering::Relaxed) as isize,
+        59 => RELEASE_NEAREST_BOTTOM.load(Ordering::Relaxed) as isize,
         _ => 0,
     }
 }

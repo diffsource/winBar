@@ -38,7 +38,17 @@ $names = @(
     'button press handlers registered', 'button press handlers failed',
     'button press callbacks raw', 'button press callbacks resolved',
     'press without app id', 'press without primary button down',
-    'press without receiver', 'tracked taskbar buttons', 'receiver present'
+    'press without receiver', 'tracked taskbar buttons', 'receiver present',
+    'press source cursor dx', 'press source cursor dy',
+    'press source width', 'press source height',
+    'last motion nearest original dx', 'last motion nearest original dy',
+    'last motion nearest original width', 'last motion nearest original height',
+    'release nearest original dx', 'release nearest original dy',
+    'release nearest original width', 'release nearest original height',
+    'motion samples in unique original center', 'release in unique original center',
+    'live near prefilter nonempty', 'last live peer count',
+    'press cursor y', 'press source rect top', 'press source rect bottom',
+    'release cursor y', 'release nearest rect top', 'release nearest rect bottom'
 )
 for ($selector = 0; $selector -lt $names.Count; $selector++) {
     $reply = [UIntPtr]::Zero

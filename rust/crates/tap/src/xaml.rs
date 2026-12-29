@@ -1945,6 +1945,23 @@ fn begin_drag(
     } else {
         press_snapshot(item.root, &item.app_id)
     };
+    if !from_folder_tile {
+        let source_rect = snapshot
+            .iter()
+            .find(|(id, _)| proto::same_id(id, &item.app_id));
+        let geometry = source_rect.map_or((0, 0, 0, 0), |(_, rect)| rect_geometry(point, rect));
+        crate::live_diag::record_press_source_geometry(
+            geometry.0,
+            geometry.1,
+            geometry.2,
+            geometry.3,
+        );
+        crate::live_diag::record_press_y(
+            point.y,
+            source_rect.map_or(0, |(_, rect)| rect.top),
+            source_rect.map_or(0, |(_, rect)| rect.bottom),
+        );
+    }
     let mut peer_offset = args
         .filter(|_| !from_folder_tile && !snapshot.is_empty())
         .and_then(|args| press_peer_offset(item, args, point, &snapshot, bar))
@@ -1999,6 +2016,68 @@ fn in_icon_center(point: POINT, rect: &RECT) -> bool {
         && point.x < rect.right - inset_x
         && point.y >= rect.top + inset_y
         && point.y < rect.bottom - inset_y
+}
+
+/// Last sampled offsets are diagnostic only. They reveal whether Explorer's peer bounds and
+/// GetCursorPos use the same screen coordinates without recording app identities or paths.
+fn rect_geometry(point: POINT, rect: &RECT) -> (i32, i32, i32, i32) {
+    let bounded = |value: i64| value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let center_x = (i64::from(rect.left) + i64::from(rect.right)) / 2;
+    let center_y = (i64::from(rect.top) + i64::from(rect.bottom)) / 2;
+    (
+        bounded(i64::from(point.x) - center_x),
+        bounded(i64::from(point.y) - center_y),
+        bounded(i64::from(rect.right) - i64::from(rect.left)),
+        bounded(i64::from(rect.bottom) - i64::from(rect.top)),
+    )
+}
+
+fn diagnose_original_target(
+    point: POINT,
+    source: &[u16],
+    snapshot: &[(Vec<u16>, RECT)],
+    release: bool,
+) {
+    let nearest = snapshot
+        .iter()
+        .filter(|(id, _)| !proto::same_id(id, source))
+        .min_by_key(|(_, rect)| {
+            let (dx, dy, _, _) = rect_geometry(point, rect);
+            i64::from(dx).abs() + i64::from(dy).abs()
+        });
+    let geometry = nearest.map_or((0, 0, 0, 0), |(_, rect)| rect_geometry(point, rect));
+    let unique_center = snapshot
+        .iter()
+        .filter(|(id, rect)| !proto::same_id(id, source) && in_icon_center(point, rect))
+        .take(2)
+        .count()
+        == 1;
+    if release {
+        crate::live_diag::record_release_nearest_geometry(
+            geometry.0,
+            geometry.1,
+            geometry.2,
+            geometry.3,
+        );
+        crate::live_diag::record_release_y(
+            point.y,
+            nearest.map_or(0, |(_, rect)| rect.top),
+            nearest.map_or(0, |(_, rect)| rect.bottom),
+        );
+        if unique_center {
+            crate::live_diag::release_original_center();
+        }
+    } else {
+        crate::live_diag::record_motion_nearest_geometry(
+            geometry.0,
+            geometry.1,
+            geometry.2,
+            geometry.3,
+        );
+        if unique_center {
+            crate::live_diag::motion_original_center();
+        }
+    }
 }
 
 fn center_target(point: POINT, source: &[u16], snapshot: &[(Vec<u16>, RECT)]) -> Vec<u16> {
@@ -2152,6 +2231,7 @@ fn live_target_at_inner(
     source: &[u16],
     snapshot: &[(Vec<u16>, RECT)],
 ) -> Option<Vec<u16>> {
+    crate::live_diag::record_live_peer_count(0);
     if snapshot.is_empty() {
         return None;
     }
@@ -2173,6 +2253,7 @@ fn live_target_at_inner(
     if near.is_empty() {
         return None;
     }
+    crate::live_diag::near_prefilter_nonempty();
     if near.len() > LIVE_TARGET_LIMIT {
         return Some(Vec::new());
     }
@@ -2199,6 +2280,7 @@ fn live_target_at_inner(
                 .and_then(|(id, rect)| translated_rect(rect, peer_offset).map(|rect| (id, rect)))
         })
         .collect::<Vec<_>>();
+    crate::live_diag::record_live_peer_count(live.len());
     unique_live_center(point, source, &live)
 }
 
@@ -2264,6 +2346,7 @@ fn observe_drag_motion(root: usize) {
             snapshot.clear();
         }
     }
+    diagnose_original_target(point, &source, &snapshot, false);
     let live = live_target_at(root, point, &source, &snapshot, peer_offset);
     let mut state = lock(&STATE);
     if let Some(drag) = state
@@ -2536,6 +2619,7 @@ fn finish_drag(released: &Pinned) -> bool {
             crate::live_diag::release_wrong_root();
             return true;
         }
+        diagnose_original_target(point, &drag.source, &drag.snapshot, true);
         let live = live_target_at(
             drag.root,
             point,
