@@ -106,7 +106,7 @@ fn render_initialized(source: &Source) -> Option<Vec<u8>> {
                 continue;
             }
             let pixels = icon_pixels(&factory, icon);
-            unsafe { DestroyIcon(icon) };
+            let _ = unsafe { DestroyIcon(icon) };
             let Some(pixels) = pixels else {
                 continue;
             };

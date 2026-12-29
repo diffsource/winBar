@@ -693,15 +693,13 @@ impl Engine {
                             let payload = stack_icons::render(&source);
                             if latest.load(Ordering::Acquire) == generation
                                 && let Some(payload) = payload
+                                && !send_copy_data(receiver as HWND, proto::WBS2, &payload)
                             {
-                                if !send_copy_data(receiver as HWND, proto::WBS2, &payload) {
-                                    // Explorer may be busy rebuilding its taskbar after a drop.
-                                    // One delayed retry stays on this short-lived worker.
-                                    std::thread::sleep(Duration::from_millis(250));
-                                    if latest.load(Ordering::Acquire) == generation {
-                                        let _ =
-                                            send_copy_data(receiver as HWND, proto::WBS2, &payload);
-                                    }
+                                // Explorer may be busy rebuilding its taskbar after a drop.
+                                // One delayed retry stays on this short-lived worker.
+                                std::thread::sleep(Duration::from_millis(250));
+                                if latest.load(Ordering::Acquire) == generation {
+                                    let _ = send_copy_data(receiver as HWND, proto::WBS2, &payload);
                                 }
                             }
                         });
