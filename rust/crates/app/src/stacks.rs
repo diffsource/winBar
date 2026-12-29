@@ -626,14 +626,14 @@ impl View {
             .map(|(_, index)| Hit::Tile(index))
     }
 
-    fn paint(&self, c: &Canvas) {
+    fn paint(&self, c: &Canvas, pressed: Option<usize>) {
         match self.owner {
             Owner::Shelf => self.paint_shelf(c),
-            Owner::Stack { .. } => self.paint_stack(c),
+            Owner::Stack { .. } => self.paint_stack(c, pressed),
         }
     }
 
-    fn paint_stack(&self, c: &Canvas) {
+    fn paint_stack(&self, c: &Canvas, pressed: Option<usize>) {
         let p = self.palette;
         let (w, h) = self.size;
         let glass = self.glass.unwrap_or_else(|| Glass::new(p));
@@ -721,11 +721,14 @@ impl View {
             let tile = &self.tiles[index];
             let (x, y, tw, th) = self.tile_rect(i);
             let hovered = self.hover == Some(Hit::Tile(index));
+            let held = pressed == Some(index);
             c.fill_round_alpha(
                 (x, y, tw, th),
                 17.0,
                 if light { 0xFFFFFF } else { 0xDCEEFF },
-                if hovered {
+                if held {
+                    if light { 0.30 } else { 0.12 }
+                } else if hovered {
                     if light { 0.19 } else { 0.05 }
                 } else if light {
                     0.035
@@ -961,13 +964,14 @@ impl Popup {
 
     fn redraw(&mut self) {
         let view = &self.view;
+        let pressed = self.pressed.map(|(index, _, _)| index);
         let opacity = if matches!(view.owner, Owner::Stack { .. }) {
             255
         } else {
             250
         };
         self.surface
-            .draw(self.bounds, self.scale, opacity, |c| view.paint(c));
+            .draw(self.bounds, self.scale, opacity, |c| view.paint(c, pressed));
     }
 
     pub fn owner(&self) -> Owner {
@@ -1198,16 +1202,15 @@ impl Popup {
                 // WM_LBUTTONDOWN: capture lets a tile be dropped on the taskbar outside the popup.
                 if let Some(Hit::Tile(index)) = hit {
                     if matches!(self.view.owner, Owner::Stack { .. }) {
-                        if self.view.search_focused {
-                            self.view.search_focused = false;
-                            self.redraw();
-                        }
+                        self.view.search_focused = false;
                         self.pressed = Some((index, x, y));
                         self.dragging = false;
                         let _ = unsafe { SetCapture(self.surface.window) };
                         if unsafe { GetCapture() } != self.surface.window {
                             self.pressed = None;
                         }
+                        self.view.hover = hit;
+                        self.redraw();
                     }
                 } else if hit == Some(Hit::Search) {
                     self.cancel_close();
@@ -1225,8 +1228,11 @@ impl Popup {
             }
             0x0215 => {
                 // WM_CAPTURECHANGED: no release is guaranteed after another window takes capture.
-                self.pressed = None;
+                let was_pressed = self.pressed.take().is_some();
                 self.dragging = false;
+                if was_pressed {
+                    self.redraw();
+                }
                 self.schedule_close();
                 None
             }
@@ -1242,6 +1248,9 @@ impl Popup {
                 let pressed = self.pressed.take();
                 if pressed.is_some() && unsafe { GetCapture() } == self.surface.window {
                     let _ = unsafe { ReleaseCapture() };
+                }
+                if pressed.is_some() {
+                    self.redraw();
                 }
                 let action = release_action(
                     self.view.owner,

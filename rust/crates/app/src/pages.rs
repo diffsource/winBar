@@ -760,15 +760,6 @@ impl Page<'_> {
         let mut rows = vec![
             Row::Section(self.l("Themes", "Designs", "Designs")),
             self.theme_choice(),
-            Row::Buttons(vec![
-                (self.l("Share design…", "Design teilen…", "Design teile…"), act(move |_, _| share_design(lang))),
-                (self.l("Load design…", "Design laden…", "Design lade…"), act(move |shell, _| load_design(shell, lang))),
-            ]),
-            Row::Hint(self.l(
-                "A shared design holds only colors and styles, never apps or profiles.",
-                "Ein geteiltes Design enthält nur Farben und Stile, nie Apps oder Profile.",
-                "Es teilts Design het nur Farbe und Stil, nie Apps oder Profil.",
-            )),
             Row::Section(self.l("Automatic light and dark", "Automatisch hell und dunkel", "Automatisch häll und dunkel")),
             check(
                 self.l("Follow Windows light and dark mode", "Hellen und dunklen Windows-Modus übernehmen", "Hälle und dunkle Windows-Modus übernäh"),
@@ -958,6 +949,28 @@ impl Page<'_> {
                 s.context_style,
                 set("MaximizedStyle"),
             ),
+        ]);
+        rows.extend([
+            Row::Section(self.l(
+                "Share and import",
+                "Teilen und importieren",
+                "Teile und importiere",
+            )),
+            Row::Buttons(vec![
+                (
+                    self.l("Share design…", "Design teilen…", "Design teile…"),
+                    act(move |_, _| share_design(lang)),
+                ),
+                (
+                    self.l("Load design…", "Design laden…", "Design lade…"),
+                    act(move |shell, _| load_design(shell, lang)),
+                ),
+            ]),
+            Row::Hint(self.l(
+                "A shared design holds only colors and styles, never apps or profiles.",
+                "Ein geteiltes Design enthält nur Farben und Stile, nie Apps oder Profile.",
+                "Es teilts Design het nur Farbe und Stil, nie Apps oder Profil.",
+            )),
         ]);
         rows
     }
