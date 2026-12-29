@@ -14,7 +14,7 @@ Windows.UI.Xaml.Controls.Grid::{SetRowSpan, SetColumnSpan}
 Windows.UI.Xaml.Controls.Canvas::{CreateInstance, SetLeft, SetTop}
 Windows.UI.Xaml.Controls.TextBlock::{Text, FontSize, Foreground}
 Windows.UI.Xaml.Controls.Image::{Source}
-Windows.UI.Xaml.Media.Imaging.WriteableBitmap::{CreateInstance, PixelBuffer, Invalidate}
+Windows.UI.Xaml.Media.Imaging.WriteableBitmap::{CreateInstanceWithDimensions, PixelBuffer, Invalidate}
 Windows.Storage.Streams.IBuffer::{Length}
 Windows.UI.Xaml.Controls.UIElementCollection::{}
 Windows.UI.Xaml.DependencyObject::{RegisterPropertyChangedCallback}

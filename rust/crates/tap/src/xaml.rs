@@ -2769,6 +2769,15 @@ fn on_copy_data(l: LPARAM) -> LRESULT {
     if data.lpData.is_null() {
         return 0;
     }
+    let maximum = match data.dwData {
+        proto::WBM6 => 8 + proto::MAX_ENTRIES * 40,
+        proto::WBS1 => 16_384,
+        proto::WBS2 => proto::MAX_STACK_ICON_PAYLOAD,
+        _ => return 0,
+    };
+    if data.cbData == 0 || data.cbData as usize > maximum {
+        return 0;
+    }
     let bytes =
         unsafe { core::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize) };
     match data.dwData {
@@ -2863,14 +2872,7 @@ fn on_stack_icons(bytes: &[u8]) -> LRESULT {
     };
     {
         let mut state = lock(&STATE);
-        if state.groups.len() != 4
-            || !state.groups.iter().zip(&icons).all(|(group, image)| {
-                let allowed = (1u8 << group.ids.len().min(4)) - 1;
-                image.members == proto::stack_icon_members(group)
-                    && image.mask & !allowed == 0
-                    && (group.ids.len() >= 2 || image.mask == 0)
-            })
-        {
+        if !stacks::icons_match_groups(&state.groups, &icons) {
             return 0;
         }
         state.stack_icons = Some(Arc::new(icons));

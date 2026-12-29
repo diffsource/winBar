@@ -122,6 +122,21 @@ pub(crate) fn should_hide(
     on_demand || stack.is_some_and(|s| s.identity || pinned_only)
 }
 
+/// A worker result belongs to exactly the WBS1 membership currently assigned to each slot.
+/// This rejects a late WBS2 result even if the same slot was reused for a different folder.
+pub(crate) fn icons_match_groups(
+    groups: &[proto::StackGroup],
+    icons: &[proto::StackIconGroup; 4],
+) -> bool {
+    groups.len() == 4
+        && groups.iter().zip(icons).all(|(group, image)| {
+            let allowed = (1u8 << group.ids.len().min(4)) - 1;
+            image.members == proto::stack_icon_members(group)
+                && image.mask & !allowed == 0
+                && (group.ids.len() >= 2 || image.mask == 0)
+        })
+}
+
 /// GetAsyncKeyState reports physical buttons; with swapped mouse buttons the primary one is the right.
 pub(crate) fn primary_button_down() -> bool {
     let key = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
@@ -496,5 +511,23 @@ mod tests {
         assert!(!should_hide(true, true, member(true), true));
         assert!(should_hide(true, true, None, false));
         assert!(!should_hide(false, true, None, false));
+    }
+
+    #[test]
+    fn late_icon_snapshot_cannot_paint_a_reused_folder_slot() {
+        let mut groups: [proto::StackGroup; 4] = Default::default();
+        groups[0].ids = vec![utf16("Chrome"), utf16("Firefox")];
+        let mut icons: [proto::StackIconGroup; 4] = Default::default();
+        for (group, icon) in groups.iter().zip(&mut icons) {
+            icon.members = proto::stack_icon_members(group);
+        }
+        icons[0].mask = 0b0011;
+        assert!(icons_match_groups(&groups, &icons));
+        groups[0].ids.reverse();
+        assert!(!icons_match_groups(&groups, &icons));
+        groups[0].ids = vec![utf16("Edge"), utf16("Notepad")];
+        assert!(!icons_match_groups(&groups, &icons));
+        groups[0].ids.clear();
+        assert!(!icons_match_groups(&groups, &icons));
     }
 }

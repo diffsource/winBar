@@ -670,8 +670,13 @@ impl Engine {
                 && let Some(groups) = self.sent.stack_groups.as_ref()
                 && let Some(wire) = proto::decode_stacks(groups)
             {
-                let source = stack_icons::Source::from_settings(&s, &wire);
-                if self.sent.stack_icons.as_ref() != Some(&source) {
+                if !self
+                    .sent
+                    .stack_icons
+                    .as_ref()
+                    .is_some_and(|known| known.matches(&s, &wire))
+                {
+                    let source = stack_icons::Source::from_settings(&s, &wire);
                     self.sent.stack_icons = Some(source.clone());
                     let generation = self.stack_icon_generation.fetch_add(1, Ordering::AcqRel) + 1;
                     if source.has_members() {

@@ -23,6 +23,33 @@ pub struct Source {
 }
 
 impl Source {
+    /// Common pointer/foreground refreshes compare borrowed strings and avoid allocating or
+    /// starting a worker. Folder edits and helper restarts take the slower snapshot path.
+    pub fn matches(&self, settings: &Settings, wire: &[proto::StackGroup; 4]) -> bool {
+        wire.iter().enumerate().all(|(slot, group)| {
+            if self.members[slot] != proto::stack_icon_members(group) {
+                return false;
+            }
+            let expected: &[StackMember] = if group.ids.len() >= 2 {
+                settings.app_stacks.groups.get(slot).map_or(&[], |saved| {
+                    saved
+                        .members
+                        .get(..saved.members.len().min(4))
+                        .unwrap_or(&[])
+                })
+            } else {
+                &[]
+            };
+            self.icons[slot].len() == expected.len()
+                && self.icons[slot]
+                    .iter()
+                    .zip(expected)
+                    .all(|(stored, current)| {
+                        stored.app_id == current.app_id && stored.launch_path == current.launch_path
+                    })
+        })
+    }
+
     pub fn from_settings(settings: &Settings, wire: &[proto::StackGroup; 4]) -> Self {
         let mut source = Self::default();
         for (slot, group) in wire.iter().enumerate() {

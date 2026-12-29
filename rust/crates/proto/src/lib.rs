@@ -76,7 +76,7 @@ pub struct StackGroup {
 /// A 32-DIP folder tile at 3x resolution, with up to four premultiplied BGRA mini icons.
 pub const STACK_ICON_SIDE: usize = 96;
 pub const STACK_ICON_BYTES: usize = STACK_ICON_SIDE * STACK_ICON_SIDE * 4;
-const MAX_STACK_ICON_PAYLOAD: usize = 8 + 4 * (8 + 1 + 4 + STACK_ICON_BYTES);
+pub const MAX_STACK_ICON_PAYLOAD: usize = 8 + 4 * (8 + 1 + 4 + STACK_ICON_BYTES);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StackIconGroup {
