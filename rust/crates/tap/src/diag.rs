@@ -77,9 +77,11 @@ pub(crate) fn read(selector: usize, dormant: bool) -> isize {
         15 => MOTION_UNAVAILABLE.load(Ordering::Relaxed) as isize,
         16 => STACK_DROP_QUEUED.load(Ordering::Relaxed) as isize,
         17 => ADVISE_HRESULT.load(Ordering::Relaxed) as isize,
-        18 => crate::xaml::diagnostic_config().0 as isize, // hover motion mode
-        19 => crate::xaml::diagnostic_config().1 as isize, // nonempty app folders
-        20 => crate::xaml::diagnostic_config().2 as isize, // receiver HWND configured
+        // These three selectors take STATE's mutex, so they still run through the panic guard.
+        // The atomic selectors above remain readable after a callback made the helper dormant.
+        18 => crate::guard(0, || crate::xaml::diagnostic_config().0 as isize),
+        19 => crate::guard(0, || crate::xaml::diagnostic_config().1 as isize),
+        20 => crate::guard(0, || crate::xaml::diagnostic_config().2 as isize),
         _ => 0,
     }
 }
