@@ -248,12 +248,8 @@ impl AutoHide {
             let bottom =
                 (bar.bounds.top - screen.bottom).abs() < (bar.bounds.bottom - screen.top).abs();
             let home = style == 1;
-            let (x, y, width, height) = pill_geometry(
-                screen,
-                bottom,
-                home,
-                crate::gfx::dpi_scale(screen),
-            );
+            let (x, y, width, height) =
+                pill_geometry(screen, bottom, home, crate::gfx::dpi_scale(screen));
             let rgb = if home {
                 home_color(screen, bottom, height)
             } else {
@@ -322,7 +318,11 @@ fn home_contrast(pixel: u32) -> Option<u32> {
     let green = ((pixel >> 8) & 0xFF) as f32;
     let blue = ((pixel >> 16) & 0xFF) as f32;
     let brightness = (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255.0;
-    Some(if brightness > 0.53 { 0x172435 } else { 0xF6F8FC })
+    Some(if brightness > 0.53 {
+        0x172435
+    } else {
+        0xF6F8FC
+    })
 }
 
 /// Sample a point just inside the screen, above the pill rather than through the pill itself.
