@@ -1,9 +1,11 @@
 //! App stacks (taskbar folders): which pinned buttons fold into a stack and the folder tile on
 //! the anchor. The XAML functions run on the button's UI thread.
 
+use crate::bindings::Windows::Storage::Streams::IBuffer;
 use crate::bindings::Windows::UI::Color;
-use crate::bindings::Windows::UI::Xaml::Controls::{Border, Canvas, Grid, Panel, TextBlock};
-use crate::bindings::Windows::UI::Xaml::Media::SolidColorBrush;
+use crate::bindings::Windows::UI::Xaml::Controls::{Border, Canvas, Grid, Image, Panel, TextBlock};
+use crate::bindings::Windows::UI::Xaml::Media::Imaging::WriteableBitmap;
+use crate::bindings::Windows::UI::Xaml::Media::{ImageSource, SolidColorBrush};
 use crate::bindings::Windows::UI::Xaml::{
     CornerRadius, FrameworkElement, HorizontalAlignment, Thickness, UIElement, VerticalAlignment,
     Visibility,
@@ -12,6 +14,21 @@ use crate::bindings::Windows::Win32::{
     GetAsyncKeyState, GetSystemMetrics, SM_SWAPBUTTON, VK_LBUTTON, VK_RBUTTON,
 };
 use windows_core::{Interface, Result};
+
+// The pixel buffer exposed by Windows.UI.Xaml.Media.Imaging.WriteableBitmap implements this
+// documented COM interface. Its bytes belong to the owning XAML UI thread; never retain the
+// pointer after the copy or move it across threads.
+windows_core::imp::define_interface!(
+    IBufferByteAccess,
+    IBufferByteAccess_Vtbl,
+    0x905a0fef_bc53_11df_8c49_001e4fc686da
+);
+#[repr(C)]
+pub struct IBufferByteAccess_Vtbl {
+    base__: windows_core::IUnknown_Vtbl,
+    buffer:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut *mut u8) -> windows_core::HRESULT,
+}
 
 /// Where a pinned button sits in a stack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +120,21 @@ pub(crate) fn should_hide(
         return false;
     }
     on_demand || stack.is_some_and(|s| s.identity || pinned_only)
+}
+
+/// A worker result belongs to exactly the WBS1 membership currently assigned to each slot.
+/// This rejects a late WBS2 result even if the same slot was reused for a different folder.
+pub(crate) fn icons_match_groups(
+    groups: &[proto::StackGroup],
+    icons: &[proto::StackIconGroup; 4],
+) -> bool {
+    groups.len() == 4
+        && groups.iter().zip(icons).all(|(group, image)| {
+            let allowed = (1u8 << group.ids.len().min(4)) - 1;
+            image.members == proto::stack_icon_members(group)
+                && image.mask & !allowed == 0
+                && (group.ids.len() >= 2 || image.mask == 0)
+        })
 }
 
 /// GetAsyncKeyState reports physical buttons; with swapped mouse buttons the primary one is the right.
@@ -204,6 +236,12 @@ pub(crate) fn build_badge(identity: bool) -> Result<Border> {
         Canvas::SetTop(&cell, top)?;
         cells.Append(&cell.cast::<UIElement>()?)?;
     }
+    let image = activate::<Image>()?;
+    let frame = image.cast::<FrameworkElement>()?;
+    frame.SetWidth(32.0)?;
+    frame.SetHeight(32.0)?;
+    image.cast::<UIElement>()?.SetIsHitTestVisible(false)?;
+    cells.Append(&image.cast::<UIElement>()?)?;
     badge.SetChild(&canvas)?;
     let hit = activate::<Border>()?;
     hit.SetBackground(&brush(0, 0, 0, 0)?)?;
@@ -309,8 +347,15 @@ pub(crate) fn paint_count(badge: &Border, size: u32) -> Result<()> {
         .SetText(&size.to_string())
 }
 
-/// Folder tile color (ARGB, alpha ignored) and initials; one cell per member present, up to four.
-pub(crate) fn paint_folder(hit: &Border, color: u32, glyphs: [u16; 4], size: u32) -> Result<()> {
+/// Folder tile color and fallback initials. The app icons, when available, are drawn by one
+/// transparent atlas above the cells; transparent icon pixels do not reveal a duplicate letter.
+pub(crate) fn paint_folder(
+    hit: &Border,
+    color: u32,
+    glyphs: [u16; 4],
+    size: u32,
+    icon_mask: u8,
+) -> Result<()> {
     let tint = Color {
         a: 255,
         r: (color >> 16) as u8,
@@ -318,10 +363,19 @@ pub(crate) fn paint_folder(hit: &Border, color: u32, glyphs: [u16; 4], size: u32
         b: color as u8,
     };
     let folder = hit.Child()?.cast::<Border>()?;
-    folder.SetBackground(&brush(156, tint.r, tint.g, tint.b)?)?;
     let light =
         f64::from(tint.r) * 0.2126 + f64::from(tint.g) * 0.7152 + f64::from(tint.b) * 0.0722
             > 143.0;
+    // Let the user's folder hue show through a quiet glass frame. Saturated default blue no
+    // longer fills the whole tile; the app artwork carries the detail instead.
+    let neutral = if light { (226, 233, 243) } else { (30, 39, 54) };
+    let mix = |channel: u8, neutral: u8| ((u16::from(channel) + u16::from(neutral) * 3) / 4) as u8;
+    folder.SetBackground(&brush(
+        248, // fully masks the anchor app icon under the tile while retaining a glass edge
+        mix(tint.r, neutral.0),
+        mix(tint.g, neutral.1),
+        mix(tint.b, neutral.2),
+    )?)?;
     let foreground = if light {
         brush(255, 25, 39, 57)?
     } else {
@@ -338,10 +392,51 @@ pub(crate) fn paint_folder(hit: &Border, color: u32, glyphs: [u16; 4], size: u32
         };
         letter.SetText(&text)?;
         letter.SetForeground(&foreground)?;
-        cell.cast::<UIElement>()?
-            .SetVisibility(Visibility(if index < size { 0 } else { 1 }))?;
+        cell.cast::<UIElement>()?.SetVisibility(Visibility(
+            if index < size && icon_mask & (1 << index) == 0 {
+                0
+            } else {
+                1
+            },
+        ))?;
     }
     Ok(())
+}
+
+/// One bitmap update per WBS2 snapshot, rather than recreating XAML images on every taskbar
+/// refresh. The atlas is validated by proto and copied into the XAML-owned buffer on this thread.
+pub(crate) fn paint_folder_icons(
+    hit: &Border,
+    icons: Option<&proto::StackIconGroup>,
+) -> Result<()> {
+    let folder = hit.Child()?.cast::<Border>()?;
+    let children = folder.Child()?.cast::<Panel>()?.Children()?;
+    let image = children.GetAt(4)?.cast::<Image>()?;
+    let Some(icons) = icons.filter(|icons| icons.mask != 0) else {
+        return image.SetSource(None::<&ImageSource>);
+    };
+    if icons.pixels.len() != proto::STACK_ICON_BYTES {
+        return image.SetSource(None::<&ImageSource>);
+    }
+    let bitmap = WriteableBitmap::CreateInstanceWithDimensions(
+        proto::STACK_ICON_SIDE as i32,
+        proto::STACK_ICON_SIDE as i32,
+    )?;
+    let buffer: IBuffer = bitmap.PixelBuffer()?;
+    if buffer.Length()? as usize != proto::STACK_ICON_BYTES {
+        return image.SetSource(None::<&ImageSource>);
+    }
+    let access = buffer.cast::<IBufferByteAccess>()?;
+    let mut destination = core::ptr::null_mut();
+    unsafe { (access.vtable().buffer)(access.as_raw(), &mut destination).ok()? };
+    if destination.is_null() {
+        return image.SetSource(None::<&ImageSource>);
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(icons.pixels.as_ptr(), destination, icons.pixels.len());
+    }
+    bitmap.Invalidate()?;
+    image.SetSource(&bitmap.cast::<ImageSource>()?)
 }
 
 #[cfg(test)]
@@ -416,5 +511,23 @@ mod tests {
         assert!(!should_hide(true, true, member(true), true));
         assert!(should_hide(true, true, None, false));
         assert!(!should_hide(false, true, None, false));
+    }
+
+    #[test]
+    fn late_icon_snapshot_cannot_paint_a_reused_folder_slot() {
+        let mut groups: [proto::StackGroup; 4] = Default::default();
+        groups[0].ids = vec![utf16("Chrome"), utf16("Firefox")];
+        let mut icons: [proto::StackIconGroup; 4] = Default::default();
+        for (group, icon) in groups.iter().zip(&mut icons) {
+            icon.members = proto::stack_icon_members(group);
+        }
+        icons[0].mask = 0b0011;
+        assert!(icons_match_groups(&groups, &icons));
+        groups[0].ids.reverse();
+        assert!(!icons_match_groups(&groups, &icons));
+        groups[0].ids = vec![utf16("Edge"), utf16("Notepad")];
+        assert!(!icons_match_groups(&groups, &icons));
+        groups[0].ids.clear();
+        assert!(!icons_match_groups(&groups, &icons));
     }
 }

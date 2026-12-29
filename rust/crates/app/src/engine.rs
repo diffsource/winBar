@@ -14,11 +14,12 @@ use crate::cycle::WindowCycle;
 use crate::hider::ProgramHider;
 use crate::media::Media;
 use crate::settings::{self, MonitorLayout, Settings, StackMember, Store};
+use crate::stack_icons;
 use crate::stacks::{self, Click, Owner, Popup, PreviewPopup};
 use crate::win::{self, Rect, Screen, Taskbar};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use windows_core::{PCSTR, PCWSTR};
 
@@ -69,6 +70,9 @@ struct Sent {
     receiver: Option<usize>,
     stacks: Option<(u64, usize)>,
     stack_groups: Option<Vec<u8>>,
+    /// WBS1 bytes last evaluated for icon sources; normal pointer refreshes need no decode.
+    stack_icon_wire: Option<Vec<u8>>,
+    stack_icons: Option<stack_icons::Source>,
 }
 
 /// What the shell does after input on a surface; menus run there, outside the engine borrow.
@@ -116,6 +120,8 @@ pub struct Engine {
     pub focus_until: Option<Instant>,
     tap: HWND,
     sent: Sent,
+    /// Cancels an icon render if its helper or folder membership changed while WIC was working.
+    stack_icon_generation: Arc<AtomicU64>,
     applied: HashMap<isize, (i32, u32)>,
     native_ready: bool,
     /// The last refresh hid the taskbars (HideTaskbar), so turning it off must show them again.
@@ -239,6 +245,7 @@ impl Engine {
             focus_until: None,
             tap: core::ptr::null_mut(),
             sent: Sent::default(),
+            stack_icon_generation: Arc::new(AtomicU64::new(0)),
             applied: HashMap::new(),
             native_ready: false,
             taskbar_hidden: false,
@@ -275,6 +282,7 @@ impl Engine {
         self.fast_inject_until = now + Duration::from_secs(30);
         self.applied.clear();
         self.sent = Sent::default();
+        self.stack_icon_generation.fetch_add(1, Ordering::AcqRel);
         self.hider.explorer_restarted();
     }
 
@@ -587,6 +595,7 @@ impl Engine {
             // A new helper knows nothing yet: send everything, also to a reused HWND value.
             self.tap = tap;
             self.sent = Sent::default();
+            self.stack_icon_generation.fetch_add(1, Ordering::AcqRel);
             if !tap.is_null() {
                 // An earlier winBar may have left stacks or hover on the helper: clear them.
                 post(tap, proto::MSG_STACKS, 0, 0);
@@ -648,11 +657,56 @@ impl Engine {
                 );
                 self.sent.stacks = Some((stack_ranges, stack_flags));
             }
-            if let Some(groups) = stacks::payload(&s)
-                && self.sent.stack_groups.as_ref() != Some(&groups)
-                && send_copy_data(tap, proto::WBS1, &groups)
+            let groups_payload = stacks::payload(&s);
+            if let Some(groups) = groups_payload.as_ref()
+                && self.sent.stack_groups.as_ref() != Some(groups)
+                && send_copy_data(tap, proto::WBS1, groups)
             {
-                self.sent.stack_groups = Some(groups);
+                self.sent.stack_groups = Some(groups.clone());
+            }
+            // WBS1 remains the wire contract for older helpers. Only the Rust helper accepts
+            // the optional WBS2 bitmap; shell icon resolution and WIC scaling stay off both the
+            // app's message thread and Explorer's XAML thread.
+            if !legacy
+                && self.sent.stack_groups.as_ref() == groups_payload.as_ref()
+                && let Some(groups) = self.sent.stack_groups.as_ref()
+                && (self.sent.stack_icon_wire.as_ref() != Some(groups)
+                    || !self
+                        .sent
+                        .stack_icons
+                        .as_ref()
+                        .is_some_and(|known| known.matches_settings(&s)))
+                && let Some(wire) = proto::decode_stacks(groups)
+            {
+                self.sent.stack_icon_wire = Some(groups.clone());
+                let source = stack_icons::Source::from_settings(&s, &wire);
+                if self.sent.stack_icons.as_ref() != Some(&source) {
+                    self.sent.stack_icons = Some(source.clone());
+                    let generation = self.stack_icon_generation.fetch_add(1, Ordering::AcqRel) + 1;
+                    if source.has_members() {
+                        let latest = self.stack_icon_generation.clone();
+                        let receiver = tap as usize;
+                        // Failure to create a worker leaves the WBS1 initial tile usable. It
+                        // must not panic on the app message thread and exit winBar.
+                        let _ = std::thread::Builder::new().spawn(move || {
+                            if latest.load(Ordering::Acquire) != generation {
+                                return;
+                            }
+                            let payload = stack_icons::render(&source);
+                            if latest.load(Ordering::Acquire) == generation
+                                && let Some(payload) = payload
+                                && !send_copy_data(receiver as HWND, proto::WBS2, &payload)
+                            {
+                                // Explorer may be busy rebuilding its taskbar after a drop.
+                                // One delayed retry stays on this short-lived worker.
+                                std::thread::sleep(Duration::from_millis(250));
+                                if latest.load(Ordering::Acquire) == generation {
+                                    let _ = send_copy_data(receiver as HWND, proto::WBS2, &payload);
+                                }
+                            }
+                        });
+                    }
+                }
             }
         }
 
@@ -1392,6 +1446,7 @@ impl Engine {
 
     /// Puts Explorer's own look back: clears snapshot, accents, helper state and shows the taskbar.
     pub fn restore(&mut self) {
+        self.stack_icon_generation.fetch_add(1, Ordering::AcqRel);
         self.hider.release();
         let (tap, _) = tap_window();
         if !tap.is_null() {

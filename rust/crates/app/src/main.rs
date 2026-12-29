@@ -26,6 +26,7 @@ mod media;
 mod net;
 mod pages;
 mod settings;
+mod stack_icons;
 mod stacks;
 mod ui;
 mod update;

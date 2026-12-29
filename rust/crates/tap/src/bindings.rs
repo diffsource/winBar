@@ -37,6 +37,52 @@ pub mod Windows {
                 windows_core::imp::ConstBuffer::from_slice(b"Windows.Foundation.Rect");
         }
     }
+    pub mod Storage {
+        pub mod Streams {
+            windows_core::imp::define_winrt_interface!(
+                IBuffer,
+                IBuffer_Vtbl,
+                0x905a0fe0_bc53_11df_8c49_001e4fc686da
+            );
+            windows_core::imp::interface_hierarchy!(
+                IBuffer,
+                windows_core::IUnknown,
+                windows_core::IInspectable
+            );
+            impl IBuffer {
+                pub fn Length(&self) -> windows_core::Result<u32> {
+                    unsafe {
+                        let mut result__ = core::mem::zeroed();
+                        (windows_core::Interface::vtable(self).Length)(
+                            windows_core::Interface::as_raw(self),
+                            &mut result__,
+                        )
+                        .map(|| result__)
+                    }
+                }
+                pub fn SetLength(&self, value: u32) -> windows_core::Result<()> {
+                    unsafe {
+                        (windows_core::Interface::vtable(self).SetLength)(
+                            windows_core::Interface::as_raw(self),
+                            value,
+                        )
+                        .ok()
+                    }
+                }
+            }
+            #[repr(C)]
+            pub struct IBuffer_Vtbl {
+                pub base__: windows_core::IInspectable_Vtbl,
+                Capacity: usize,
+                pub Length: unsafe extern "system" fn(
+                    *mut core::ffi::c_void,
+                    *mut u32,
+                ) -> windows_core::HRESULT,
+                pub SetLength:
+                    unsafe extern "system" fn(*mut core::ffi::c_void, u32) -> windows_core::HRESULT,
+            }
+        }
+    }
     pub mod System {
         #[repr(transparent)]
         #[derive(Clone, Debug, Eq, PartialEq)]
@@ -3617,6 +3663,49 @@ pub mod Windows {
                         -> windows_core::HRESULT,
                 }
                 windows_core::imp::define_winrt_interface!(
+                    IImage,
+                    IImage_Vtbl,
+                    0x495b7402_9af3_4e50_aa90_03388f3086d2
+                );
+                impl IImage {
+                    pub fn Source(&self) -> windows_core::Result<super::Media::ImageSource> {
+                        unsafe {
+                            let mut result__ = core::mem::zeroed();
+                            (windows_core::Interface::vtable(self).Source)(
+                                windows_core::Interface::as_raw(self),
+                                &mut result__,
+                            )
+                            .and_then(|| windows_core::imp::from_abi(result__))
+                        }
+                    }
+                    pub fn SetSource<P0>(&self, value: P0) -> windows_core::Result<()>
+                    where
+                        P0: windows_core::Param<super::Media::ImageSource>,
+                    {
+                        unsafe {
+                            (windows_core::Interface::vtable(self).SetSource)(
+                                windows_core::Interface::as_raw(self),
+                                value.param().abi(),
+                            )
+                            .ok()
+                        }
+                    }
+                }
+                #[repr(C)]
+                pub struct IImage_Vtbl {
+                    pub base__: windows_core::IInspectable_Vtbl,
+                    pub Source: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut *mut core::ffi::c_void,
+                    )
+                        -> windows_core::HRESULT,
+                    pub SetSource: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut core::ffi::c_void,
+                    )
+                        -> windows_core::HRESULT,
+                }
+                windows_core::imp::define_winrt_interface!(
                     IPanel,
                     IPanel_Vtbl,
                     0xa50a4bbd_8361_469c_90da_e9a40c7474df
@@ -3762,6 +3851,40 @@ pub mod Windows {
                     )
                         -> windows_core::HRESULT,
                 }
+                #[repr(transparent)]
+                #[derive(Clone, Debug, Eq, PartialEq)]
+                pub struct Image(windows_core::IUnknown);
+                windows_core::imp::interface_hierarchy!(
+                    Image,
+                    windows_core::IUnknown,
+                    windows_core::IInspectable
+                );
+                windows_core::imp::required_hierarchy!(
+                    Image,
+                    super::FrameworkElement,
+                    super::UIElement,
+                    super::DependencyObject
+                );
+                impl windows_core::RuntimeType for Image {
+                    const SIGNATURE: windows_core::imp::ConstBuffer =
+                        windows_core::imp::ConstBuffer::for_class::<Self, IImage>();
+                }
+                unsafe impl windows_core::Interface for Image {
+                    type Vtable = <IImage as windows_core::Interface>::Vtable;
+                    const IID: windows_core::GUID = <IImage as windows_core::Interface>::IID;
+                    const INSPECTABLE: bool = true;
+                }
+                impl core::ops::Deref for Image {
+                    type Target = IImage;
+                    fn deref(&self) -> &Self::Target {
+                        unsafe { core::mem::transmute(self) }
+                    }
+                }
+                impl windows_core::RuntimeName for Image {
+                    const NAME: &'static str = "Windows.UI.Xaml.Controls.Image";
+                }
+                unsafe impl Send for Image {}
+                unsafe impl Sync for Image {}
                 #[repr(transparent)]
                 #[derive(Clone, Debug, Eq, PartialEq)]
                 pub struct Panel(windows_core::IUnknown);
@@ -4444,6 +4567,15 @@ pub mod Windows {
                         -> windows_core::HRESULT,
                 }
                 windows_core::imp::define_winrt_interface!(
+                    IImageSource,
+                    IImageSource_Vtbl,
+                    0x737ef309_ea41_4d96_a71c_98e98efcab07
+                );
+                #[repr(C)]
+                pub struct IImageSource_Vtbl {
+                    pub base__: windows_core::IInspectable_Vtbl,
+                }
+                windows_core::imp::define_winrt_interface!(
                     ISolidColorBrush,
                     ISolidColorBrush_Vtbl,
                     0x9d850850_66f3_48df_9a8f_824bd5e070af
@@ -4567,6 +4699,35 @@ pub mod Windows {
                     )
                         -> windows_core::HRESULT,
                 }
+                #[repr(transparent)]
+                #[derive(Clone, Debug, Eq, PartialEq)]
+                pub struct ImageSource(windows_core::IUnknown);
+                windows_core::imp::interface_hierarchy!(
+                    ImageSource,
+                    windows_core::IUnknown,
+                    windows_core::IInspectable
+                );
+                windows_core::imp::required_hierarchy!(ImageSource, super::DependencyObject);
+                impl windows_core::RuntimeType for ImageSource {
+                    const SIGNATURE: windows_core::imp::ConstBuffer =
+                        windows_core::imp::ConstBuffer::for_class::<Self, IImageSource>();
+                }
+                unsafe impl windows_core::Interface for ImageSource {
+                    type Vtable = <IImageSource as windows_core::Interface>::Vtable;
+                    const IID: windows_core::GUID = <IImageSource as windows_core::Interface>::IID;
+                    const INSPECTABLE: bool = true;
+                }
+                impl core::ops::Deref for ImageSource {
+                    type Target = IImageSource;
+                    fn deref(&self) -> &Self::Target {
+                        unsafe { core::mem::transmute(self) }
+                    }
+                }
+                impl windows_core::RuntimeName for ImageSource {
+                    const NAME: &'static str = "Windows.UI.Xaml.Media.ImageSource";
+                }
+                unsafe impl Send for ImageSource {}
+                unsafe impl Sync for ImageSource {}
                 #[repr(transparent)]
                 #[derive(Clone, Debug, Eq, PartialEq)]
                 pub struct SolidColorBrush(windows_core::IUnknown);
@@ -4744,6 +4905,168 @@ pub mod Windows {
                 }
                 unsafe impl Send for XamlCompositionBrushBase {}
                 unsafe impl Sync for XamlCompositionBrushBase {}
+                pub mod Imaging {
+                    #[repr(transparent)]
+                    #[derive(Clone, Debug, Eq, PartialEq)]
+                    pub struct BitmapSource(windows_core::IUnknown);
+                    windows_core::imp::interface_hierarchy!(
+                        BitmapSource,
+                        windows_core::IUnknown,
+                        windows_core::IInspectable
+                    );
+                    windows_core::imp::required_hierarchy!(
+                        BitmapSource,
+                        super::ImageSource,
+                        super::super::DependencyObject
+                    );
+                    impl windows_core::RuntimeType for BitmapSource {
+                        const SIGNATURE: windows_core::imp::ConstBuffer =
+                            windows_core::imp::ConstBuffer::for_class::<Self, IBitmapSource>();
+                    }
+                    unsafe impl windows_core::Interface for BitmapSource {
+                        type Vtable = <IBitmapSource as windows_core::Interface>::Vtable;
+                        const IID: windows_core::GUID =
+                            <IBitmapSource as windows_core::Interface>::IID;
+                        const INSPECTABLE: bool = true;
+                    }
+                    impl core::ops::Deref for BitmapSource {
+                        type Target = IBitmapSource;
+                        fn deref(&self) -> &Self::Target {
+                            unsafe { core::mem::transmute(self) }
+                        }
+                    }
+                    impl windows_core::RuntimeName for BitmapSource {
+                        const NAME: &'static str = "Windows.UI.Xaml.Media.Imaging.BitmapSource";
+                    }
+                    unsafe impl Send for BitmapSource {}
+                    unsafe impl Sync for BitmapSource {}
+                    windows_core::imp::define_winrt_interface!(
+                        IBitmapSource,
+                        IBitmapSource_Vtbl,
+                        0x23d86411_202f_41b2_8c5b_a8a3b333800b
+                    );
+                    #[repr(C)]
+                    pub struct IBitmapSource_Vtbl {
+                        pub base__: windows_core::IInspectable_Vtbl,
+                    }
+                    windows_core::imp::define_winrt_interface!(
+                        IWriteableBitmap,
+                        IWriteableBitmap_Vtbl,
+                        0xbf0b7e6f_df7c_4a85_8413_a1216285835c
+                    );
+                    impl IWriteableBitmap {
+                        pub fn PixelBuffer(
+                            &self,
+                        ) -> windows_core::Result<
+                            super::super::super::super::Storage::Streams::IBuffer,
+                        > {
+                            unsafe {
+                                let mut result__ = core::mem::zeroed();
+                                (windows_core::Interface::vtable(self).PixelBuffer)(
+                                    windows_core::Interface::as_raw(self),
+                                    &mut result__,
+                                )
+                                .and_then(|| windows_core::imp::from_abi(result__))
+                            }
+                        }
+                        pub fn Invalidate(&self) -> windows_core::Result<()> {
+                            unsafe {
+                                (windows_core::Interface::vtable(self).Invalidate)(
+                                    windows_core::Interface::as_raw(self),
+                                )
+                                .ok()
+                            }
+                        }
+                    }
+                    #[repr(C)]
+                    pub struct IWriteableBitmap_Vtbl {
+                        pub base__: windows_core::IInspectable_Vtbl,
+                        pub PixelBuffer: unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut *mut core::ffi::c_void,
+                        )
+                            -> windows_core::HRESULT,
+                        pub Invalidate: unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                        )
+                            -> windows_core::HRESULT,
+                    }
+                    windows_core::imp::define_winrt_interface!(
+                        IWriteableBitmapFactory,
+                        IWriteableBitmapFactory_Vtbl,
+                        0x5563ebb1_3ef2_42c5_9c6d_1cf5dcc041ff
+                    );
+                    #[repr(C)]
+                    pub struct IWriteableBitmapFactory_Vtbl {
+                        pub base__: windows_core::IInspectable_Vtbl,
+                        pub CreateInstanceWithDimensions:
+                            unsafe extern "system" fn(
+                                *mut core::ffi::c_void,
+                                i32,
+                                i32,
+                                *mut *mut core::ffi::c_void,
+                            )
+                                -> windows_core::HRESULT,
+                    }
+                    #[repr(transparent)]
+                    #[derive(Clone, Debug, Eq, PartialEq)]
+                    pub struct WriteableBitmap(windows_core::IUnknown);
+                    windows_core::imp::interface_hierarchy!(
+                        WriteableBitmap,
+                        windows_core::IUnknown,
+                        windows_core::IInspectable
+                    );
+                    windows_core::imp::required_hierarchy!(
+                        WriteableBitmap,
+                        BitmapSource,
+                        super::ImageSource,
+                        super::super::DependencyObject
+                    );
+                    impl WriteableBitmap {
+                        pub fn CreateInstanceWithDimensions(
+                            pixelwidth: i32,
+                            pixelheight: i32,
+                        ) -> windows_core::Result<Self> {
+                            Self::IWriteableBitmapFactory(|this| unsafe {
+                                let mut result__ = core::mem::zeroed();
+                                (windows_core::Interface::vtable (this) . CreateInstanceWithDimensions) (windows_core::Interface::as_raw (this) , pixelwidth , pixelheight , & mut result__) . and_then (|| windows_core::imp::from_abi (result__))
+                            })
+                        }
+                        fn IWriteableBitmapFactory<
+                            R,
+                            F: FnOnce(&IWriteableBitmapFactory) -> windows_core::Result<R>,
+                        >(
+                            callback: F,
+                        ) -> windows_core::Result<R> {
+                            static SHARED: windows_core::imp::FactoryCache<
+                                WriteableBitmap,
+                                IWriteableBitmapFactory,
+                            > = windows_core::imp::FactoryCache::new();
+                            SHARED.call(callback)
+                        }
+                    }
+                    impl windows_core::RuntimeType for WriteableBitmap {
+                        const SIGNATURE: windows_core::imp::ConstBuffer =
+                            windows_core::imp::ConstBuffer::for_class::<Self, IWriteableBitmap>();
+                    }
+                    unsafe impl windows_core::Interface for WriteableBitmap {
+                        type Vtable = <IWriteableBitmap as windows_core::Interface>::Vtable;
+                        const IID: windows_core::GUID =
+                            <IWriteableBitmap as windows_core::Interface>::IID;
+                        const INSPECTABLE: bool = true;
+                    }
+                    impl core::ops::Deref for WriteableBitmap {
+                        type Target = IWriteableBitmap;
+                        fn deref(&self) -> &Self::Target {
+                            unsafe { core::mem::transmute(self) }
+                        }
+                    }
+                    impl windows_core::RuntimeName for WriteableBitmap {
+                        const NAME: &'static str = "Windows.UI.Xaml.Media.Imaging.WriteableBitmap";
+                    }
+                    unsafe impl Send for WriteableBitmap {}
+                    unsafe impl Sync for WriteableBitmap {}
+                }
             }
             pub mod Shapes {
                 windows_core::imp::define_winrt_interface!(

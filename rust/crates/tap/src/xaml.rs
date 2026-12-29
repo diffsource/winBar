@@ -149,6 +149,9 @@ struct State {
     receiver: isize,
     /// AppId groups from `proto::WBS1`; empty until the app sends them.
     groups: Vec<proto::StackGroup>,
+    /// Optional icon snapshot, copied from WBS2. XAML bitmaps are created on each owning UI thread.
+    stack_icons: Option<Arc<[proto::StackIconGroup; 4]>>,
+    stack_icon_revision: u64,
     hovered: Option<Hovered>,
     drag: Option<Drag>,
     /// One handled-too pointer observer per XAML root. Weak references do not retain roots.
@@ -180,6 +183,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     can_create_folder: false,
     receiver: 0,
     groups: Vec::new(),
+    stack_icons: None,
+    stack_icon_revision: 0,
     hovered: None,
     drag: None,
     drag_roots: Vec::new(),
@@ -321,6 +326,9 @@ struct PinnedUi {
     drop_cue: Option<UiWeak<Border>>,
     /// The badge is a folder tile (identity stack) rather than a count.
     folder_tile: bool,
+    /// Last WBS2 revision painted into this tile, or None before it is first populated.
+    image_revision: Option<u64>,
+    image_mask: u8,
 }
 
 impl Pinned {
@@ -684,7 +692,7 @@ fn apply_pinned(item: &Arc<Pinned>) {
     let Ok(mut ui) = item.ui.try_lock() else {
         return;
     };
-    let (config, groups, hovered, siblings) = {
+    let (config, groups, icons, icon_revision, hovered, siblings) = {
         let state = lock(&STATE);
         let config = state.config(item.root);
         let groups = if config.identity_mask != 0 {
@@ -706,7 +714,14 @@ fn apply_pinned(item: &Arc<Pinned>) {
             Vec::new()
         };
         let hovered = state.hovered.as_ref().map(|h| (h.slot, h.parent));
-        (config, groups, hovered, siblings)
+        (
+            config,
+            groups,
+            state.stack_icons.clone(),
+            state.stack_icon_revision,
+            hovered,
+            siblings,
+        )
     };
     let pinned_only = pinned_only(&states);
     let (position, pinned_before) = position_in_row(&button, &siblings);
@@ -736,7 +751,15 @@ fn apply_pinned(item: &Arc<Pinned>) {
     let on_demand = config.hide_pinned && pinned_only && pinned_before >= config.keep_pinned;
     let should_hide = stacks::should_hide(on_demand, pinned_only, stack, expanded);
     // The badge is part of the native icon panel, so it needs no separate window or timer.
-    let _ = update_badge(item, &mut ui, stack, expanded, &groups);
+    let _ = update_badge(
+        item,
+        &mut ui,
+        stack,
+        expanded,
+        &groups,
+        icons.as_deref(),
+        icon_revision,
+    );
     // By the button's real visibility, as C++: Explorer may collapse a button itself (then it is not
     // ours to show) or show one we hid (then it is collapsed again).
     let visible = button
@@ -805,6 +828,8 @@ fn update_badge(
     stack: Option<Stack>,
     expanded: bool,
     groups: &[proto::StackGroup],
+    icons: Option<&[proto::StackIconGroup; 4]>,
+    icon_revision: u64,
 ) -> windows_core::Result<()> {
     let anchor = stack.filter(|s| s.anchor);
     let mut badge = ui.badge.as_ref().and_then(UiWeak::get);
@@ -820,6 +845,8 @@ fn update_badge(
         }
         badge = None;
         ui.badge = None;
+        ui.image_revision = None;
+        ui.image_mask = 0;
     }
     if badge.is_none()
         && let Some(anchor) = anchor
@@ -834,6 +861,8 @@ fn update_badge(
         panel.Children()?.Append(&created.cast::<UIElement>()?)?;
         ui.badge = UiWeak::new(&created);
         ui.folder_tile = anchor.identity;
+        ui.image_revision = None;
+        ui.image_mask = 0;
         badge = Some(created);
     }
     let Some(badge) = badge else {
@@ -845,10 +874,20 @@ fn update_badge(
         .SetVisibility(if visible { VISIBLE } else { COLLAPSED })?;
     match anchor {
         Some(anchor) if anchor.identity => {
-            let (color, glyphs) = groups
+            let (color, glyphs, count) = groups
                 .get(anchor.slot as usize)
-                .map_or((0, [0; 4]), |g| (g.color, g.glyphs));
-            stacks::paint_folder(&badge, color, glyphs, anchor.size)
+                .map_or((0, [0; 4], 0), |g| (g.color, g.glyphs, g.ids.len() as u32));
+            let icon_group = icons.and_then(|groups| groups.get(anchor.slot as usize));
+            if ui.image_revision != Some(icon_revision) {
+                ui.image_mask = if stacks::paint_folder_icons(&badge, icon_group).is_ok() {
+                    icon_group.map_or(0, |g| g.mask)
+                } else {
+                    let _ = stacks::paint_folder_icons(&badge, None);
+                    0
+                };
+                ui.image_revision = Some(icon_revision);
+            }
+            stacks::paint_folder(&badge, color, glyphs, count, ui.image_mask)
         }
         Some(anchor) => stacks::paint_count(&badge, anchor.size),
         None => Ok(()),
@@ -2834,11 +2873,21 @@ fn on_copy_data(l: LPARAM) -> LRESULT {
     if data.lpData.is_null() {
         return 0;
     }
+    let maximum = match data.dwData {
+        proto::WBM6 => 8 + proto::MAX_ENTRIES * 40,
+        proto::WBS1 => 16_384,
+        proto::WBS2 => proto::MAX_STACK_ICON_PAYLOAD,
+        _ => return 0,
+    };
+    if data.cbData == 0 || data.cbData as usize > maximum {
+        return 0;
+    }
     let bytes =
         unsafe { core::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize) };
     match data.dwData {
         proto::WBM6 => on_monitors(bytes),
         proto::WBS1 => on_groups(bytes),
+        proto::WBS2 => on_stack_icons(bytes),
         _ => 0,
     }
 }
@@ -2900,13 +2949,38 @@ fn on_groups(bytes: &[u8]) -> LRESULT {
     let Some(groups) = proto::decode_stacks(bytes) else {
         return 0;
     };
-    let leave = {
-        let mut state = lock(&STATE);
-        state.groups = groups.into();
-        state.take_hover()
-    };
+    let leave =
+        {
+            let mut state = lock(&STATE);
+            if state.groups.len() != 4
+                || state.groups.iter().zip(&groups).any(|(old, new)| {
+                    proto::stack_icon_members(old) != proto::stack_icon_members(new)
+                })
+            {
+                state.stack_icons = None;
+                state.stack_icon_revision = state.stack_icon_revision.wrapping_add(1);
+            }
+            state.groups = groups.into();
+            state.take_hover()
+        };
     if let Some(leave) = leave {
         leave.post(false, false);
+    }
+    refresh(None);
+    1
+}
+
+fn on_stack_icons(bytes: &[u8]) -> LRESULT {
+    let Some(icons) = proto::decode_stack_icons(bytes) else {
+        return 0;
+    };
+    {
+        let mut state = lock(&STATE);
+        if !stacks::icons_match_groups(&state.groups, &icons) {
+            return 0;
+        }
+        state.stack_icons = Some(Arc::new(icons));
+        state.stack_icon_revision = state.stack_icon_revision.wrapping_add(1);
     }
     refresh(None);
     1
@@ -2921,6 +2995,7 @@ pub(crate) fn restore_all() {
         state.wheel_cycle = false;
         state.monitors.clear();
         state.groups.clear();
+        state.stack_icons = None;
         state.hovered = None;
         state.drag = None;
         (state.items.clone(), state.pinned.clone())

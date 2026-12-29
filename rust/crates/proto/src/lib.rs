@@ -43,6 +43,8 @@ pub const WBM6: usize = 0x5742_4D36;
 pub const WBC1: usize = 0x5742_4331;
 /// `COPYDATASTRUCT::dwData` of the app-folder (identity stack) groups, app to DLL.
 pub const WBS1: usize = 0x5742_5331;
+/// Optional miniature app icon atlas for a WBS1 group. Older helpers ignore this kind.
+pub const WBS2: usize = 0x5742_5332;
 /// `COPYDATASTRUCT::dwData` of a finished icon drag on one taskbar, DLL to app.
 pub const WBD1: usize = 0x5742_4431;
 const MAX_APP_ID: usize = 256;
@@ -69,6 +71,97 @@ pub struct StackGroup {
     pub open_on_click: bool,
     /// UTF-16 taskbar AppIds, 0 or 2..=12, each 1..=256 units, unique across all groups.
     pub ids: Vec<Vec<u16>>,
+}
+
+/// A 32-DIP folder tile at 3x resolution, with up to four premultiplied BGRA mini icons.
+pub const STACK_ICON_SIDE: usize = 96;
+pub const STACK_ICON_BYTES: usize = STACK_ICON_SIDE * STACK_ICON_SIDE * 4;
+pub const MAX_STACK_ICON_PAYLOAD: usize = 8 + 4 * (8 + 1 + 4 + STACK_ICON_BYTES);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StackIconGroup {
+    /// Hash of the ordered WBS1 AppIds. The helper rejects images for a different group.
+    pub members: u64,
+    /// Which of the first four apps have an icon in `pixels`.
+    pub mask: u8,
+    /// One transparent 96x96 premultiplied BGRA image; empty if no icon resolved.
+    pub pixels: Vec<u8>,
+}
+
+/// Stable across setting changes that only recolor the folder. Not a security hash: it merely
+/// prevents an asynchronous icon render for an older group being displayed on a newer one.
+pub fn stack_icon_members(group: &StackGroup) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut feed = |byte: u8| {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    for id in &group.ids {
+        for byte in (id.len() as u16).to_le_bytes() {
+            feed(byte);
+        }
+        for unit in id {
+            let unit = if (0x41..=0x5A).contains(unit) {
+                *unit + 32
+            } else {
+                *unit
+            };
+            for byte in unit.to_le_bytes() {
+                feed(byte);
+            }
+        }
+    }
+    hash
+}
+
+/// WBS2 version 1: four slots, each with a member fingerprint, four-bit icon mask and a
+/// length-prefixed 96x96 image. Empty slots carry no image. At most 145 KiB total.
+pub fn encode_stack_icons(groups: &[StackIconGroup; 4]) -> Option<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(8 + 4 * 13);
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    bytes.extend_from_slice(&4u32.to_le_bytes());
+    for group in groups {
+        if group.mask & !0x0F != 0
+            || (group.mask == 0 && !group.pixels.is_empty())
+            || (group.mask != 0 && group.pixels.len() != STACK_ICON_BYTES)
+        {
+            return None;
+        }
+        bytes.extend_from_slice(&group.members.to_le_bytes());
+        bytes.push(group.mask);
+        bytes.extend_from_slice(&(group.pixels.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&group.pixels);
+    }
+    Some(bytes)
+}
+
+/// Strictly bounds the untrusted Explorer-side WBS2 allocation and image dimensions.
+pub fn decode_stack_icons(bytes: &[u8]) -> Option<[StackIconGroup; 4]> {
+    if bytes.len() > MAX_STACK_ICON_PAYLOAD || u32_at(bytes, 0)? != 1 || u32_at(bytes, 4)? != 4 {
+        return None;
+    }
+    let mut groups: [StackIconGroup; 4] = Default::default();
+    let mut at = 8;
+    for group in &mut groups {
+        let members = u64_at(bytes, at)?;
+        let mask = *bytes.get(at + 8)?;
+        let length = usize::try_from(u32_at(bytes, at + 9)?).ok()?;
+        if mask & !0x0F != 0
+            || (mask == 0 && length != 0)
+            || (mask != 0 && length != STACK_ICON_BYTES)
+        {
+            return None;
+        }
+        at += 13;
+        let pixels = bytes.get(at..at + length)?.to_vec();
+        *group = StackIconGroup {
+            members,
+            mask,
+            pixels,
+        };
+        at += length;
+    }
+    (at == bytes.len()).then_some(groups)
 }
 
 /// IdentityStackProtocol.Send: u32 version 3, u32 count 4, then per slot u16 members, i32 color,
@@ -500,6 +593,45 @@ mod tests {
         single[0].ids = vec![utf16("Solo")];
         assert!(encode_stacks(&single).is_none());
         assert!(decode_stacks(&bytes[..bytes.len() - 1]).is_none());
+    }
+
+    #[test]
+    fn icon_atlas_is_bounded_and_tied_to_ordered_members() {
+        let group = StackGroup {
+            ids: vec![utf16("Chrome"), utf16("Firefox")],
+            ..Default::default()
+        };
+        let mut reordered = group.clone();
+        reordered.ids.reverse();
+        assert_eq!(
+            stack_icon_members(&group),
+            stack_icon_members(&StackGroup {
+                ids: vec![utf16("CHROME"), utf16("Firefox")],
+                ..Default::default()
+            })
+        );
+        assert_ne!(stack_icon_members(&group), stack_icon_members(&reordered));
+
+        let mut icons: [StackIconGroup; 4] = Default::default();
+        icons[0] = StackIconGroup {
+            members: stack_icon_members(&group),
+            mask: 0b0011,
+            pixels: vec![42; STACK_ICON_BYTES],
+        };
+        let encoded = encode_stack_icons(&icons).unwrap();
+        assert_eq!(decode_stack_icons(&encoded).unwrap(), icons);
+        assert!(decode_stack_icons(&encoded[..encoded.len() - 1]).is_none());
+        let mut oversized = encoded.clone();
+        oversized.extend_from_slice(&[0]);
+        assert!(decode_stack_icons(&oversized).is_none());
+        let mut bad_mask = encoded.clone();
+        bad_mask[16] = 0x10;
+        assert!(decode_stack_icons(&bad_mask).is_none());
+        let mut bad_length = encoded.clone();
+        bad_length[17..21].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode_stack_icons(&bad_length).is_none());
+        icons[0].pixels.pop();
+        assert!(encode_stack_icons(&icons).is_none());
     }
 
     #[test]
