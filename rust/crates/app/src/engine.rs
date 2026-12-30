@@ -62,6 +62,7 @@ pub struct Needs {
 struct Sent {
     background: Option<bool>,
     dock_shape: Option<u32>,
+    search_hidden: Option<bool>,
     tray: Option<u32>,
     pinned: Option<usize>,
     accent: Option<(u32, u32)>,
@@ -527,6 +528,7 @@ impl Engine {
         }
         let now = Instant::now();
         let alt = win::alt_down();
+        let search_hidden = s.search_only_with_alt && !alt;
         let pointer = win::cursor();
         let bars = win::taskbars();
         let on_bar = bars.iter().any(|b| b.bounds.contains(pointer.0, pointer.1));
@@ -655,6 +657,10 @@ impl Engine {
             if self.sent.tray != Some(tray_mask) {
                 post(tap, proto::MSG_TRAY, tray_mask as usize, 0);
                 self.sent.tray = Some(tray_mask);
+            }
+            if !legacy && self.sent.search_hidden != Some(search_hidden) {
+                post(tap, proto::MSG_SEARCH, search_hidden as usize, 0);
+                self.sent.search_hidden = Some(search_hidden);
             }
             let pinned = ((s.keep_pinned as usize) << 1) | pinned_hidden as usize;
             if self.sent.pinned != Some(pinned) {
@@ -788,6 +794,7 @@ impl Engine {
             || s.entrance_animation != 0
             || s.wheel_cycle
             || has_stacks
+            || s.search_only_with_alt
             || s.dock_shape == 1;
         let wants_helper = hide_background || tray_mask != 0 || pinned_hidden || require_helper;
         if tap.is_null() && wants_helper {
@@ -812,7 +819,12 @@ impl Engine {
                 .any(|l| l.appearance && l.context_style);
         let auto_hides = self.autohide.enabled();
         self.needs = Needs {
-            alt: any_peek || s.hide_pinned_until_alt || layout_pins || lens || has_stacks,
+            alt: any_peek
+                || s.hide_pinned_until_alt
+                || s.search_only_with_alt
+                || layout_pins
+                || lens
+                || has_stacks,
             pointer: has_stacks
                 || any_mouse_peek
                 || self.pinned_revealed
@@ -1538,6 +1550,7 @@ impl Engine {
             post(tap, proto::MSG_STACKS, 0, 0);
             post(tap, proto::MSG_BACKGROUND, 0, 0);
             post(tap, proto::MSG_DOCK_SHAPE, 0, 0);
+            post(tap, proto::MSG_SEARCH, 0, 0);
             post(tap, proto::MSG_TRAY, 0, 0);
             post(tap, proto::MSG_PINNED, 0, 0);
             // Otherwise Explorer keeps magnifying icons after winBar exits.

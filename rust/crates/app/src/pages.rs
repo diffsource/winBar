@@ -1710,6 +1710,7 @@ impl Page<'_> {
 
     fn items(&self) -> Vec<Row> {
         let lang = self.lang;
+        let s = &self.e.store.settings;
         let labels: [(&str, &str, &str); 13] = [
             ("Alignment", "Ausrichtung", "Usrichtig"),
             ("Search", "Suche", "Suechi"),
@@ -1827,6 +1828,22 @@ impl Page<'_> {
                     write,
                 )),
                 _ => rows.push(check(label, value != 0, write)),
+            }
+            if i == 1 {
+                rows.push(check(
+                    self.l(
+                        "Show Search only while holding Alt",
+                        "Suche nur bei gedrückter Alt-Taste zeigen",
+                        "Suechi nume bi drückter Alt-Taschte zeige",
+                    ),
+                    s.search_only_with_alt,
+                    set_flag("SearchOnlyWithAlt"),
+                ));
+                rows.push(Row::Hint(self.l(
+                    "Hides the whole Search box or icon and frees its space until Alt is held.",
+                    "Blendet das ganze Suchfeld oder Symbol aus und gibt den Platz frei, bis Alt gedrückt wird.",
+                    "Bländet s ganze Suechfeld oder Symbol us und git de Platz frei, bis Alt drückt wird.",
+                )));
             }
         }
         rows.push(Row::Hint(self.l(

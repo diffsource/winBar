@@ -246,6 +246,8 @@
   "Hidden": "隐藏",
   "Icon only": "仅图标",
   "Search box": "搜索框",
+  "Show Search only while holding Alt": "仅在按住 Alt 键时显示搜索",
+  "Hides the whole Search box or icon and frees its space until Alt is held.": "隐藏整个搜索框或图标并腾出空间；按住 Alt 键时重新显示。",
   "Button": "按钮",
   "Always combine, hide labels": "始终合并，隐藏标签",
   "When the taskbar is full": "仅当任务栏满时",

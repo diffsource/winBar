@@ -1026,6 +1026,8 @@ pub struct Settings {
     pub hide_taskbar: bool,
     pub right_modes: [u32; 4],
     pub hide_pinned_until_alt: bool,
+    /// Collapse the native Search control except while Alt is physically held.
+    pub search_only_with_alt: bool,
     pub keep_pinned: u32,
     pub monitor_layouts: Vec<MonitorLayout>,
     pub language: String,
@@ -1355,6 +1357,7 @@ impl Store {
         put("ClockOnPrimaryOnly", s.clock_on_primary_only.into());
         put("SecondaryTimeZoneId", s.secondary_time_zone.clone().into());
         put("HidePinnedUntilAlt", s.hide_pinned_until_alt.into());
+        put("SearchOnlyWithAlt", s.search_only_with_alt.into());
         put("AppStacksEnabled", s.app_stacks.enabled.into());
         put("KeepPinnedCount", s.keep_pinned.into());
         put("TrayHide", int(d, "TrayHide").unwrap_or(0).into());
@@ -1453,6 +1456,13 @@ impl Store {
             "FocusLens",
         ] {
             self.doc.insert(key.to_string(), flag(scene, key).into());
+        }
+        // Old scenes predate this optional behavior. Keep the current preference when absent.
+        if scene.contains_key("SearchOnlyWithAlt") {
+            self.doc.insert(
+                "SearchOnlyWithAlt".to_string(),
+                flag(scene, "SearchOnlyWithAlt").into(),
+            );
         }
         let stacks_enabled = scene.get("AppStacksEnabled").and_then(Value::as_bool);
         let visible: Option<Vec<String>> = scene
@@ -1559,6 +1569,12 @@ impl Store {
         ] {
             self.doc.insert(key.to_string(), flag(&p, key).into());
         }
+        if p.contains_key("SearchOnlyWithAlt") {
+            self.doc.insert(
+                "SearchOnlyWithAlt".to_string(),
+                flag(&p, "SearchOnlyWithAlt").into(),
+            );
+        }
         // Legacy profiles have no style and should restore the original accent cue.
         if p.contains_key("EdgeHandleStyle") {
             self.doc.insert(
@@ -1622,6 +1638,7 @@ impl Store {
         );
         put("ShowMediaRail", flag(d, "ShowMediaRail").into());
         put("HidePinnedUntilAlt", s.hide_pinned_until_alt.into());
+        put("SearchOnlyWithAlt", s.search_only_with_alt.into());
         put("FocusLens", s.focus_lens.into());
         put("WheelCycleWindows", s.wheel_cycle.into());
         put("HoverAnimation", s.hover_animation.into());
@@ -1956,6 +1973,7 @@ impl Settings {
                 modes_from_legacy(int(doc, "TrayHide").unwrap_or(0), flag(doc, "TrayOnDemand"))
             }),
             hide_pinned_until_alt: flag(doc, "HidePinnedUntilAlt"),
+            search_only_with_alt: flag(doc, "SearchOnlyWithAlt"),
             keep_pinned: clamp(doc, "KeepPinnedCount", 0, 0, 5),
             monitor_layouts,
             language: text(doc, "Language", "English"),
@@ -2219,6 +2237,37 @@ mod tests {
         store.apply_profile(0).unwrap();
         assert_eq!(store.settings.dock_shape, 0);
         assert!(store.value("DockShape").is_none());
+    }
+
+    #[test]
+    fn alt_search_survives_scene_and_profile_changes_without_rewriting_legacy_snapshots() {
+        assert!(!parse("{}").search_only_with_alt);
+        assert!(parse(r#"{"SearchOnlyWithAlt":true}"#).search_only_with_alt);
+        let mut store = Store {
+            path: PathBuf::new(),
+            doc: Map::new(),
+            invalid: false,
+            unreadable: false,
+            settings: parse("{}"),
+        };
+        store.set("SearchOnlyWithAlt", true.into());
+        let scene = store.capture_scene("Quiet", false);
+        store.save_profile(0, &[], false);
+        store.set("SearchOnlyWithAlt", false.into());
+        store.apply_scene(&scene).unwrap();
+        assert!(store.settings.search_only_with_alt);
+        store.set("SearchOnlyWithAlt", false.into());
+        store.apply_profile(0).unwrap();
+        assert!(store.settings.search_only_with_alt);
+
+        let legacy_scene = serde_json::json!({"Version": 1});
+        store
+            .apply_scene(legacy_scene.as_object().unwrap())
+            .unwrap();
+        assert!(store.settings.search_only_with_alt);
+        store.set("Profiles", serde_json::json!([{"Version": 1}, null]));
+        store.apply_profile(0).unwrap();
+        assert!(store.settings.search_only_with_alt);
     }
 
     #[test]
@@ -2672,7 +2721,7 @@ mod tests {
         let source = dir.join("source.json");
         let export = dir.join("winBar-config.json");
         let current = dir.join("settings.json");
-        let original = r#"{"Style":99,"Language":"简体中文","Unknown":{"Future":[1,2]},"Profiles":[{"Version":1,"Name":"Work"}]}"#;
+        let original = r#"{"Style":99,"Language":"简体中文","SearchOnlyWithAlt":true,"Unknown":{"Future":[1,2]},"Profiles":[{"Version":1,"Name":"Work"}]}"#;
         let previous = r#"{"Style":1,"Language":"Deutsch"}"#;
         std::fs::write(&source, original).unwrap();
         std::fs::write(&current, previous).unwrap();
@@ -2703,12 +2752,14 @@ mod tests {
         let imported = Store::read_config(&export).unwrap();
         assert_eq!(imported.app_version(), env!("CARGO_PKG_VERSION"));
         assert_eq!(imported.settings().style, 5); // validated and clamped on import
-        assert_eq!(imported.key_count(), 4);
+        assert_eq!(imported.key_count(), 5);
+        assert!(imported.settings().search_only_with_alt);
         let mut store = Store::load(&current);
         let backup = store.apply_config(imported).unwrap().unwrap();
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), previous);
         assert_eq!(store.settings.style, 5);
         assert_eq!(Store::load(&current).settings.style, 5);
+        assert!(Store::load(&current).settings.search_only_with_alt);
         assert_eq!(
             store.value("Unknown"),
             Some(&serde_json::json!({"Future":[1,2]}))

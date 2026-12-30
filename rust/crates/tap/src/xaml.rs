@@ -153,6 +153,8 @@ struct State {
     pinned: Vec<Arc<Pinned>>,
     /// Buttons in the central taskbar cluster, including Start and optional Search/Task View.
     dock_parts: Vec<Arc<DockPart>>,
+    /// Collapse the native Search button; Alt sends the visible state from the app.
+    search_hidden: bool,
     /// 0 native/full-width styles, 1 Holm Classic. This is global across monitor snapshots.
     dock_shape: u32,
     /// Icon hover motion: 0 off, 1 magnify, 2 lift, 3 quick pop.
@@ -194,6 +196,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     items: Vec::new(),
     pinned: Vec::new(),
     dock_parts: Vec::new(),
+    search_hidden: false,
     dock_shape: 0,
     hover_mode: 0,
     wheel_cycle: false,
@@ -327,8 +330,13 @@ struct HolmUi {
 struct DockPart {
     handle: InstanceHandle,
     element: UiWeak<UIElement>,
+    queue: DispatcherQueue,
     root: usize,
     app: bool,
+    search: bool,
+    active: AtomicBool,
+    /// -1 means winBar has not changed the native Visibility.
+    original_search_visibility: AtomicI32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -659,6 +667,67 @@ fn refresh_holm_backgrounds() {
     for item in items {
         let queue = item.queue.clone();
         enqueue(&queue, move || apply_item(&item));
+    }
+}
+
+/// Search lives in Explorer's XAML tree. Set Visibility, not Opacity, so Windows can reclaim
+/// its width and center the remaining native taskbar buttons. Each button runs on its UI queue.
+fn apply_search(part: &DockPart) {
+    if !part.search || !part.active.load(Ordering::Acquire) {
+        return;
+    }
+    let hide = lock(&STATE).search_hidden;
+    let Some(element) = part.element.get() else {
+        return;
+    };
+    let Ok(current) = element.Visibility() else {
+        return;
+    };
+    if hide {
+        if current == COLLAPSED {
+            return;
+        }
+        let _ = part.original_search_visibility.compare_exchange(
+            -1,
+            current.0,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        if element.SetVisibility(COLLAPSED).is_ok() {
+            refresh_holm_backgrounds();
+        }
+    } else {
+        let original = part.original_search_visibility.swap(-1, Ordering::AcqRel);
+        if original >= 0 && current.0 != original {
+            if element.SetVisibility(Visibility(original)).is_ok() {
+                refresh_holm_backgrounds();
+            }
+        }
+    }
+}
+
+fn restore_search_part(part: &DockPart) {
+    let original = part.original_search_visibility.swap(-1, Ordering::AcqRel);
+    if original < 0 {
+        return;
+    }
+    if let Some(element) = part.element.get()
+        && element.Visibility().is_ok_and(|current| current.0 != original)
+    {
+        let _ = element.SetVisibility(Visibility(original));
+    }
+}
+
+fn refresh_search() {
+    let parts = lock(&STATE)
+        .dock_parts
+        .iter()
+        .filter(|part| part.search)
+        .cloned()
+        .collect::<Vec<_>>();
+    for part in parts {
+        let queue = part.queue.clone();
+        enqueue(&queue, move || apply_search(&part));
     }
 }
 
@@ -1837,12 +1906,13 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
     }
     let app = equals(&element.Type, "Taskbar.TaskListButton")
         || equals(&element.Type, "Taskbar.TaskListLabeledButton");
+    let search = equals(&element.Type, "Taskbar.SearchBoxButton");
     if app
         || equals(&element.Type, "Taskbar.ExperienceToggleButton")
         || equals(&element.Type, "Taskbar.TaskbarExtensionElement")
-        || equals(&element.Type, "Taskbar.SearchBoxButton")
+        || search
     {
-        track_dock_part(diag, element, app);
+        track_dock_part(diag, element, app, search);
         return;
     }
     let bit =
@@ -1948,15 +2018,25 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
     }
 }
 
-fn track_dock_part(diag: &IXamlDiagnostics, element: &VisualElement, app: bool) {
+fn track_dock_part(diag: &IXamlDiagnostics, element: &VisualElement, app: bool, search: bool) {
     let Some(ui) = element_from(diag, element.Handle).and_then(|o| o.cast::<UIElement>().ok())
     else {
         return;
     };
-    let Some(weak) = UiWeak::new(&ui) else {
+    let (Some(weak), Ok(queue)) = (UiWeak::new(&ui), DispatcherQueue::GetForCurrentThread()) else {
         return;
     };
     let root = root_identity(&ui);
+    let part = Arc::new(DockPart {
+        handle: element.Handle,
+        element: weak,
+        queue,
+        root,
+        app,
+        search,
+        active: AtomicBool::new(true),
+        original_search_visibility: AtomicI32::new(-1),
+    });
     {
         let mut state = lock(&STATE);
         if state
@@ -1966,12 +2046,7 @@ fn track_dock_part(diag: &IXamlDiagnostics, element: &VisualElement, app: bool) 
         {
             return;
         }
-        state.dock_parts.push(Arc::new(DockPart {
-            handle: element.Handle,
-            element: weak,
-            root,
-            app,
-        }));
+        state.dock_parts.push(part.clone());
     }
     if let Ok(revoker) = ui.cast::<FrameworkElement>().and_then(|frame| {
         frame.SizeChanged(move |_, _| {
@@ -1986,14 +2061,21 @@ fn track_dock_part(diag: &IXamlDiagnostics, element: &VisualElement, app: bool) 
         ui.cast::<IDependencyObject2>(),
         UIElement::VisibilityProperty(),
     ) {
+        let target = part.clone();
         let _ = callbacks.RegisterPropertyChangedCallback(
             &property,
             &DependencyPropertyChangedCallback::new(move |_, _| {
                 guard((), || {
+                    if target.search {
+                        apply_search(&target);
+                    }
                     refresh_holm_backgrounds();
                 });
             }),
         );
+    }
+    if search {
+        apply_search(&part);
     }
     refresh_holm_backgrounds();
 }
@@ -2103,6 +2185,7 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
     let mut roots = Vec::new();
     let mut removed = Vec::new();
     let mut removed_items = Vec::new();
+    let mut removed_search = Vec::new();
     let mut leave = None;
     {
         let mut state = lock(&STATE);
@@ -2133,6 +2216,10 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
             let keep = part.handle != handle;
             if !keep {
                 roots.push(part.root);
+                if part.search {
+                    part.active.store(false, Ordering::Release);
+                    removed_search.push(part.clone());
+                }
             }
             keep
         });
@@ -2163,6 +2250,10 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
                 remove_holm(&mut ui);
             }
         });
+    }
+    for part in removed_search {
+        let queue = part.queue.clone();
+        enqueue(&queue, move || restore_search_part(&part));
     }
     for root in roots {
         refresh(Some(root));
@@ -2220,6 +2311,18 @@ pub(crate) fn on_message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> 
             HOLM_ACTIVE.store(w == 1, Ordering::Relaxed);
             refresh(None);
             Some(1)
+        }
+        proto::MSG_SEARCH => {
+            if w > 1 {
+                return Some(0);
+            }
+            let count = {
+                let mut state = lock(&STATE);
+                state.search_hidden = w != 0;
+                state.dock_parts.iter().filter(|part| part.search).count()
+            };
+            refresh_search();
+            Some(count as LRESULT)
         }
         proto::MSG_HOVER_RECEIVER => {
             let receiver = w as isize;
@@ -4035,10 +4138,11 @@ fn on_stack_icons(bytes: &[u8]) -> LRESULT {
 
 /// After a caught panic: put Explorer's look back, then stay idle. Bypasses `guard` on purpose.
 pub(crate) fn restore_all() {
-    let (items, pinned) = {
+    let (items, pinned, search_parts) = {
         let mut state = lock(&STATE);
         state.global = Config::default();
         state.dock_shape = 0;
+        state.search_hidden = false;
         HOLM_ACTIVE.store(false, Ordering::Relaxed);
         state.hover_mode = 0;
         state.wheel_cycle = false;
@@ -4047,8 +4151,23 @@ pub(crate) fn restore_all() {
         state.stack_icons = None;
         state.hovered = None;
         state.drag = None;
-        (state.items.clone(), state.pinned.clone())
+        (
+            state.items.clone(),
+            state.pinned.clone(),
+            state
+                .dock_parts
+                .iter()
+                .filter(|part| part.search)
+                .cloned()
+                .collect::<Vec<_>>(),
+        )
     };
+    for part in search_parts {
+        let queue = part.queue.clone();
+        let _ = queue.TryEnqueue(&DispatcherQueueHandler::new(move || {
+            let _ = std::panic::catch_unwind(|| apply_search(&part));
+        }));
+    }
     for item in items {
         let queue = item.queue.clone();
         let _ = queue.TryEnqueue(&DispatcherQueueHandler::new(move || {

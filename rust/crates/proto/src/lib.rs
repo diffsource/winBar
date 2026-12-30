@@ -44,6 +44,9 @@ pub const MSG_WHEEL: u32 = WM_APP + 9;
 /// wParam 1 enables the Holm Classic taskbar silhouette, 0 restores the regular background.
 /// Older helpers ignore this optional message.
 pub const MSG_DOCK_SHAPE: u32 = WM_APP + 10;
+/// wParam 1 collapses Windows Search until Alt is held; 0 restores its native visibility.
+/// Older helpers ignore this optional message.
+pub const MSG_SEARCH: u32 = WM_APP + 11;
 /// `COPYDATASTRUCT::dwData` of a per-monitor snapshot.
 pub const WBM6: usize = 0x5742_4D36;
 /// `COPYDATASTRUCT::dwData` of a wheel notch over an app icon, DLL to app.
