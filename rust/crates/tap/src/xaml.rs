@@ -364,11 +364,22 @@ impl Pinned {
 }
 
 fn moves_need_stack_hover(identity_mask: u32, groups: &[proto::StackGroup], slot: u32) -> bool {
-    !(slot < 4
-        && identity_mask & (1_u32 << slot) != 0
+    !(is_identity_stack_slot(identity_mask, slot)
         && groups
             .get(slot as usize)
             .is_some_and(|group| group.ids.len() >= 2 && group.open_on_click))
+}
+
+fn is_identity_stack_slot(identity_mask: u32, slot: u32) -> bool {
+    slot < 4 && identity_mask & (1_u32 << slot) != 0
+}
+
+/// Only positional stacks change which native buttons are visible on hover.
+fn hover_transition_needs_pinned_refresh(
+    previous_identity: Option<bool>,
+    current_identity: bool,
+) -> bool {
+    !current_identity || previous_identity == Some(false)
 }
 
 fn set_visibility(button: &FrameworkElement, visibility: Visibility) -> windows_core::Result<()> {
@@ -1564,7 +1575,7 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
             let Some(slot) = item.stack_slot() else {
                 return;
             };
-            let (previous, current) = {
+            let (previous, current, refresh) = {
                 let mut state = lock(&STATE);
                 if state
                     .hovered
@@ -1573,6 +1584,11 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
                 {
                     return;
                 }
+                let previous_identity = state.hovered.as_ref().map(|hover| {
+                    is_identity_stack_slot(state.config(hover.root).identity_mask, hover.slot)
+                });
+                let current_identity =
+                    is_identity_stack_slot(state.config(item.root).identity_mask, slot);
                 let previous = state.take_hover();
                 state.hovered = Some(Hovered {
                     slot,
@@ -1584,13 +1600,19 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
                     taskbar: state.owner(item.root),
                     slot,
                 };
-                (previous, current)
+                (
+                    previous,
+                    current,
+                    hover_transition_needs_pinned_refresh(previous_identity, current_identity),
+                )
             };
             if let Some(previous) = previous {
                 previous.post(false, false);
             }
             current.post(true, false);
-            refresh_pinned();
+            if refresh {
+                refresh_pinned();
+            }
         },
     );
     // Explorer may keep the pointer inside the same button while winBar restarts, so no new
@@ -3081,10 +3103,19 @@ mod drag_tests {
             open_on_click: false,
             ..click.clone()
         };
-        assert!(!moves_need_stack_hover(1, &[click.clone()], 0));
+        assert!(!moves_need_stack_hover(1, std::slice::from_ref(&click), 0));
         assert!(moves_need_stack_hover(1, &[hover], 0));
         assert!(moves_need_stack_hover(0, &[click], 0));
         assert!(moves_need_stack_hover(1, &[], 0));
+    }
+
+    #[test]
+    fn identity_folder_hover_does_not_refresh_all_taskbar_buttons() {
+        assert!(!hover_transition_needs_pinned_refresh(None, true));
+        assert!(!hover_transition_needs_pinned_refresh(Some(true), true));
+        assert!(hover_transition_needs_pinned_refresh(Some(false), true));
+        assert!(hover_transition_needs_pinned_refresh(None, false));
+        assert!(hover_transition_needs_pinned_refresh(Some(true), false));
     }
 
     fn icon(left: i32) -> RECT {
