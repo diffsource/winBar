@@ -236,6 +236,19 @@ impl Companion {
     }
 
     fn failed(&self, lang: Language, error: &str) {
+        if self.name == "Holm" && error == "HTTP 404" {
+            self.set_status(
+                lang,
+                crate::pages::text_dynamic(
+                    lang,
+                    "Holm Local has no stable release available yet.",
+                    "Für Holm Local ist noch kein stabiles Release verfügbar.",
+                    "Für Holm Local isch no kei stabils Release verfügbar.",
+                    "Holm Local 暂无可用的稳定版本。",
+                ),
+            );
+            return;
+        }
         let name = self.name;
         self.set_status(
             lang,

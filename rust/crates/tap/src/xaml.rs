@@ -698,10 +698,9 @@ fn apply_search(part: &DockPart) {
         }
     } else {
         let original = part.original_search_visibility.swap(-1, Ordering::AcqRel);
-        if original >= 0 && current.0 != original {
-            if element.SetVisibility(Visibility(original)).is_ok() {
-                refresh_holm_backgrounds();
-            }
+        let should_restore = original >= 0 && current.0 != original;
+        if should_restore && element.SetVisibility(Visibility(original)).is_ok() {
+            refresh_holm_backgrounds();
         }
     }
 }
