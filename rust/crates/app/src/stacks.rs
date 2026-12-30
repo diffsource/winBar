@@ -206,6 +206,8 @@ pub struct Palette {
     pub text: u32,
     pub muted: u32,
     pub edge: u32,
+    /// Opaque Holm Classic treatment for the folder and its own window previews.
+    pub holm: bool,
 }
 
 fn luminance(rgb: u32) -> f64 {
@@ -344,6 +346,16 @@ impl Glass {
 
 /// `StackFolderPalette.For`.
 pub fn palette(s: &Settings, group: &StackGroup) -> Palette {
+    if s.dock_shape == 1 {
+        return Palette {
+            surface: 0x000000,
+            folder: group.folder_color.unwrap_or(0x0A84FF),
+            text: 0xFFFFFF,
+            muted: 0xA6A6A6,
+            edge: 0x666666,
+            holm: true,
+        };
+    }
     let theme = s.theme();
     let tint = s.color & 0xFF_FFFF;
     let surface = theme.map_or(
@@ -376,6 +388,7 @@ pub fn palette(s: &Settings, group: &StackGroup) -> Palette {
         text,
         muted,
         edge: if light { 0xA3B7CF } else { 0x6984A9 },
+        holm: false,
     }
 }
 
@@ -708,6 +721,8 @@ const CLOSE_BUTTON: (f32, f32, f32, f32) = (431.0, 20.0, 28.0, 28.0);
 const STACK_SEARCH: (f32, f32, f32, f32) = (18.0, 56.0, 368.0, 34.0);
 const STACK_GRID_Y: f32 = 101.0;
 const STACK_ROW_HEIGHT: f32 = 90.0;
+const HOLM_SEARCH: (f32, f32, f32, f32) = (16.0, 52.0, 288.0, 34.0);
+const HOLM_ROW_HEIGHT: f32 = 56.0;
 
 impl View {
     fn compact(&self) -> bool {
@@ -732,7 +747,13 @@ impl View {
         if matches!(self.owner, Owner::Stack { .. }) && self.compact() {
             return false;
         }
-        let columns = if self.owner == Owner::Shelf { 4 } else { 3 };
+        let columns = if self.owner == Owner::Shelf {
+            4
+        } else if self.palette.holm {
+            2
+        } else {
+            3
+        };
         let max = self
             .matches
             .len()
@@ -751,6 +772,9 @@ impl View {
         let (start, count) = match self.owner {
             Owner::Shelf => (self.scroll_row * 4, self.visible_rows * 4),
             Owner::Stack { .. } if self.compact() => (0, 4),
+            Owner::Stack { .. } if self.palette.holm => {
+                (self.scroll_row * 2, self.visible_rows * 2)
+            }
             Owner::Stack { .. } => (self.scroll_row * 3, self.visible_rows * 3),
         };
         self.matches
@@ -768,6 +792,12 @@ impl View {
                 88.0 + (i / 4) as f32 * 98.0,
                 99.0,
                 92.0,
+            ),
+            Owner::Stack { .. } if self.palette.holm => (
+                16.0 + (i % 2) as f32 * 148.0,
+                if self.compact() { 48.0 } else { 98.0 } + (i / 2) as f32 * HOLM_ROW_HEIGHT,
+                140.0,
+                52.0,
             ),
             Owner::Stack { .. } if self.compact() => {
                 let width = 94.0;
@@ -799,6 +829,13 @@ impl View {
                 478.0,
                 (85 + n.div_ceil(4).min(self.visible_rows) * 98 + 18).max(204) as f32,
             ),
+            Owner::Stack { .. } if self.palette.holm => (
+                320.0,
+                ((if self.compact() { 48.0 } else { 98.0 })
+                    + n.div_ceil(2).min(self.visible_rows) as f32 * HOLM_ROW_HEIGHT
+                    + 26.0)
+                    .max(110.0),
+            ),
             Owner::Stack { .. } if self.compact() => match n {
                 0 | 1 => (180.0, 120.0),
                 2 => (232.0, 120.0),
@@ -820,7 +857,12 @@ impl View {
         if self.owner == Owner::Shelf && inside(CLOSE_BUTTON) {
             return Some(Hit::Close);
         }
-        if matches!(self.owner, Owner::Stack { .. }) && !self.compact() && inside(STACK_SEARCH) {
+        let search = if self.palette.holm {
+            HOLM_SEARCH
+        } else {
+            STACK_SEARCH
+        };
+        if matches!(self.owner, Owner::Stack { .. }) && !self.compact() && inside(search) {
             return Some(Hit::Search);
         }
         self.visible()
@@ -828,14 +870,18 @@ impl View {
             .map(|(_, index)| Hit::Tile(index))
     }
 
-    fn paint(&self, c: &Canvas, pressed: Option<usize>) {
+    fn paint(&self, c: &Canvas, pressed: Option<usize>, tail_x: f32, tail_bottom: bool) {
         match self.owner {
             Owner::Shelf => self.paint_shelf(c),
-            Owner::Stack { .. } => self.paint_stack(c, pressed),
+            Owner::Stack { .. } => self.paint_stack(c, pressed, tail_x, tail_bottom),
         }
     }
 
-    fn paint_stack(&self, c: &Canvas, pressed: Option<usize>) {
+    fn paint_stack(&self, c: &Canvas, pressed: Option<usize>, tail_x: f32, tail_bottom: bool) {
+        if self.palette.holm {
+            self.paint_holm_stack(c, pressed, tail_x, tail_bottom);
+            return;
+        }
         let p = self.palette;
         let (w, h) = self.size;
         let glass = self.glass.unwrap_or_else(|| Glass::new(p));
@@ -1005,6 +1051,138 @@ impl View {
         }
     }
 
+    /// Holm's black notch language, mirrored into a quiet, compact folder surface.
+    /// The small tail uses transparent pixels around it so it never widens the hit region.
+    fn paint_holm_stack(&self, c: &Canvas, pressed: Option<usize>, tail_x: f32, tail_bottom: bool) {
+        let (w, h) = self.size;
+        let body_height = if tail_bottom { h - 10.0 } else { h };
+        c.fill_round((0.0, 0.0, w, body_height), 24.0, 0x000000);
+        if tail_bottom {
+            c.triangle(
+                [
+                    (tail_x - 12.0, body_height - 1.0),
+                    (tail_x + 12.0, body_height - 1.0),
+                    (tail_x, h),
+                ],
+                0x000000,
+            );
+        }
+        c.text_ellipsis(
+            &self.title,
+            (18.0, 13.0, w - 36.0, 25.0),
+            14.0,
+            600,
+            Align::Left,
+            0xFFFFFF,
+        );
+        if self.tiles.is_empty() {
+            c.text(
+                self.empty,
+                (18.0, 49.0, w - 36.0, 30.0),
+                12.0,
+                400,
+                Align::Left,
+                0xA6A6A6,
+            );
+        }
+        if !self.compact() {
+            c.fill_round_alpha(HOLM_SEARCH, 13.0, 0xFFFFFF, 0.08);
+            if self.search_focused {
+                c.outline_round(HOLM_SEARCH, 13.0, 1.0, 0x0A84FF);
+            }
+            c.glyph('\u{E721}', (25.0, 59.0, 16.0, 18.0), 13.0, 0xA6A6A6);
+            c.text_ellipsis(
+                if self.query.is_empty() {
+                    self.search_hint
+                } else {
+                    &self.query
+                },
+                (49.0, 56.0, 246.0, 26.0),
+                12.0,
+                400,
+                Align::Left,
+                if self.query.is_empty() {
+                    0xA6A6A6
+                } else {
+                    0xFFFFFF
+                },
+            );
+            if self.matches.is_empty() {
+                c.text(
+                    self.search_empty,
+                    (18.0, 100.0, w - 36.0, 31.0),
+                    12.0,
+                    400,
+                    Align::Left,
+                    0xA6A6A6,
+                );
+            }
+        }
+        for (position, index) in self.visible() {
+            let tile = &self.tiles[index];
+            let (x, y, tw, th) = self.tile_rect(position);
+            let hovered = self.hover == Some(Hit::Tile(index));
+            let held = pressed == Some(index);
+            if hovered || held {
+                c.fill_round_alpha(
+                    (x, y, tw, th),
+                    12.0,
+                    0xFFFFFF,
+                    if held { 0.14 } else { 0.08 },
+                );
+            }
+            let icon_area = (x + 8.0, y + 10.0, 32.0, 32.0);
+            // DrawIconEx also handles older opaque icons correctly over this solid base.
+            c.fill_round(icon_area, 8.0, 0x18181A);
+            if tile.running && self.mark == 2 {
+                c.outline_round_alpha(icon_area, 8.0, 1.0, 0x30D158, 0.9);
+            }
+            let icon = tile
+                .icon
+                .as_ref()
+                .map_or(core::ptr::null_mut(), |icon| icon.handle());
+            if icon.is_null() {
+                let initial: String = tile.label.chars().take(1).collect();
+                c.text(
+                    &initial.to_uppercase(),
+                    icon_area,
+                    16.0,
+                    600,
+                    Align::Center,
+                    0xFFFFFF,
+                );
+            } else {
+                c.icon(icon, (x + 10.0, y + 12.0), 28.0);
+            }
+            c.text_ellipsis(
+                &tile.label,
+                (x + 48.0, y + 11.0, tw - 61.0, 30.0),
+                12.0,
+                if hovered { 600 } else { 500 },
+                Align::Left,
+                0xFFFFFF,
+            );
+            if tile.running {
+                match self.mark {
+                    0 => c.ellipse((x + tw - 10.0, y + 17.0), 2.5, 0x30D158),
+                    1 => c.fill_round((x + tw - 20.0, y + 15.0, 10.0, 3.0), 1.5, 0x30D158),
+                    _ => {}
+                }
+            }
+            if tile.recent {
+                c.fill_round((x + 48.0, y + 40.0, 14.0, 2.0), 1.0, 0xA6A6A6);
+            }
+        }
+        if !self.compact() && self.matches.len() > self.visible_rows * 2 {
+            let rows = self.matches.len().div_ceil(2);
+            let track = self.visible_rows as f32 * HOLM_ROW_HEIGHT;
+            let handle = track * (self.visible_rows as f32 / rows as f32);
+            let offset =
+                (track - handle) * (self.scroll_row as f32 / (rows - self.visible_rows) as f32);
+            c.fill_round_alpha((w - 7.0, 98.0 + offset, 2.5, handle), 1.25, 0xFFFFFF, 0.40);
+        }
+    }
+
     fn paint_shelf(&self, c: &Canvas) {
         let (w, h) = self.size;
         c.panel((w, h), 9.0, 0x1B2536, 0x5E779A);
@@ -1168,13 +1346,18 @@ impl Popup {
     fn redraw(&mut self) {
         let view = &self.view;
         let pressed = self.pressed.map(|(index, _, _)| index);
+        let tail_x = ((self.anchor.left + self.anchor.width() / 2 - self.bounds.left) as f32
+            / self.scale)
+            .clamp(30.0, view.size.0 - 30.0);
+        let tail_bottom = self.bounds.bottom <= self.anchor.top;
         let opacity = if matches!(view.owner, Owner::Stack { .. }) {
             255
         } else {
             250
         };
-        self.surface
-            .draw(self.bounds, self.scale, opacity, |c| view.paint(c, pressed));
+        self.surface.draw(self.bounds, self.scale, opacity, |c| {
+            view.paint(c, pressed, tail_x, tail_bottom)
+        });
     }
 
     pub fn owner(&self) -> Owner {
@@ -1301,9 +1484,9 @@ impl Popup {
             search_empty,
             search_focused: false,
             scroll_row: 0,
-            visible_rows: 3,
+            visible_rows: if colors.holm { 4 } else { 3 },
             palette: colors,
-            glass: Some(Glass::new(colors)),
+            glass: (!colors.holm).then(|| Glass::new(colors)),
             mark: group.running_mark,
             hover: None,
             size: (0.0, 0.0),
@@ -1367,6 +1550,7 @@ impl Popup {
                 text: 0,
                 muted: 0,
                 edge: 0,
+                holm: false,
             },
             glass: None,
             mark: 3,
@@ -1655,28 +1839,32 @@ impl PreviewView {
 
     fn paint(&self, c: &Canvas) {
         let p = self.palette;
-        c.panel(
-            (
-                self.size.0 as f32 / self.scale,
-                self.size.1 as f32 / self.scale,
-            ),
-            17.0,
-            p.surface,
-            p.edge,
+        let surface_size = (
+            self.size.0 as f32 / self.scale,
+            self.size.1 as f32 / self.scale,
         );
+        if p.holm {
+            c.fill_round((0.0, 0.0, surface_size.0, surface_size.1), 20.0, 0x000000);
+        } else {
+            c.panel(surface_size, 17.0, p.surface, p.edge);
+        }
         c.text(
             &self.title,
             (18.0, 10.0, self.size.0 as f32 / self.scale - 36.0, 26.0),
             14.0,
-            700,
+            if p.holm { 600 } else { 700 },
             Align::Left,
             p.text,
         );
         for (index, tile) in self.tiles.iter().enumerate() {
             let (x, y, w, h) = Self::rect(index);
-            c.fill_round(
-                (x, y, w, h),
-                9.0,
+            let tile_color = if p.holm {
+                if self.hover == Some(index) {
+                    0x222222
+                } else {
+                    0x151515
+                }
+            } else {
                 blend(
                     p.surface,
                     p.folder,
@@ -1685,12 +1873,17 @@ impl PreviewView {
                     } else {
                         0.16
                     },
-                ),
-            );
+                )
+            };
+            c.fill_round((x, y, w, h), if p.holm { 12.0 } else { 9.0 }, tile_color);
             c.fill_round(
                 (x + 7.0, y + 7.0, w - 14.0, 105.0),
-                5.0,
-                blend(p.surface, 0x000000, 0.13),
+                if p.holm { 8.0 } else { 5.0 },
+                if p.holm {
+                    0x0C0C0C
+                } else {
+                    blend(p.surface, 0x000000, 0.13)
+                },
             );
             c.text(
                 &tile.title,
@@ -1788,8 +1981,8 @@ impl PreviewPopup {
                 0,
                 size.0 + 1,
                 size.1 + 1,
-                (17.0 * scale) as i32,
-                (17.0 * scale) as i32,
+                ((if palette.holm { 40.0 } else { 17.0 }) * scale) as i32,
+                ((if palette.holm { 40.0 } else { 17.0 }) * scale) as i32,
             );
             if SetWindowRgn(window, region, false.into()) == 0 {
                 let _ = DeleteObject(region as HGDIOBJ);
@@ -2076,6 +2269,12 @@ mod tests {
         let plain = settings(r#"{ "AppStacks": { "Groups": [ { "FolderColor": -16776961 } ] } }"#);
         let p = palette(&plain, &plain.app_stacks.groups[0]);
         assert_eq!((p.surface, p.folder), (0x1E2B3E, 0x0000FF));
+        let holm = settings(r#"{ "DockShape": 1, "AppStacks": { "Groups": [ {} ] } }"#);
+        let p = palette(&holm, &holm.app_stacks.groups[0]);
+        assert_eq!(
+            (p.surface, p.text, p.muted, p.holm),
+            (0, 0xFFFFFF, 0xA6A6A6, true)
+        );
         assert_eq!(contrast(0xFFFFFF), 0x192739);
         assert_eq!(blend(0x000000, 0xFFFFFF, 0.5), 0x808080);
     }
@@ -2212,6 +2411,7 @@ mod tests {
                 text: 0,
                 muted: 0,
                 edge: 0,
+                holm: false,
             },
             glass: None,
             mark: 0,
@@ -2287,6 +2487,7 @@ mod tests {
                 text: 0,
                 muted: 0,
                 edge: 0,
+                holm: false,
             },
             glass: None,
             mark: 0,
@@ -2327,6 +2528,25 @@ mod tests {
         assert_eq!(view.hit(30.0, 95.0), Some(Hit::Tile(4)));
         assert_eq!(view.hit(30.0, 190.0), Some(Hit::Tile(8)));
         assert_eq!(view.hit(30.0, 285.0), None);
+
+        // Holm uses two readable columns and scrolls the original identities, not the
+        // positions left over from Explorer's three-column folder layout.
+        view.owner = Owner::Stack {
+            bar: 0,
+            slot: 0,
+            keyboard: false,
+        };
+        view.palette.holm = true;
+        view.visible_rows = 4;
+        view.search();
+        view.measure();
+        assert_eq!(view.size, (320.0, 348.0));
+        assert_eq!(view.hit(30.0, 110.0), Some(Hit::Tile(0)));
+        assert_eq!(view.hit(178.0, 110.0), Some(Hit::Tile(1)));
+        assert_eq!(view.hit(30.0, 62.0), Some(Hit::Search));
+        assert!(view.scroll(1));
+        assert_eq!(view.hit(30.0, 110.0), Some(Hit::Tile(2)));
+        assert_eq!(view.visible().count(), 8);
     }
 
     #[test]
@@ -2372,6 +2592,7 @@ mod tests {
                 text: 0,
                 muted: 0,
                 edge: 0,
+                holm: false,
             },
             glass: None,
             mark: 3,

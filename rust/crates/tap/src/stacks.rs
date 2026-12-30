@@ -363,6 +363,7 @@ pub(crate) fn paint_folder(
     glyphs: [u16; 4],
     size: u32,
     icon_mask: u8,
+    holm: bool,
 ) -> Result<()> {
     let tint = Color {
         a: 255,
@@ -374,17 +375,32 @@ pub(crate) fn paint_folder(
     let light =
         f64::from(tint.r) * 0.2126 + f64::from(tint.g) * 0.7152 + f64::from(tint.b) * 0.0722
             > 143.0;
-    // Let the user's folder hue show through a quiet glass frame. Saturated default blue no
-    // longer fills the whole tile; the app artwork carries the detail instead.
-    let neutral = if light { (226, 233, 243) } else { (30, 39, 54) };
-    let mix = |channel: u8, neutral: u8| ((u16::from(channel) + u16::from(neutral) * 3) / 4) as u8;
+    // Holm's tile reads as a quiet black inset with real mini-icons. The chosen folder color
+    // only shifts its base slightly; no outline is added around the icon artwork.
+    let neutral = if holm {
+        (25, 25, 27)
+    } else if light {
+        (226, 233, 243)
+    } else {
+        (30, 39, 54)
+    };
+    let weight = if holm { 7 } else { 3 };
+    let mix = |channel: u8, neutral: u8| {
+        ((u16::from(channel) + u16::from(neutral) * weight) / (weight + 1)) as u8
+    };
     folder.SetBackground(&brush(
-        248, // fully masks the anchor app icon under the tile while retaining a glass edge
+        if holm { 255 } else { 248 },
         mix(tint.r, neutral.0),
         mix(tint.g, neutral.1),
         mix(tint.b, neutral.2),
     )?)?;
-    let foreground = if light {
+    folder.SetBorderThickness(Thickness {
+        left: if holm { 0.0 } else { 1.0 },
+        top: if holm { 0.0 } else { 1.0 },
+        right: if holm { 0.0 } else { 1.0 },
+        bottom: if holm { 0.0 } else { 1.0 },
+    })?;
+    let foreground = if light && !holm {
         brush(255, 25, 39, 57)?
     } else {
         brush(255, 255, 255, 255)?
@@ -392,6 +408,18 @@ pub(crate) fn paint_folder(
     let cells = folder.Child()?.cast::<Panel>()?.Children()?;
     for (index, glyph) in (0u32..).zip(glyphs) {
         let cell = cells.GetAt(index)?.cast::<Border>()?;
+        cell.SetBackground(&brush(
+            if holm { 255 } else { 82 },
+            if holm { 44 } else { 255 },
+            if holm { 44 } else { 255 },
+            if holm { 46 } else { 255 },
+        )?)?;
+        cell.SetBorderThickness(Thickness {
+            left: if holm { 0.0 } else { 0.5 },
+            top: if holm { 0.0 } else { 0.5 },
+            right: if holm { 0.0 } else { 0.5 },
+            bottom: if holm { 0.0 } else { 0.5 },
+        })?;
         let letter = cell.Child()?.cast::<TextBlock>()?;
         let text = if glyph == 0 {
             String::new()
