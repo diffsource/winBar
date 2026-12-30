@@ -796,7 +796,7 @@ fn start_logo_color(config: Config, dock_shape: u32, mode: u32) -> Option<u32> {
     Some(if luma < 145 {
         0xFFFF_FFFF
     } else {
-        0xFF24_1C_18 // #181C24 in the helper's ABGR byte order
+        0xFF24_1C18 // #181C24 in the helper's ABGR byte order
     })
 }
 
@@ -2117,13 +2117,6 @@ fn start_button_for_icon(icon: &UIElement) -> Option<UIElement> {
 }
 
 fn is_start_button(button: &UIElement) -> bool {
-    if button
-        .cast::<FrameworkElement>()
-        .and_then(|frame| frame.Name())
-        .is_ok_and(|name| name == "LaunchListButton")
-    {
-        return true;
-    }
     FrameworkElementAutomationPeer::CreatePeerForElement(button)
         .and_then(|peer| peer.GetAutomationId())
         .is_ok_and(|id| id == "StartButton")
@@ -2139,13 +2132,9 @@ fn start_icon_under(button: &UIElement) -> Option<UIElement> {
         if seen > 64 {
             break;
         }
-        if depth > 0
-            && class_name(&node) == "Microsoft.UI.Xaml.Controls.AnimatedVisualPlayer"
-            && node
-                .cast::<FrameworkElement>()
-                .and_then(|frame| frame.Name())
-                .is_ok_and(|name| name == "Icon")
-        {
+        // The diagnostics event identifies the ancestor as LaunchListButton. Its animated
+        // player is the Start glyph; this walk is only used for that exact button.
+        if depth > 0 && class_name(&node) == "Microsoft.UI.Xaml.Controls.AnimatedVisualPlayer" {
             return node.cast::<UIElement>().ok();
         }
         if depth >= 7 {
@@ -2163,8 +2152,13 @@ fn start_icon_under(button: &UIElement) -> Option<UIElement> {
     None
 }
 
-fn track_start_logo(diag: &IXamlDiagnostics, icon: UIElement, handle: InstanceHandle) {
-    let Some(button) = start_button_for_icon(&icon) else {
+fn track_start_logo(
+    diag: &IXamlDiagnostics,
+    icon: UIElement,
+    handle: InstanceHandle,
+    known_button: Option<UIElement>,
+) {
+    let Some(button) = known_button.or_else(|| start_button_for_icon(&icon)) else {
         return;
     };
     let (Some(weak), Ok(queue)) = (UiWeak::new(&icon), DispatcherQueue::GetForCurrentThread())
@@ -2241,7 +2235,7 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
         if let Some(icon) =
             element_from(diag, element.Handle).and_then(|o| o.cast::<UIElement>().ok())
         {
-            track_start_logo(diag, icon, element.Handle);
+            track_start_logo(diag, icon, element.Handle, None);
         }
         return;
     }
@@ -2257,11 +2251,10 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
             && equals(&element.Name, "LaunchListButton")
             && let Some(button) =
                 element_from(diag, element.Handle).and_then(|o| o.cast::<UIElement>().ok())
-            && is_start_button(&button)
             && let Some(icon) = start_icon_under(&button)
             && let Some(icon_handle) = handle_from(diag, &icon)
         {
-            track_start_logo(diag, icon, icon_handle);
+            track_start_logo(diag, icon, icon_handle, Some(button));
         }
         track_dock_part(diag, element, app, search);
         return;
@@ -4634,14 +4627,14 @@ mod start_logo_tests {
             ..Config::default()
         };
         let light = Config {
-            accent_color: 0xFFF2_F4_F8,
+            accent_color: 0xFFF2_F4F8,
             ..dark
         };
         assert_eq!(start_logo_color(dark, 0, 3), Some(0xFFFF_FFFF));
-        assert_eq!(start_logo_color(light, 0, 1), Some(0xFF24_1C_18));
+        assert_eq!(start_logo_color(light, 0, 1), Some(0xFF24_1C18));
         assert_eq!(
             start_logo_color(Config::default(), 0, 3),
-            Some(0xFF24_1C_18)
+            Some(0xFF24_1C18)
         );
     }
 
