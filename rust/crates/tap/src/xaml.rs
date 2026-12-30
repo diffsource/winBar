@@ -402,6 +402,12 @@ struct PinnedUi {
     image_mask: u8,
 }
 
+#[derive(Clone, Copy)]
+struct BadgeLook {
+    icon_revision: u64,
+    holm: bool,
+}
+
 impl Pinned {
     fn stack_slot(&self) -> Option<u32> {
         u32::try_from(self.stack.load(Ordering::Relaxed)).ok()
@@ -1279,8 +1285,10 @@ fn apply_pinned(item: &Arc<Pinned>) {
         expanded,
         &groups,
         icons.as_deref(),
-        icon_revision,
-        holm,
+        BadgeLook {
+            icon_revision,
+            holm,
+        },
     );
     item.folder_hover_active.store(
         updated.is_ok()
@@ -1364,8 +1372,7 @@ fn update_badge(
     expanded: bool,
     groups: &[proto::StackGroup],
     icons: Option<&[proto::StackIconGroup; 4]>,
-    icon_revision: u64,
-    holm: bool,
+    look: BadgeLook,
 ) -> windows_core::Result<()> {
     let anchor = stack.filter(|s| s.anchor);
     let mut badge = ui.badge.as_ref().and_then(UiWeak::get);
@@ -1414,16 +1421,16 @@ fn update_badge(
                 .get(anchor.slot as usize)
                 .map_or((0, [0; 4], 0), |g| (g.color, g.glyphs, g.ids.len() as u32));
             let icon_group = icons.and_then(|groups| groups.get(anchor.slot as usize));
-            if ui.image_revision != Some(icon_revision) {
+            if ui.image_revision != Some(look.icon_revision) {
                 ui.image_mask = if stacks::paint_folder_icons(&badge, icon_group).is_ok() {
                     icon_group.map_or(0, |g| g.mask)
                 } else {
                     let _ = stacks::paint_folder_icons(&badge, None);
                     0
                 };
-                ui.image_revision = Some(icon_revision);
+                ui.image_revision = Some(look.icon_revision);
             }
-            stacks::paint_folder(&badge, color, glyphs, count, ui.image_mask, holm)
+            stacks::paint_folder(&badge, color, glyphs, count, ui.image_mask, look.holm)
         }
         Some(anchor) => stacks::paint_count(&badge, anchor.size),
         None => Ok(()),
