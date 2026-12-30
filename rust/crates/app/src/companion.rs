@@ -294,10 +294,7 @@ impl Companion {
         let wanted = self.release_asset();
         let asset = release["assets"]
             .as_array()
-            .and_then(|a| {
-                a.iter()
-                    .find(|a| a["name"].as_str() == Some(wanted))
-            })
+            .and_then(|a| a.iter().find(|a| a["name"].as_str() == Some(wanted)))
             .ok_or("The release has no Windows download.")?;
         let url = asset["browser_download_url"]
             .as_str()
@@ -451,7 +448,9 @@ impl Companion {
 
     fn download_holm_package(&self, release: &Release, lang: Language) -> Result<(), String> {
         let directory = self.install_directory();
-        let parent = directory.parent().ok_or("No install directory is available.")?;
+        let parent = directory
+            .parent()
+            .ok_or("No install directory is available.")?;
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         let token = crate::settings::guid_key(&crate::settings::new_guid());
         let stage = parent.join(format!(".Holm-{token}.staging"));

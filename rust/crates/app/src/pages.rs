@@ -3045,7 +3045,9 @@ pub fn companion_installed(app: &'static Companion, lang: Language) {
             text_dynamic(
                 lang,
                 &format!("{name} was installed, but Windows could not start it."),
-                &format!("{name} wurde installiert, konnte von Windows aber nicht gestartet werden."),
+                &format!(
+                    "{name} wurde installiert, konnte von Windows aber nicht gestartet werden."
+                ),
                 &format!("{name} isch installiert, aber Windows het s nöd chöne starte."),
                 &format!("{name} 已安装，但 Windows 无法启动它。"),
             ),

@@ -26,11 +26,15 @@ fn bad() -> String {
 }
 
 fn u16_at(bytes: &[u8], offset: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(bytes.get(offset..offset + 2)?.try_into().ok()?))
+    Some(u16::from_le_bytes(
+        bytes.get(offset..offset + 2)?.try_into().ok()?,
+    ))
 }
 
 fn u32_at(bytes: &[u8], offset: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?))
+    Some(u32::from_le_bytes(
+        bytes.get(offset..offset + 4)?.try_into().ok()?,
+    ))
 }
 
 fn read_at<R: Read + Seek>(reader: &mut R, offset: u64, bytes: &mut [u8]) -> Result<(), String> {
@@ -42,12 +46,18 @@ fn safe_name(name: &str) -> bool {
     if name.is_empty()
         || name.len() > MAX_NAME
         || !name.is_ascii()
-        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
     {
         return false;
     }
     if name.split('/').any(|segment| {
-        let device = segment.split('.').next().unwrap_or_default().to_ascii_uppercase();
+        let device = segment
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
         segment.is_empty()
             || segment == "."
             || segment == ".."
@@ -57,8 +67,7 @@ fn safe_name(name: &str) -> bool {
                 && (device.starts_with("COM") || device.starts_with("LPT"))
                 && device.as_bytes()[3].is_ascii_digit()
                 && device.as_bytes()[3] != b'0')
-    })
-    {
+    }) {
         return false;
     }
     matches!(
@@ -79,8 +88,14 @@ fn safe_name(name: &str) -> bool {
             && !parts[1].is_empty()
             && matches!(
                 parts[2].to_ascii_lowercase().as_str(),
-                "license" | "license.txt" | "license.md" | "third-party-notices.txt"
-                    | "thirdpartynotices.txt" | "copying" | "notice" | "notice.txt"
+                "license"
+                    | "license.txt"
+                    | "license.md"
+                    | "third-party-notices.txt"
+                    | "thirdpartynotices.txt"
+                    | "copying"
+                    | "notice"
+                    | "notice.txt"
             )
     }
 }
@@ -171,7 +186,11 @@ fn inspect<R: Read + Seek>(reader: &mut R, length: u64) -> Result<Vec<Entry>, St
         if !safe_name(name) || !names.insert(name.to_ascii_lowercase()) {
             return Err(bad());
         }
-        let limit = if name == "Holm.exe" { MAX_EXE } else { MAX_DOCUMENT };
+        let limit = if name == "Holm.exe" {
+            MAX_EXE
+        } else {
+            MAX_DOCUMENT
+        };
         unpacked = unpacked.checked_add(size).ok_or_else(bad)?;
         if size > limit || unpacked > MAX_UNPACKED {
             return Err(bad());
@@ -217,7 +236,9 @@ fn inspect<R: Read + Seek>(reader: &mut R, length: u64) -> Result<Vec<Entry>, St
         || !["Holm.exe", "LICENSE", "NOTICE", "THIRD-PARTY-NOTICES.txt"]
             .iter()
             .all(|required| names.contains(&required.to_ascii_lowercase()))
-        || !entries.iter().any(|entry| entry.name.starts_with("licenses/"))
+        || !entries
+            .iter()
+            .any(|entry| entry.name.starts_with("licenses/"))
     {
         return Err(bad());
     }
@@ -411,15 +432,13 @@ mod tests {
 
         let mut data = zip(&package());
         let central_start = u32_at(&data, data.len() - 6).unwrap() as usize;
-        data[central_start + 40..central_start + 42]
-            .copy_from_slice(&0o120777u16.to_le_bytes()); // Symlink even with a DOS creator.
+        data[central_start + 40..central_start + 42].copy_from_slice(&0o120777u16.to_le_bytes()); // Symlink even with a DOS creator.
         assert!(inspect_bytes(&data).is_err());
 
         let mut data = zip(&package());
         let central_start = u32_at(&data, data.len() - 6).unwrap() as usize;
         data[central_start + 5] = 3; // Unix creator.
-        data[central_start + 40..central_start + 42]
-            .copy_from_slice(&0o120777u16.to_le_bytes()); // Symlink file type.
+        data[central_start + 40..central_start + 42].copy_from_slice(&0o120777u16.to_le_bytes()); // Symlink file type.
         assert!(inspect_bytes(&data).is_err());
     }
 }
