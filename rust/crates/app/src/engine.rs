@@ -885,6 +885,8 @@ impl Engine {
         self.media.update(bars, pointer, lang);
         if self.popup.as_mut().is_some_and(|p| p.expired(pointer)) {
             self.popup = None;
+        } else if let Some(popup) = self.popup.as_ref() {
+            popup.keep_above_native_preview(pointer);
         }
         if self.preview.as_mut().is_some_and(|p| p.expired(pointer)) {
             self.preview = None;
