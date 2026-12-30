@@ -813,6 +813,7 @@ impl Engine {
             || s.wheel_cycle
             || has_stacks
             || s.search_only_with_alt
+            || s.match_start_logo
             || s.dock_shape == 1;
         let wants_helper = hide_background || tray_mask != 0 || pinned_hidden || require_helper;
         if tap.is_null() && wants_helper {

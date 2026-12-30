@@ -346,7 +346,9 @@ struct DockPart {
 }
 
 struct StartLogo {
+    /// XAML diagnostics handle of AnimatedVisualPlayer#Icon, not the containing button.
     handle: InstanceHandle,
+    button_handle: InstanceHandle,
     icon_identity: usize,
     icon: UiWeak<UIElement>,
     queue: DispatcherQueue,
@@ -763,6 +765,14 @@ fn start_logo_color(config: Config, dock_shape: u32, mode: u32) -> Option<u32> {
     }
     if dock_shape == 1 && config.hide_background {
         return Some(0xFFFF_FFFF);
+    }
+    // A clear bar has no dependable backdrop color; Explorer's native animated logo remains
+    // readable more reliably than an ink color guessed from Windows' light/dark preference.
+    if config.hide_background
+        && (config.accent_state == 1
+            || ((2..=4).contains(&config.accent_state) && config.accent_color >> 24 == 0))
+    {
+        return None;
     }
     let light = mode & 2 != 0;
     let base = if light { 244 } else { 31 };
@@ -2081,6 +2091,13 @@ fn element_from(diag: &IXamlDiagnostics, handle: InstanceHandle) -> Option<IInsp
     unsafe { diag.GetIInspectableFromHandle(handle) }.ok()
 }
 
+fn handle_from(diag: &IXamlDiagnostics, element: &UIElement) -> Option<InstanceHandle> {
+    let object = element.cast::<IInspectable>().ok()?;
+    unsafe { diag.GetHandleFromIInspectable(&object) }
+        .ok()
+        .filter(|handle| *handle != 0)
+}
+
 fn start_button_for_icon(icon: &UIElement) -> Option<UIElement> {
     let mut current = icon.cast::<DependencyObject>().ok()?;
     for _ in 0..7 {
@@ -2142,7 +2159,7 @@ fn start_icon_under(button: &UIElement) -> Option<UIElement> {
     None
 }
 
-fn track_start_logo(icon: UIElement, handle: InstanceHandle) {
+fn track_start_logo(diag: &IXamlDiagnostics, icon: UIElement, handle: InstanceHandle) {
     let Some(button) = start_button_for_icon(&icon) else {
         return;
     };
@@ -2154,6 +2171,7 @@ fn track_start_logo(icon: UIElement, handle: InstanceHandle) {
     let icon_identity = identity(&icon);
     let item = Arc::new(StartLogo {
         handle,
+        button_handle: handle_from(diag, &button).unwrap_or(0),
         icon_identity,
         icon: weak,
         queue,
@@ -2219,7 +2237,7 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
         if let Some(icon) =
             element_from(diag, element.Handle).and_then(|o| o.cast::<UIElement>().ok())
         {
-            track_start_logo(icon, element.Handle);
+            track_start_logo(diag, icon, element.Handle);
         }
         return;
     }
@@ -2237,8 +2255,9 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
                 element_from(diag, element.Handle).and_then(|o| o.cast::<UIElement>().ok())
             && is_start_button(&button)
             && let Some(icon) = start_icon_under(&button)
+            && let Some(icon_handle) = handle_from(diag, &icon)
         {
-            track_start_logo(icon, element.Handle);
+            track_start_logo(diag, icon, icon_handle);
         }
         track_dock_part(diag, element, app, search);
         return;
@@ -2553,7 +2572,7 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
             keep
         });
         state.start_icons.retain(|item| {
-            let keep = item.handle != handle;
+            let keep = item.handle != handle && item.button_handle != handle;
             if !keep {
                 removed_logos.push(item.clone());
             }
@@ -4616,6 +4635,29 @@ mod start_logo_tests {
         assert_eq!(
             start_logo_color(Config::default(), 0, 3),
             Some(0xFF24_1C_18)
+        );
+    }
+
+    #[test]
+    fn transparent_background_keeps_the_native_start_animation() {
+        let clear = Config {
+            hide_background: true,
+            accent_state: 1,
+            ..Config::default()
+        };
+        assert_eq!(start_logo_color(clear, 0, 1), None);
+        assert_eq!(start_logo_color(clear, 0, 3), None);
+        assert_eq!(start_logo_color(clear, 1, 1), Some(0xFFFF_FFFF));
+        assert_eq!(
+            start_logo_color(
+                Config {
+                    accent_state: 2,
+                    ..clear
+                },
+                0,
+                1
+            ),
+            None
         );
     }
 }
