@@ -61,6 +61,7 @@ pub struct Needs {
 #[derive(Default)]
 struct Sent {
     background: Option<bool>,
+    dock_shape: Option<u32>,
     tray: Option<u32>,
     pinned: Option<usize>,
     accent: Option<(u32, u32)>,
@@ -484,6 +485,7 @@ impl Engine {
             store.set("WallpaperAccent", false.into());
             store.set("ContextStyle", p.context_style.into());
             store.set("MaximizedStyle", p.maximized_style.into());
+            store.set("DockShape", p.dock_shape.into());
             let _ = store.save();
             return true;
         }
@@ -603,6 +605,20 @@ impl Engine {
                 post(tap, proto::MSG_STACKS, 0, 0);
             }
         }
+        // Explorer's old C++ helper does not know the Holm shape. Keep its existing taskbar
+        // background until the Rust helper is active after a normal Explorer restart.
+        let holm_requested = s.dock_shape == 1 && !legacy && !tap.is_null();
+        let holm = if holm_requested && self.sent.dock_shape != Some(1) {
+            // The one-time acknowledgement queues XAML creation before WBM6 hides the native
+            // fill. A failed transition keeps Explorer's regular background for this pass.
+            let installed = send_control(tap, proto::MSG_DOCK_SHAPE, 1);
+            if installed {
+                self.sent.dock_shape = Some(1);
+            }
+            installed
+        } else {
+            holm_requested
+        };
         let mut clarity = false;
         self.native_ready = !tap.is_null()
             && self.send_snapshot(
@@ -614,6 +630,7 @@ impl Engine {
                 maximized,
                 app_tint,
                 &mut clarity,
+                holm,
             );
 
         let active_style = if s.context_style && maximized {
@@ -621,11 +638,19 @@ impl Engine {
         } else {
             s.style
         };
-        let hide_background = active_style > 0;
+        let hide_background = active_style > 0 || holm;
         if !tap.is_null() {
             if self.sent.background != Some(hide_background) {
                 post(tap, proto::MSG_BACKGROUND, hide_background as usize, 0);
                 self.sent.background = Some(hide_background);
+            }
+            if !legacy
+                && !holm
+                && self.sent.dock_shape != Some(0)
+                && send_control(tap, proto::MSG_DOCK_SHAPE, 0)
+            {
+                // Restore the regular fill before removing the islands.
+                self.sent.dock_shape = Some(0);
             }
             if self.sent.tray != Some(tray_mask) {
                 post(tap, proto::MSG_TRAY, tray_mask as usize, 0);
@@ -717,7 +742,11 @@ impl Engine {
         if let Some(primary) = screens.iter().find(|screen| screen.primary) {
             let global = visual(&s, None, false);
             let active = same_screen(foreground_screen.as_ref(), primary);
-            let accent = self.resolve(primary, global, active, maximized, app_tint, &mut clarity);
+            let accent = if holm {
+                (0, 0)
+            } else {
+                self.resolve(primary, global, active, maximized, app_tint, &mut clarity)
+            };
             if !tap.is_null() && self.sent.accent != Some(accent) {
                 post(tap, proto::MSG_ACCENT, accent.0 as usize, accent.1 as isize);
                 self.sent.accent = Some(accent);
@@ -732,6 +761,7 @@ impl Engine {
             app_tint,
             native_brush,
             &mut clarity,
+            holm,
         );
         if s.hide_taskbar {
             for bar in &bars {
@@ -757,7 +787,8 @@ impl Engine {
             || s.hover_animation != 0
             || s.entrance_animation != 0
             || s.wheel_cycle
-            || has_stacks;
+            || has_stacks
+            || s.dock_shape == 1;
         let wants_helper = hide_background || tray_mask != 0 || pinned_hidden || require_helper;
         if tap.is_null() && wants_helper {
             self.inject(shell);
@@ -830,8 +861,12 @@ impl Engine {
         } else {
             let revealed = self.right_revealed || alt;
             let native = self.native_ready;
-            self.clock
-                .update(bars, &s.world_time_zones, language, |bar: &Taskbar| {
+            self.clock.update(
+                bars,
+                &s.world_time_zones,
+                language,
+                s.dock_shape == 1,
+                |bar: &Taskbar| {
                     let layout = s.layout_for(&bar.screen.device);
                     let own = layout.filter(|l| l.clock_enabled);
                     let (wanted, second) = match own {
@@ -851,10 +886,12 @@ impl Engine {
                         layout: if shown { wanted } else { 0 },
                         second_zone: second,
                     }
-                });
+                },
+            );
         }
         let media = s.show_media_rail && !self.quiet() && !s.hide_taskbar;
         self.media.enable(media, shell);
+        self.media.set_holm(s.dock_shape == 1);
         self.needs.alt |= !s.hide_taskbar; // the Alt capsule
         self.poll_overlays_with(s, bars, alt, pointer);
     }
@@ -879,8 +916,14 @@ impl Engine {
             .iter()
             .filter_map(|b| clock::visible_bar(b.bounds, b.screen.bounds))
             .collect();
-        self.capsule
-            .update(!s.hide_taskbar, alt, &visible, label, lang);
+        self.capsule.update(
+            !s.hide_taskbar,
+            alt,
+            &visible,
+            label,
+            lang,
+            s.dock_shape == 1,
+        );
         self.clock.hover(pointer, bars);
         self.media.update(bars, pointer, lang);
         let on_other_taskbar_area = self.popup.as_ref().is_some_and(|popup| {
@@ -1325,20 +1368,25 @@ impl Engine {
         app_tint: Option<u32>,
         native_brush: bool,
         clarity: &mut bool,
+        holm: bool,
     ) {
         for bar in bars {
             let v = visual(s, s.layout_for(&bar.screen.device), self.native_ready);
-            let (state, abgr) = self.resolve(
-                &bar.screen,
-                v,
-                same_screen(fg, &bar.screen),
-                maximized,
-                app_tint,
-                clarity,
-            );
+            let (state, abgr) = if holm {
+                (0, 0)
+            } else {
+                self.resolve(
+                    &bar.screen,
+                    v,
+                    same_screen(fg, &bar.screen),
+                    maximized,
+                    app_tint,
+                    clarity,
+                )
+            };
             // The XAML fill owns tint and opacity. Keep the window transparent beneath it,
             // otherwise its backdrop turns solid before the brush samples it.
-            let (state, abgr) = if native_brush && (2..=4).contains(&state) {
+            let (state, abgr) = if holm || native_brush && (2..=4).contains(&state) {
                 (2, 0)
             } else {
                 (state as i32, abgr)
@@ -1368,6 +1416,7 @@ impl Engine {
         maximized: bool,
         app_tint: Option<u32>,
         clarity: &mut bool,
+        holm: bool,
     ) -> bool {
         if bars.is_empty() || bars.len() > proto::MAX_ENTRIES {
             return false;
@@ -1382,8 +1431,11 @@ impl Engine {
             } else {
                 v.style
             };
-            let (accent_state, accent_color) =
-                self.resolve(&bar.screen, v, active, maximized, app_tint, clarity);
+            let (accent_state, accent_color) = if holm {
+                (0, 0)
+            } else {
+                self.resolve(&bar.screen, v, active, maximized, app_tint, clarity)
+            };
             let modes = layout
                 .filter(|l| l.native_visibility)
                 .and_then(|l| l.right_modes)
@@ -1414,7 +1466,7 @@ impl Engine {
                 stack_ranges,
                 identity_mask,
                 tray_mask,
-                flags: flag(style > 0, proto::FLAG_BACKGROUND)
+                flags: flag(style > 0 || holm, proto::FLAG_BACKGROUND)
                     | flag(hide_pinned && !stacks_here, proto::FLAG_PINNED)
                     | flag(stacks_here && alt, proto::FLAG_REVEAL_STACKS)
                     | flag(stacks_here && on_bar, proto::FLAG_POINTER)
@@ -1485,6 +1537,7 @@ impl Engine {
                 .map(|empty| send_copy_data(tap, proto::WBS1, &empty));
             post(tap, proto::MSG_STACKS, 0, 0);
             post(tap, proto::MSG_BACKGROUND, 0, 0);
+            post(tap, proto::MSG_DOCK_SHAPE, 0, 0);
             post(tap, proto::MSG_TRAY, 0, 0);
             post(tap, proto::MSG_PINNED, 0, 0);
             // Otherwise Explorer keeps magnifying icons after winBar exits.
@@ -1623,6 +1676,14 @@ fn empty_folder_text(s: &Settings) -> &'static str {
 
 fn post(window: HWND, message: u32, w: usize, l: isize) {
     let _ = unsafe { PostMessageW(window, message, w, l) };
+}
+
+/// A bounded one-time mode transition; unlike a posted message it is ordered before the
+/// synchronous monitor snapshot that may hide Explorer's original background.
+fn send_control(window: HWND, message: u32, value: usize) -> bool {
+    let mut result = 0usize;
+    let ok = unsafe { SendMessageTimeoutW(window, message, value, 0, 0x0003, 250, &mut result) }; // SMTO_BLOCK | SMTO_ABORTIFHUNG
+    ok != 0 && result != 0
 }
 
 fn send_copy_data(window: HWND, kind: usize, payload: &[u8]) -> bool {
