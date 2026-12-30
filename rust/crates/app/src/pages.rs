@@ -665,11 +665,19 @@ impl Page<'_> {
         tr(self.lang, en, de, ch)
     }
 
+    fn standard_style_hint(&self) -> String {
+        self.l(
+            "Themes, color, opacity and tint apply to the Standard taskbar. Switch Shape to Standard to edit them; your settings are saved.",
+            "Designs, Farbe, Deckkraft und Tönung gelten für die Standard-Taskleiste. Wähle unter Form die Standard-Taskleiste, um sie zu ändern; deine Einstellungen bleiben gespeichert.",
+            "Designs, Farb, Deckchraft und Tönig gälted für d Standard-Taskleischte. Wähl under Form d Standard-Taskleischte zum Ändere; dini Iistellige bliibed gspeicheret.",
+        )
+    }
+
     fn l_dynamic(&self, en: &str, de: &str, ch: &str, zh: &str) -> String {
         text_dynamic(self.lang, en, de, ch, zh)
     }
 
-    fn theme_choice(&self) -> Row {
+    fn theme_choice(&self, enabled: bool) -> Row {
         let s = &self.e.store.settings;
         let shared = shared_themes(self.e);
         let mut options: Vec<String> = THEMES.iter().map(|t| t.name.to_string()).collect();
@@ -694,7 +702,7 @@ impl Page<'_> {
             self.l("Theme", "Design", "Design"),
             options,
             index,
-            true,
+            enabled,
             act(move |shell, i| {
                 let i = i as usize;
                 save(shell, |e| {
@@ -719,7 +727,11 @@ impl Page<'_> {
                 "winBar gstaltet d Windows-Taskleischte und ergänzt chlini Wärchzüüg. Jedi Änderig da wirkt sofort und wird automatisch gspeicheret.",
             )),
             Row::Section(self.l("1. Pick a look", "1. Look auswählen", "1. Look uswähle")),
-            self.theme_choice(),
+            if s.dock_shape == 0 {
+                self.theme_choice(true)
+            } else {
+                Row::Hint(self.standard_style_hint())
+            },
             Row::Section(self.l("2. Tidy the right side", "2. Rechte Seite aufräumen", "2. Rächti Siite ufruume")),
             Row::Hint(self.l(
                 "Hide the clock, tray icons or Quick Settings until you hold Alt. Choose this on the Right area page.",
@@ -756,6 +768,7 @@ impl Page<'_> {
         let s = &self.e.store.settings;
         let lang = self.lang;
         let follow = s.follow_windows_theme;
+        let standard = s.dock_shape == 0;
         let theme_ids = |id: &str| THEMES.iter().position(|t| t.id.eq_ignore_ascii_case(id));
         let names: Vec<String> = THEMES.iter().map(|t| t.name.to_string()).collect();
         let pick = |key: &'static str| {
@@ -768,16 +781,20 @@ impl Page<'_> {
                 }
             })
         };
-        let mut rows = vec![
-            Row::Section(self.l("Themes", "Designs", "Designs")),
-            self.theme_choice(),
-            check(
+        let mut rows = vec![Row::Section(self.l("Themes", "Designs", "Designs"))];
+        if !standard {
+            rows.push(Row::Hint(self.standard_style_hint()));
+        }
+        rows.extend([
+            self.theme_choice(standard),
+            check_if(
                 self.l(
                     "Follow Windows light and dark mode",
                     "Hellen und dunklen Windows-Modus übernehmen",
                     "Hälle und dunkle Windows-Modus übernäh",
                 ),
                 follow,
+                standard,
                 act(|shell, on| {
                     save(shell, |e| {
                         e.store.set("FollowWindowsTheme", (on != 0).into());
@@ -785,7 +802,7 @@ impl Page<'_> {
                     })
                 }),
             ),
-        ];
+        ]);
         if follow || self.search_mode {
             rows.extend([
                 choice(
@@ -796,7 +813,7 @@ impl Page<'_> {
                     ),
                     names.clone(),
                     theme_ids(&s.light_theme_id).unwrap_or(0),
-                    follow,
+                    follow && standard,
                     pick("LightThemeId"),
                 ),
                 choice(
@@ -807,7 +824,7 @@ impl Page<'_> {
                     ),
                     names,
                     theme_ids(&s.dark_theme_id).unwrap_or(1),
-                    follow,
+                    follow && standard,
                     pick("DarkThemeId"),
                 ),
             ]);
@@ -847,7 +864,7 @@ impl Page<'_> {
                     self.l("Taskbar style", "Taskleisten-Stil", "Taskleischte-Stil"),
                     style_names(lang),
                     s.style as usize,
-                    true,
+                    standard,
                     act(|shell, v| {
                         save(shell, |e| {
                             e.store.set("Style", v.into());
@@ -915,7 +932,7 @@ impl Page<'_> {
                         ((alpha * 100 + 127) / 255) as i32,
                         (0, 100),
                         "%",
-                        tinted,
+                        tinted && standard,
                         act(|shell, percent| {
                             crate::preview_settings(shell, |e| {
                                 let color = opacity_color(e.store.settings.color, percent);
@@ -934,13 +951,14 @@ impl Page<'_> {
                         "Automatische Tönung",
                         "Automatischi Tönig",
                     )),
-                    check(
+                    check_if(
                         self.l(
                             "Adapt to the Windows accent color and light or dark mode",
                             "An Windows-Akzentfarbe und hellen oder dunklen Modus anpassen",
                             "A d Windows-Akzäntfarb und de hälle oder dunkle Modus aapasse",
                         ),
                         s.auto_contrast,
+                        standard,
                         act(|shell, on| {
                             save(shell, |e| {
                                 e.store.set("AutoContrast", (on != 0).into());
@@ -950,13 +968,14 @@ impl Page<'_> {
                             })
                         }),
                     ),
-                    check(
+                    check_if(
                         self.l(
                             "Take a calm tint from the wallpaper of each monitor",
                             "Ruhige Tönung aus dem Hintergrundbild jedes Monitors",
                             "Ruhigi Tönig us em Hintergrundbild vo jedem Monitor",
                         ),
                         s.wallpaper_accent,
+                        standard,
                         act(|shell, on| {
                             save(shell, |e| {
                                 e.store.set("WallpaperAccent", (on != 0).into());
@@ -967,13 +986,14 @@ impl Page<'_> {
                             })
                         }),
                     ),
-                    check(
+                    check_if(
                         self.l(
                             "Take a subtle tint from the active app's icon",
                             "Dezente Tönung aus dem Symbol der aktiven App",
                             "Dezänti Tönig us em Symbol vo de aktive App",
                         ),
                         s.app_accent,
+                        standard,
                         act(|shell, on| {
                             save(shell, |e| {
                                 e.store.set("AppAccent", (on != 0).into());
@@ -1013,13 +1033,14 @@ impl Page<'_> {
                     "Maximierte Fenster",
                     "Maximierti Fänschter",
                 )),
-                check(
+                check_if(
                     self.l(
                         "Use a different style while a window is maximized",
                         "Anderen Stil verwenden, solange ein Fenster maximiert ist",
                         "En andere Stil bruuche, solang es Fänschter maximiert isch",
                     ),
                     s.context_style,
+                    standard,
                     set_flag("ContextStyle"),
                 ),
             ]);
@@ -1032,7 +1053,7 @@ impl Page<'_> {
                     ),
                     style_names(lang),
                     s.maximized_style as usize,
-                    s.context_style,
+                    s.context_style && standard,
                     set("MaximizedStyle"),
                 ));
             }
