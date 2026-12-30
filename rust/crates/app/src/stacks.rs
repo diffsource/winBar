@@ -679,14 +679,6 @@ pub struct Popup {
 }
 
 const CLOSE_BUTTON: (f32, f32, f32, f32) = (431.0, 20.0, 28.0, 28.0);
-// Keep this list narrow so opening Start or Quick Settings does not put the folder above
-// unrelated system UI. Modern Windows builds may use another host class.
-const NATIVE_PREVIEW_CLASSES: [&str; 1] = ["TaskListThumbnailWnd"];
-
-fn native_preview_overlaps(class: &str, window: Rect, popup: Rect) -> bool {
-    let overlap = window.intersect(&popup);
-    NATIVE_PREVIEW_CLASSES.contains(&class) && overlap.width() > 0 && overlap.height() > 0
-}
 const STACK_SEARCH: (f32, f32, f32, f32) = (18.0, 56.0, 368.0, 34.0);
 const STACK_GRID_Y: f32 = 101.0;
 const STACK_ROW_HEIGHT: f32 = 90.0;
@@ -1157,45 +1149,6 @@ impl Popup {
         };
         self.surface
             .draw(self.bounds, self.scale, opacity, |c| view.paint(c, pressed));
-    }
-
-    /// A native thumbnail can appear after this topmost popup was drawn. On the existing overlay
-    /// tick, lift the folder only when an Explorer thumbnail is actually above and over it.
-    pub fn keep_above_native_preview(&self, pointer: (i32, i32)) {
-        let Owner::Stack {
-            bar,
-            keyboard: false,
-            ..
-        } = self.view.owner
-        else {
-            return;
-        };
-        if !self.anchor.contains(pointer.0, pointer.1)
-            && !self.bounds.contains(pointer.0, pointer.1)
-        {
-            return;
-        }
-        let explorer = win::window_process(bar as HWND);
-        if explorer == 0 {
-            return;
-        }
-        // Inspect only the bounded chain above our own popup, not all desktop windows.
-        let mut above = unsafe { GetWindow(self.surface.window, 3) }; // GW_HWNDPREV
-        for _ in 0..64 {
-            if above.is_null() {
-                break;
-            }
-            if unsafe { IsWindowVisible(above) }.as_bool()
-                && win::window_process(above) == explorer
-                && win::window_rect(above).is_some_and(|bounds| {
-                    native_preview_overlaps(&win::class_name(above), bounds, self.bounds)
-                })
-            {
-                self.surface.raise();
-                break;
-            }
-            above = unsafe { GetWindow(above, 3) };
-        }
     }
 
     pub fn owner(&self) -> Owner {
@@ -1977,48 +1930,6 @@ pub fn center_anchor(bar: Rect) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_overlapping_taskbar_previews_can_cover_a_folder() {
-        let popup = Rect {
-            left: 100,
-            top: 100,
-            right: 300,
-            bottom: 300,
-        };
-        let overlapping = Rect {
-            left: 200,
-            top: 150,
-            right: 400,
-            bottom: 350,
-        };
-        let separate = Rect {
-            left: 300,
-            top: 100,
-            right: 400,
-            bottom: 200,
-        };
-        assert!(native_preview_overlaps(
-            "TaskListThumbnailWnd",
-            overlapping,
-            popup
-        ));
-        assert!(!native_preview_overlaps(
-            "Taskbar.FlyoutFrame",
-            overlapping,
-            popup
-        ));
-        assert!(!native_preview_overlaps(
-            "Windows.UI.Core.CoreWindow",
-            overlapping,
-            popup
-        ));
-        assert!(!native_preview_overlaps(
-            "Taskbar.FlyoutFrame",
-            separate,
-            popup
-        ));
-    }
 
     #[test]
     fn completed_icon_lookup_reuses_the_app_identity_but_not_a_changed_launch_path() {

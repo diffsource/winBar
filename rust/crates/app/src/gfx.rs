@@ -569,23 +569,6 @@ impl Surface {
         }
     }
 
-    /// Restore a shown overlay above another topmost window without taking keyboard focus.
-    pub fn raise(&self) {
-        if self.visible {
-            let _ = unsafe {
-                SetWindowPos(
-                    self.window,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0x0001 | 0x0002 | 0x0010, // NOSIZE | NOMOVE | NOACTIVATE
-                )
-            };
-        }
-    }
-
     /// Pointer inside the shown surface.
     pub fn contains(&self, (x, y): (i32, i32)) -> bool {
         self.visible && self.bounds.contains(x, y)
