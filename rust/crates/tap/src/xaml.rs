@@ -906,10 +906,12 @@ fn create_holm(background: &UIElement) -> windows_core::Result<HolmUi> {
         tray_right: UiWeak::new(&tray_right).ok_or_else(holm_error)?,
         last: None,
     };
-    // Append only after every object was created: a failed setup leaves Explorer's original fill.
+    // Insert only after every object was created: a failed setup leaves Explorer's original fill.
+    // The canvas is a background surface. App buttons and tray controls are siblings in this
+    // Grid, so appending would paint opaque black over their icons even though hit testing is off.
     grid.cast::<Panel>()?
         .Children()?
-        .Append(&canvas.cast::<UIElement>()?)?;
+        .InsertAt(0, &canvas.cast::<UIElement>()?)?;
     Ok(holm)
 }
 
