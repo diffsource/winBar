@@ -712,7 +712,9 @@ fn restore_search_part(part: &DockPart) {
         return;
     }
     if let Some(element) = part.element.get()
-        && element.Visibility().is_ok_and(|current| current.0 != original)
+        && element
+            .Visibility()
+            .is_ok_and(|current| current.0 != original)
     {
         let _ = element.SetVisibility(Visibility(original));
     }
