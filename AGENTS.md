@@ -104,7 +104,7 @@ Integers unless noted. Defaults in brackets.
 | Field | Meaning |
 | --- | --- |
 | `Style` [0] | Normal taskbar look: 0 Windows default, 1 fully transparent, 2 tinted color, 3 Blur, 4 Acrylic, 5 contrast-adaptive (Clarity) |
-| `DockShape` [0] | Taskbar silhouette: 0 standard, 1 Holm Classic opaque black app and right-area islands. Independent of `Style`; switching back restores the saved color and opacity settings. Profiles, scenes and full-config export include it. |
+| `DockShape` [0] | Taskbar silhouette: 0 standard, 1 Holm Classic opaque black islands around the visible controls; a detached Start button gets its own island. Independent of `Style`; switching back restores the saved color and opacity settings. Profiles, scenes and full-config export include it. |
 | `MatchStartLogo` (bool) [false] | Use a taskbar-contrast Start logo; white on Holm Classic. The native Start button input and accessibility remain intact. Profiles and scenes include it. |
 | `Color` [0x40000000] | Tint as a signed 32-bit ARGB int; the alpha byte is the opacity. Used by styles 2, 3, 4. Example `0xA02A405A` is `-1607843750` |
 | `ContextStyle` (bool) [false] | Use `MaximizedStyle` while a window is maximized |
@@ -122,6 +122,7 @@ Integers unless noted. Defaults in brackets.
 | `ShowMediaRail` (bool) | Slim media progress line with controls on hover |
 | `RightModes` (int[4]) | Clock, Quick Settings, tray icons, language indicator. Each: 0 always, 1 Alt or nearby pointer, 2 off, 3 only with Alt |
 | `HidePinnedUntilAlt` (bool) | Hide pinned apps until Alt is held |
+| `SearchOnlyWithAlt` (bool) [false] | Collapse the native Search control until Alt is held; Explorer reclaims its width. Profiles, scenes and full-config export include it. |
 | `EdgeHandle` (bool) [false] | Click-through cue at the screen edge while Windows auto-hide hides a horizontal taskbar |
 | `EdgeHandleStyle` [0] | Edge cue style: 0 accent line, 1 centered home indicator; requires `EdgeHandle` and Windows auto-hide |
 | `KeepPinnedCount` [0] | 0-5 pinned favorites that stay visible when the above is on |

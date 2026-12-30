@@ -758,7 +758,7 @@ fn refresh_search() {
 }
 
 /// Readable ink over the effective taskbar tint. The translucency estimate follows winBar's
-/// XAML brushes; a transparent style uses the Windows light/dark base instead.
+/// XAML brushes; a fully transparent style keeps Explorer's native animated icon.
 fn start_logo_color(config: Config, dock_shape: u32, mode: u32) -> Option<u32> {
     if mode & 1 == 0 {
         return None;
