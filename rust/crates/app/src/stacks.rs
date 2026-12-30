@@ -13,8 +13,178 @@ use crate::cycle::{self, AppWindow};
 use crate::gfx::{Align, Canvas, Surface};
 use crate::settings::{Settings, StackGroup, StackMember};
 use crate::win::{self, Rect};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 use windows_core::PCWSTR;
+
+/// A completed shell lookup wakes the UI thread; no timer runs for folder icons.
+pub const WM_STACK_ICONS: u32 = 0x8000 + 51;
+
+/// A shell extension may stall inside SHParseDisplayName. A burst of folder switches must not
+/// create an unbounded number of blocked threads in the background.
+static ACTIVE_ICON_WORKERS: AtomicUsize = AtomicUsize::new(0);
+const MAX_ICON_WORKERS: usize = 2;
+
+struct WorkerPermit;
+
+impl WorkerPermit {
+    fn reserve() -> Option<Self> {
+        ACTIVE_ICON_WORKERS
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+                (active < MAX_ICON_WORKERS).then_some(active + 1)
+            })
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for WorkerPermit {
+    fn drop(&mut self) {
+        ACTIVE_ICON_WORKERS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct IconKey {
+    app_id: String,
+    launch_path: Option<String>,
+}
+
+impl From<&StackMember> for IconKey {
+    fn from(member: &StackMember) -> Self {
+        Self {
+            app_id: member.app_id.clone(),
+            launch_path: member.launch_path.clone(),
+        }
+    }
+}
+
+/// HICONs are process-wide Win32 handles. Store the integer value so a worker can hand
+/// ownership to the UI thread without carrying a Rust raw pointer across threads.
+struct Icon(isize);
+
+impl Icon {
+    fn new(icon: HICON) -> Self {
+        Self(icon as isize)
+    }
+
+    fn handle(&self) -> HICON {
+        self.0 as HICON
+    }
+}
+
+impl Drop for Icon {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            let _ = unsafe { DestroyIcon(self.handle()) };
+        }
+    }
+}
+
+struct PendingIcons {
+    keys: Vec<IconKey>,
+    receiver: Receiver<Vec<(IconKey, Arc<Icon>)>>,
+    cancel: Arc<AtomicBool>,
+}
+
+/// Reuse shell icons across popup opens. New lookups never block the message loop; the bounded
+/// cache owns at most one icon per member and a closed popup may keep its own Arc briefly.
+#[derive(Default)]
+pub struct IconCache {
+    icons: HashMap<IconKey, Arc<Icon>>,
+    pending: Option<PendingIcons>,
+}
+
+impl IconCache {
+    fn get(&self, member: &StackMember) -> Option<Arc<Icon>> {
+        self.icons.get(&IconKey::from(member)).cloned()
+    }
+
+    fn ensure(&mut self, members: &[StackMember]) {
+        let missing: Vec<(IconKey, StackMember)> = members
+            .iter()
+            .filter_map(|member| {
+                let key = IconKey::from(member);
+                (!self.icons.contains_key(&key)).then(|| (key, member.clone()))
+            })
+            .collect();
+        let keys: Vec<IconKey> = missing.iter().map(|(key, _)| key.clone()).collect();
+        if self.pending.as_ref().is_some_and(|p| p.keys == keys) {
+            return;
+        }
+        if let Some(old) = self.pending.take() {
+            old.cancel.store(true, Ordering::Release);
+        }
+        if missing.is_empty() {
+            return;
+        }
+        let Some(permit) = WorkerPermit::reserve() else {
+            // A stalled shell extension cannot block opening or consume more threads.
+            return;
+        };
+        let (sender, receiver) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.pending = Some(PendingIcons {
+            keys,
+            receiver,
+            cancel: cancel.clone(),
+        });
+        let shell = crate::gfx::SHELL.load(Ordering::Acquire) as isize;
+        let started = std::thread::Builder::new()
+            .name("winBar folder icons".into())
+            .spawn(move || {
+                let _permit = permit;
+                // SHParseDisplayName may load shell extensions; it belongs on a COM-initialized
+                // worker, never on the single GetMessage thread that must show the popup promptly.
+                if unsafe { CoInitializeEx(core::ptr::null_mut(), 2) }.is_err() {
+                    return;
+                }
+                let mut found = Vec::with_capacity(missing.len());
+                for (key, member) in missing {
+                    if cancel.load(Ordering::Acquire) {
+                        break;
+                    }
+                    found.push((key, Arc::new(Icon::new(app_icon(&member)))));
+                }
+                unsafe { CoUninitialize() };
+                if !cancel.load(Ordering::Acquire) && sender.send(found).is_ok() {
+                    let _ = unsafe { PostMessageW(shell as HWND, WM_STACK_ICONS, 0, 0) };
+                }
+            });
+        if started.is_err() {
+            // A resource-starved system still gets a usable folder with initials. Retry on
+            // its next opening instead of panicking on the message loop.
+            self.pending = None;
+        }
+    }
+
+    /// Called only on the posted completion message. Dropping a canceled receiver frees any
+    /// icons the worker resolved before it noticed cancellation.
+    pub fn complete(&mut self) -> bool {
+        let Some(pending) = self.pending.as_ref() else {
+            return false;
+        };
+        let found = match pending.receiver.try_recv() {
+            Ok(found) => found,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => {
+                self.pending = None;
+                return false;
+            }
+        };
+        self.pending = None;
+        if self.icons.len() + found.len() > 48 {
+            self.icons.clear();
+        }
+        for (key, icon) in found {
+            self.icons.insert(key, icon);
+        }
+        true
+    }
+}
 
 /// Folder colors, RGB.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -382,7 +552,7 @@ enum Target {
 struct Tile {
     target: Target,
     label: String,
-    icon: HICON,
+    icon: Option<Arc<Icon>>,
     running: bool,
     recent: bool,
 }
@@ -494,15 +664,6 @@ pub struct Popup {
     pressed: Option<(usize, i32, i32)>,
     dragging: bool,
     wheel_remainder: i32,
-}
-
-// On the tile, so icons are also freed when a popup could not be created for its view.
-impl Drop for Tile {
-    fn drop(&mut self) {
-        if !self.icon.is_null() {
-            let _ = unsafe { DestroyIcon(self.icon) };
-        }
-    }
 }
 
 const CLOSE_BUTTON: (f32, f32, f32, f32) = (431.0, 20.0, 28.0, 28.0);
@@ -747,7 +908,11 @@ impl View {
             if tile.running && self.mark == 2 {
                 c.outline_round_alpha((ix, iy, size, size), 11.0, 1.5, mark, 0.9);
             }
-            if tile.icon.is_null() {
+            let icon = tile
+                .icon
+                .as_ref()
+                .map_or(core::ptr::null_mut(), |icon| icon.handle());
+            if icon.is_null() {
                 let initial: String = tile.label.chars().take(1).collect();
                 c.text(
                     &initial.to_uppercase(),
@@ -758,7 +923,7 @@ impl View {
                     contrast(icon_back),
                 );
             } else {
-                c.icon(tile.icon, (ix + 2.0, iy + 2.0), size - 4.0);
+                c.icon(icon, (ix + 2.0, iy + 2.0), size - 4.0);
             }
             c.text_ellipsis(
                 &tile.label,
@@ -848,8 +1013,13 @@ impl View {
             };
             c.fill_round((x, y, tw, th), 8.0, 0x3F5472);
             c.fill_round((x + 1.0, y + 1.0, tw - 2.0, th - 2.0), 7.0, fill);
-            if !tile.icon.is_null() {
-                c.icon(tile.icon, (x + (tw - 32.0) / 2.0, y + 14.0), 32.0);
+            if let Some(icon) = tile
+                .icon
+                .as_ref()
+                .map(|icon| icon.handle())
+                .filter(|icon| !icon.is_null())
+            {
+                c.icon(icon, (x + (tw - 32.0) / 2.0, y + 14.0), 32.0);
             }
             c.text(
                 &tile.label,
@@ -981,17 +1151,41 @@ impl Popup {
         self.surface.window
     }
 
+    /// Apply completed shell lookups to this popup only; a different folder never receives
+    /// another folder's icons, and a closed popup simply releases its references.
+    pub fn update_icons(&mut self, cache: &IconCache) {
+        let mut changed = false;
+        for tile in &mut self.view.tiles {
+            let Target::App(member) = &tile.target else {
+                continue;
+            };
+            if tile.icon.is_none()
+                && let Some(icon) = cache.get(member)
+            {
+                tile.icon = Some(icon);
+                changed = true;
+            }
+        }
+        if changed {
+            self.redraw();
+        }
+    }
+
     /// `StackFolderPopup.Show`. `german` picks the empty text.
     #[allow(clippy::too_many_arguments)]
     pub fn open_stack(
         s: &Settings,
         group: &StackGroup,
+        icons: &mut IconCache,
         slot: usize,
         bar: isize,
         anchor: Rect,
         keyboard: bool,
         empty: &'static str,
     ) -> Option<Self> {
+        // A worker can finish while the popup is closed. Reuse its icons on this first paint
+        // even if its posted message has not been dispatched yet.
+        let _ = icons.complete();
         // Legacy positional groups have no members: show their launch files instead.
         let members: Vec<StackMember> = if group.members.is_empty() {
             group
@@ -1008,7 +1202,11 @@ impl Popup {
         } else {
             group.members.clone()
         };
-        let windows = cycle::app_windows();
+        let windows = if members.iter().any(|m| m.launch_path.is_some()) {
+            cycle::app_windows()
+        } else {
+            Vec::new()
+        };
         let mut entries: Vec<(StackMember, bool)> = members
             .into_iter()
             .map(|m| {
@@ -1029,7 +1227,7 @@ impl Popup {
                 } else {
                     member.name.clone()
                 },
-                icon: app_icon(&member),
+                icon: icons.get(&member),
                 running,
                 recent: group
                     .last_used
@@ -1074,7 +1272,18 @@ impl Popup {
         };
         view.search();
         view.measure();
-        Self::show(view, anchor, 8)
+        let popup = Self::show(view, anchor, 8)?;
+        let members: Vec<StackMember> = popup
+            .view
+            .tiles
+            .iter()
+            .filter_map(|tile| match &tile.target {
+                Target::App(member) => Some(member.clone()),
+                Target::Folder(_) => None,
+            })
+            .collect();
+        icons.ensure(&members);
+        Some(popup)
     }
 
     /// `FolderStackPopup.ShowFolders`: up to 20 existing folders.
@@ -1093,7 +1302,7 @@ impl Popup {
                 label: std::path::Path::new(path)
                     .file_name()
                     .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned()),
-                icon: path_icon(path),
+                icon: Some(Arc::new(Icon::new(path_icon(path)))),
                 running: false,
                 recent: false,
                 target: Target::Folder(path.clone()),
@@ -1709,6 +1918,39 @@ pub fn center_anchor(bar: Rect) -> Rect {
 mod tests {
     use super::*;
 
+    #[test]
+    fn completed_icon_lookup_reuses_the_app_identity_but_not_a_changed_launch_path() {
+        let member = StackMember {
+            app_id: "notes.app".into(),
+            name: "Notes".into(),
+            launch_path: Some(r"C:\Apps\notes.exe".into()),
+        };
+        let key = IconKey::from(&member);
+        let icon = Arc::new(Icon(0));
+        let (sender, receiver) = mpsc::channel();
+        let mut cache = IconCache {
+            icons: HashMap::new(),
+            pending: Some(PendingIcons {
+                keys: vec![key.clone()],
+                receiver,
+                cancel: Arc::new(AtomicBool::new(false)),
+            }),
+        };
+        sender.send(vec![(key, icon.clone())]).unwrap();
+        assert!(cache.complete());
+        assert!(Arc::ptr_eq(&cache.get(&member).unwrap(), &icon));
+        let renamed = StackMember {
+            name: "My Notes".into(),
+            ..member.clone()
+        };
+        assert!(Arc::ptr_eq(&cache.get(&renamed).unwrap(), &icon));
+        let moved = StackMember {
+            launch_path: Some(r"C:\Apps\notes-new.exe".into()),
+            ..member
+        };
+        assert!(cache.get(&moved).is_none());
+    }
+
     fn settings(json: &str) -> Settings {
         let dir = std::env::temp_dir().join(format!(
             "winbar-stacks-{}-{}",
@@ -1845,7 +2087,7 @@ mod tests {
                     launch_path: None,
                 }),
                 label: format!("App {index}"),
-                icon: core::ptr::null_mut(),
+                icon: None,
                 running: false,
                 recent: false,
             })
@@ -1920,7 +2162,7 @@ mod tests {
                     launch_path: None,
                 }),
                 label: format!("App {index}"),
-                icon: core::ptr::null_mut(),
+                icon: None,
                 running: false,
                 recent: false,
             })
@@ -2009,7 +2251,7 @@ mod tests {
             .map(|index| Tile {
                 target: Target::Folder(format!("folder-{index}")),
                 label: format!("Folder {index}"),
-                icon: core::ptr::null_mut(),
+                icon: None,
                 running: false,
                 recent: false,
             })

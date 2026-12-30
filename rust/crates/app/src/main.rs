@@ -1558,6 +1558,9 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
             }
         }
         engine::WM_INJECTED => refresh(shell, false),
+        stacks::WM_STACK_ICONS => {
+            ENGINE.with_borrow_mut(|e| e.as_mut().map(Engine::popup_icons_ready));
+        }
         media::WM_MEDIA => poll_overlays(shell),
         gfx::WM_SURFACE_MOUSE => {
             let followup =

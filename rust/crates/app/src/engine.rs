@@ -15,7 +15,7 @@ use crate::hider::ProgramHider;
 use crate::media::Media;
 use crate::settings::{self, MonitorLayout, Settings, StackMember, Store};
 use crate::stack_icons;
-use crate::stacks::{self, Click, Owner, Popup, PreviewPopup};
+use crate::stacks::{self, Click, IconCache, Owner, Popup, PreviewPopup};
 use crate::win::{self, Rect, Screen, Taskbar};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -100,6 +100,7 @@ pub struct Engine {
     pub media: Media,
     /// The open app folder or folder shelf.
     pub popup: Option<Popup>,
+    stack_icons_popup: IconCache,
     preview: Option<PreviewPopup>,
     /// Window pair undo state.
     pub pairing: crate::workspace::Pairing,
@@ -231,6 +232,7 @@ impl Engine {
             capsule: Capsule::default(),
             media: Media::default(),
             popup: None,
+            stack_icons_popup: IconCache::default(),
             preview: None,
             pairing: Default::default(),
             active_scene: None,
@@ -1036,6 +1038,15 @@ impl Engine {
         folder || preview
     }
 
+    /// A shell icon worker finished. The popup may have closed or switched folders since then.
+    pub fn popup_icons_ready(&mut self) {
+        if self.stack_icons_popup.complete()
+            && let Some(popup) = self.popup.as_mut()
+        {
+            popup.update_icons(&self.stack_icons_popup);
+        }
+    }
+
     /// `OnStackPreviewHover`: the helper reports the pointer on or off a folder tile.
     pub fn stack_hover(&mut self, bar: HWND, slot: u32, entered: bool, clicked: bool) {
         let slot = slot as usize;
@@ -1099,7 +1110,16 @@ impl Engine {
         }
         let anchor = stacks::hover_anchor(visible, pointer.0);
         let empty = empty_folder_text(s);
-        self.popup = Popup::open_stack(s, group, slot, bar as isize, anchor, false, empty);
+        self.popup = Popup::open_stack(
+            s,
+            group,
+            &mut self.stack_icons_popup,
+            slot,
+            bar as isize,
+            anchor,
+            false,
+            empty,
+        );
     }
 
     /// Ctrl+Alt+F1-F12 (`OpenStackByShortcut`): toggles the folder with that key on the primary bar.
@@ -1130,6 +1150,7 @@ impl Engine {
         self.popup = Popup::open_stack(
             s,
             group,
+            &mut self.stack_icons_popup,
             slot,
             bar.handle as isize,
             stacks::center_anchor(bar.bounds),
