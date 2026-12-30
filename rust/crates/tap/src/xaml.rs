@@ -50,6 +50,8 @@ const HOLM_CORE_HEIGHT: f64 = 52.0;
 const HOLM_CORE_RADIUS: f64 = 20.0;
 const HOLM_TRAY_HEIGHT: f64 = 44.0;
 const HOLM_TRAY_RADIUS: f64 = 18.0;
+const HOLM_TRAY_PARTS: u32 =
+    proto::TRAY_CLOCK | proto::TRAY_QUICK_SETTINGS | proto::TRAY_ICONS | proto::TRAY_LANGUAGE;
 
 /// Tray parts by XAML type and name (Windows 11 24H2+ tree). `bit` is the `proto::MSG_TRAY` mask bit.
 const PARTS: [(&str, &str, u32); 6] = [
@@ -737,6 +739,104 @@ fn span_in_background(element: &UIElement, surface: &UIElement) -> Option<Span> 
     })
 }
 
+fn screen_bounds(element: &UIElement) -> Option<Rect> {
+    if element.Visibility().ok()? != VISIBLE {
+        return None;
+    }
+    let peer = FrameworkElementAutomationPeer::CreatePeerForElement(element).ok()?;
+    let bounds = peer.GetBoundingRectangle().ok()?;
+    usable(&bounds).then_some(bounds)
+}
+
+/// Windows UI Automation and HWND bounds use screen pixels; the background Grid uses DIPs.
+/// The Grid's own screen bounds provide both its origin and DPI scale, including when Explorer
+/// insets the taskbar background on a secondary display.
+fn screen_span_to_surface(span: Span, surface: Span, width: f64) -> Option<Span> {
+    if !span.left.is_finite()
+        || !span.right.is_finite()
+        || !surface.left.is_finite()
+        || !surface.right.is_finite()
+        || !width.is_finite()
+        || span.width() <= 0.0
+        || surface.width() < 200.0
+        || width < 200.0
+    {
+        return None;
+    }
+    let scale = width / surface.width();
+    let result = Span {
+        left: (span.left - surface.left) * scale,
+        right: (span.right - surface.left) * scale,
+    };
+    (result.left >= -2.0 && result.right <= width + 2.0 && result.width() >= 8.0).then_some(result)
+}
+
+fn span_from_screen(bounds: Rect, surface: Rect, width: f64) -> Option<Span> {
+    if !usable(&bounds) || !usable(&surface) {
+        return None;
+    }
+    // Reject a similarly placed control on a monitor above or below this taskbar.
+    let center_y = f64::from(bounds.y + bounds.height / 2.0);
+    let top = f64::from(surface.y);
+    let bottom = f64::from(surface.y + surface.height);
+    if center_y < top - 12.0 || center_y > bottom + 12.0 {
+        return None;
+    }
+    screen_span_to_surface(
+        Span {
+            left: f64::from(bounds.x),
+            right: f64::from(bounds.x + bounds.width),
+        },
+        Span {
+            left: f64::from(surface.x),
+            right: f64::from(surface.x + surface.width),
+        },
+        width,
+    )
+}
+
+fn native_part_span(bar: HWND, class: &str, surface: Rect, width: f64) -> Option<Span> {
+    let class = wide(class);
+    let child = unsafe {
+        FindWindowExW(
+            bar,
+            core::ptr::null_mut(),
+            PCWSTR(class.as_ptr()),
+            PCWSTR::null(),
+        )
+    };
+    if child.is_null() {
+        return None;
+    }
+    let mut bounds = RECT::default();
+    if !unsafe { GetWindowRect(child, &mut bounds) }.as_bool() {
+        return None;
+    }
+    span_from_screen(
+        Rect {
+            x: bounds.left as f32,
+            y: bounds.top as f32,
+            width: (bounds.right - bounds.left) as f32,
+            height: (bounds.bottom - bounds.top) as f32,
+        },
+        surface,
+        width,
+    )
+}
+
+fn holm_bar(root: usize, background: &UIElement) -> Option<HWND> {
+    let mapped = lock(&STATE).owner(root);
+    if mapped > 0 && is_taskbar(mapped as HWND) {
+        return Some(mapped as HWND);
+    }
+    let peer_owner = owner_from_element(background);
+    if peer_owner > 0 && is_taskbar(peer_owner as HWND) {
+        return Some(peer_owner as HWND);
+    }
+    let bars = taskbars();
+    bars.first().copied().filter(|_| bars.len() == 1)
+}
+
 /// Expand from native app buttons into immediately adjacent Start/Search/Task View controls.
 /// Distant widgets and other taskbar clusters remain outside the central island.
 fn app_cluster(parts: &[(Span, bool)], width: f64) -> Option<Span> {
@@ -783,6 +883,52 @@ fn padded_span(span: Span, padding: f64, minimum: f64, width: f64) -> Option<Spa
     })
 }
 
+fn holm_islands(
+    width: f64,
+    height: f64,
+    app_content: Span,
+    tray_content: Option<Span>,
+) -> Option<HolmLayout> {
+    let mut core = padded_span(app_content, 16.0, 150.0, width)?;
+    let mut tray = tray_content.and_then(|span| padded_span(span, 12.0, 44.0, width));
+    if let (Some(raw_tray), Some(right)) = (tray_content, tray.as_mut()) {
+        // The black shoulders extend ten DIPs into the gap on each side. If the controls
+        // themselves have room, trim only decorative padding before merging the islands.
+        let minimum_gap = HOLM_SHOULDER * 2.0 + 8.0;
+        if raw_tray.left - app_content.right >= minimum_gap {
+            let middle = (app_content.right + raw_tray.left) / 2.0;
+            core.right = core.right.min(middle - minimum_gap / 2.0);
+            right.left = right.left.max(middle + minimum_gap / 2.0);
+        } else if right.left < core.right + HOLM_SHOULDER * 2.0 {
+            // Truly crowded native controls get a single backing surface, not clipped icons.
+            core = core.union(*right);
+            tray = None;
+        }
+    }
+    Some(HolmLayout {
+        width,
+        height,
+        core,
+        tray,
+    })
+}
+
+fn tray_content_or_frame(
+    visible_controls: Option<Span>,
+    frame: Option<Span>,
+    app_content: Span,
+    width: f64,
+) -> Option<Span> {
+    visible_controls.or_else(|| {
+        // The frame can start in a long empty spacer. It is a safe estimate only when it
+        // already stands apart from the measured app controls.
+        frame.filter(|span| {
+            span.width() <= width * 0.6
+                && span.left - app_content.right >= HOLM_SHOULDER * 2.0 + 8.0
+        })
+    })
+}
+
 fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
     // Measure against the exact Grid that owns our Canvas, not BackgroundFill. Explorer may
     // inset or transform the rectangle independently of its container.
@@ -799,31 +945,23 @@ fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
     {
         return None;
     }
-    let (parts, pinned, tray_items) = {
+    let (parts, pinned, tray_items, config) = {
         let state = lock(&STATE);
         (
-            state
-                .dock_parts
-                .iter()
-                .filter(|part| part.root == root)
-                .cloned()
-                .collect::<Vec<_>>(),
-            state
-                .pinned
-                .iter()
-                .filter(|item| item.root == root)
-                .cloned()
-                .collect::<Vec<_>>(),
+            state.dock_parts.clone(),
+            state.pinned.clone(),
             state
                 .items
                 .iter()
-                .filter(|item| item.root == root && item.bit != 0)
+                .filter(|item| item.bit != 0)
                 .cloned()
                 .collect::<Vec<_>>(),
+            state.config(root),
         )
     };
     let mut measured = parts
         .iter()
+        .filter(|part| part.root == root)
         .filter_map(|part| {
             let element = part.element.get()?;
             let span = span_in_background(&element, &surface)?;
@@ -832,39 +970,97 @@ fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
         })
         .collect::<Vec<_>>();
     if !measured.iter().any(|(_, app)| *app) {
-        measured.extend(pinned.iter().filter_map(|item| {
-            let button = item.button.get()?.cast::<UIElement>().ok()?;
-            let span = span_in_background(&button, &surface)?;
-            (span.left >= -2.0 && span.right <= width + 2.0 && span.width() <= width * 0.8)
-                .then_some((span, true))
-        }));
+        measured.extend(
+            pinned
+                .iter()
+                .filter(|item| item.root == root)
+                .filter_map(|item| {
+                    let button = item.button.get()?.cast::<UIElement>().ok()?;
+                    let span = span_in_background(&button, &surface)?;
+                    (span.left >= -2.0 && span.right <= width + 2.0 && span.width() <= width * 0.8)
+                        .then_some((span, true))
+                }),
+        );
     }
-    let mut core = padded_span(app_cluster(&measured, width)?, 16.0, 150.0, width)?;
+    let tray_available = config.tray_mask & proto::TRAY_ALL == 0
+        && config.tray_mask & HOLM_TRAY_PARTS != HOLM_TRAY_PARTS;
     let measured_tray = |full_frame: bool| {
+        if !tray_available {
+            return None;
+        }
         tray_items
             .iter()
-            .filter(|item| (item.bit == proto::TRAY_ALL) == full_frame)
+            .filter(|item| {
+                item.root == root
+                    && (item.bit == proto::TRAY_ALL) == full_frame
+                    && config.tray_mask & item.bit == 0
+            })
             .filter_map(|item| item.element.get())
             .filter_map(|element| span_in_background(&element, &surface))
             .filter(|span| span.left > width * 0.45 && span.right <= width + 2.0)
             .reduce(Span::union)
     };
-    let mut tray = measured_tray(true)
-        .or_else(|| measured_tray(false))
-        .and_then(|span| padded_span(span, 12.0, 44.0, width));
-    if let Some(right) = tray
-        && right.left < core.right + HOLM_SHOULDER * 2.0
+    // The full SystemTrayFrame can include a wide empty leading column. The individual visible
+    // controls define the island; consult native geometry only if Explorer does not expose them
+    // in the same XAML root as BackgroundFill.
+    let mut tray_content = measured_tray(false);
+    let surface_screen = if !measured.iter().any(|(_, app)| *app) || tray_content.is_none() {
+        screen_bounds(&surface).or_else(|| screen_bounds(background))
+    } else {
+        None
+    };
+    if !measured.iter().any(|(_, app)| *app)
+        && let Some(screen) = surface_screen
     {
-        // On a crowded taskbar one merged island keeps every visible native control backed.
-        core = core.union(right);
-        tray = None;
+        measured.extend(parts.iter().filter_map(|part| {
+            let element = part.element.get()?;
+            let bounds = screen_bounds(&element)?;
+            let span = span_from_screen(bounds, screen, width)?;
+            (span.width() <= width * 0.8).then_some((span, part.app))
+        }));
+        if !measured.iter().any(|(_, app)| *app) {
+            measured.extend(pinned.iter().filter_map(|item| {
+                let button = item.button.get()?.cast::<UIElement>().ok()?;
+                let bounds = screen_bounds(&button)?;
+                let span = span_from_screen(bounds, screen, width)?;
+                (span.width() <= width * 0.8).then_some((span, true))
+            }));
+        }
     }
-    Some(HolmLayout {
-        width,
-        height,
-        core,
-        tray,
-    })
+    if tray_available
+        && tray_content.is_none()
+        && let Some(screen) = surface_screen
+    {
+        tray_content = tray_items
+            .iter()
+            .filter(|item| item.bit != proto::TRAY_ALL && config.tray_mask & item.bit == 0)
+            .filter_map(|item| item.element.get())
+            .filter_map(|element| screen_bounds(&element))
+            .filter_map(|bounds| span_from_screen(bounds, screen, width))
+            .filter(|span| span.left > width * 0.45 && span.width() <= width * 0.6)
+            .reduce(Span::union);
+    }
+    if (!measured.iter().any(|(_, app)| *app) || tray_content.is_none())
+        && let Some(screen) = surface_screen
+        && let Some(bar) = holm_bar(root, background)
+    {
+        if !measured.iter().any(|(_, app)| *app)
+            && let Some(task_list) = native_part_span(bar, "MSTaskSwWClass", screen, width)
+            && task_list.width() <= width * 0.8
+        {
+            measured.push((task_list, true));
+            if let Some(start) = native_part_span(bar, "Start", screen, width) {
+                measured.push((start, false));
+            }
+        }
+        if tray_available && tray_content.is_none() {
+            tray_content = native_part_span(bar, "TrayNotifyWnd", screen, width)
+                .filter(|span| span.left > width * 0.45 && span.width() <= width * 0.6);
+        }
+    }
+    let app_content = app_cluster(&measured, width)?;
+    tray_content = tray_content_or_frame(tray_content, measured_tray(true), app_content, width);
+    holm_islands(width, height, app_content, tray_content)
 }
 
 fn create_holm(background: &UIElement) -> windows_core::Result<HolmUi> {
@@ -1096,10 +1292,10 @@ fn apply_item_ui(
     } else {
         false
     };
-    let holm_fallback = holm_requested && !holm_installed;
     let custom_fill = config.hide_background
         && item.background_fill
-        && (holm_fallback || (!holm_requested && (2..=4).contains(&config.accent_state)));
+        && !holm_requested
+        && (2..=4).contains(&config.accent_state);
     if item.background_fill {
         let shape = element.cast::<Shape>()?;
         let current = shape.Fill().ok();
@@ -1108,14 +1304,10 @@ fn apply_item_ui(
             if !ours {
                 ui.original_fill = current.clone();
             }
-            let color = if holm_fallback {
-                0xFF00_0000
-            } else {
-                config.accent_color
-            };
+            let color = config.accent_color;
             let tint = tint(color);
             let opacity = f64::from((color >> 24) as u8) / 255.0;
-            if !holm_fallback && (config.accent_state == 3 || config.accent_state == 4) {
+            if config.accent_state == 3 || config.accent_state == 4 {
                 let existing = ui
                     .applied_fill
                     .as_ref()
@@ -1169,11 +1361,7 @@ fn apply_item_ui(
                 }
             }
             ui.applied_color = color;
-            ui.applied_state = if holm_fallback {
-                2
-            } else {
-                config.accent_state
-            };
+            ui.applied_state = config.accent_state;
             if current != ui.applied_fill {
                 shape.SetFill(ui.applied_fill.as_ref())?;
             }
@@ -3725,6 +3913,95 @@ pub(crate) fn restore_all() {
 #[cfg(test)]
 mod holm_tests {
     use super::*;
+
+    #[test]
+    fn screen_coordinates_use_the_grids_own_origin_and_dpi_scale() {
+        // 150% display scaling, with Explorer's background Grid inset from the taskbar HWND.
+        assert_eq!(
+            screen_span_to_surface(
+                Span {
+                    left: 450.0,
+                    right: 1350.0,
+                },
+                Span {
+                    left: 300.0,
+                    right: 1920.0,
+                },
+                1080.0,
+            ),
+            Some(Span {
+                left: 100.0,
+                right: 700.0,
+            })
+        );
+    }
+
+    #[test]
+    fn visible_tray_controls_beat_a_frame_with_empty_leading_space() {
+        let app = Span {
+            left: 1000.0,
+            right: 1410.0,
+        };
+        let leaves = Span {
+            left: 1510.0,
+            right: 1900.0,
+        };
+        let frame = Span {
+            left: 1420.0,
+            right: 1920.0,
+        };
+        assert_eq!(
+            tray_content_or_frame(Some(leaves), Some(frame), app, 1920.0),
+            Some(leaves)
+        );
+        assert_eq!(tray_content_or_frame(None, Some(frame), app, 1920.0), None);
+        assert!(
+            holm_islands(1920.0, 52.0, app, Some(leaves))
+                .is_some_and(|layout| layout.tray.is_some())
+        );
+    }
+
+    #[test]
+    fn decorative_padding_shrinks_before_a_real_gap_is_merged() {
+        let separated = holm_islands(
+            1000.0,
+            52.0,
+            Span {
+                left: 500.0,
+                right: 600.0,
+            },
+            Some(Span {
+                left: 640.0,
+                right: 850.0,
+            }),
+        );
+        assert_eq!(
+            separated.and_then(|layout| layout.tray.map(|tray| (layout.core, tray))),
+            Some((
+                Span {
+                    left: 484.0,
+                    right: 606.0
+                },
+                Span {
+                    left: 634.0,
+                    right: 862.0
+                },
+            ))
+        );
+        let crowded = holm_islands(
+            1000.0,
+            52.0,
+            Span {
+                left: 500.0,
+                right: 600.0,
+            },
+            Some(Span {
+                left: 615.0,
+                right: 800.0,
+            }),
+        );
+        assert!(crowded.is_some_and(|layout| layout.tray.is_none()));
+    }
 
     #[test]
     fn central_island_includes_adjacent_start_but_not_distant_widgets() {
