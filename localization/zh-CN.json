@@ -381,5 +381,10 @@
   "The download is unexpectedly large.": "下载文件异常地大。",
   "The downloaded file is not the expected version.": "下载文件不是预期的版本。",
   "The app is running. Quit it and try again.": "该应用正在运行。请退出后重试。",
-  "The app could not be moved into place.": "无法将该应用移动到安装位置。"
+  "The app could not be moved into place.": "无法将该应用移动到安装位置。",
+  "No install directory is available.": "找不到可用的安装目录。",
+  "Holm package has invalid or unsafe files.": "Holm 安装包包含无效或不安全的文件。",
+  "Holm package could not be unpacked.": "无法解压 Holm 安装包。",
+  "Holm installed. Launch requested. If it stays hidden, check Windows Security.": "Holm 已安装，启动请求已发送。如果未显示，请检查 Windows 安全中心。",
+  "Spotlite installed. Launch requested. If it stays hidden, check Windows Security.": "Spotlite 已安装，启动请求已发送。如果未显示，请检查 Windows 安全中心。"
 }

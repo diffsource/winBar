@@ -15,10 +15,12 @@ use windows_core::{Interface, PCWSTR};
 pub struct Companion {
     /// Index into `ALL`, sent as lParam of `WM_COMPANION`.
     pub index: usize,
-    /// Display name, install folder, Start menu shortcut and `<name>.exe` release asset.
+    /// Display name, install folder, Start menu shortcut and installed `<name>.exe`.
     pub name: &'static str,
     /// Windows FileVersionInfo.ProductName of the expected release binary.
     expected_product: &'static str,
+    /// Exact release asset to verify; Holm ships its binary and notices together.
+    release_asset: &'static str,
     pub repository: &'static str,
     api: &'static str,
     /// Lowercase path every download URL must start with.
@@ -31,6 +33,7 @@ pub static HOLM: Companion = Companion {
     index: 0,
     name: "Holm",
     expected_product: "Holm Local",
+    release_asset: "Holm-win-x64.zip",
     repository: "https://github.com/mschr703/Holm",
     api: "https://api.github.com/repos/mschr703/Holm/releases/latest",
     download_prefix: "/mschr703/holm/releases/download/",
@@ -41,6 +44,7 @@ pub static SPOTLITE: Companion = Companion {
     index: 1,
     name: "Spotlite",
     expected_product: "Spotlite",
+    release_asset: "Spotlite.exe",
     repository: "https://github.com/diffsource/spotlite",
     api: "https://api.github.com/repos/diffsource/spotlite/releases/latest",
     download_prefix: "/diffsource/spotlite/releases/download/",
@@ -83,9 +87,16 @@ static SLOTS: [Slot; 2] = [const {
 }; 2];
 
 impl Companion {
-    fn trusted_download(&self, url: &str) -> bool {
+    fn trusted_download(&self, url: &str, tag: &str) -> bool {
         net::split_https(url).is_some_and(|(host, path)| {
-            host == "github.com" && path.to_ascii_lowercase().starts_with(self.download_prefix)
+            host == "github.com"
+                && path.to_ascii_lowercase()
+                    == format!(
+                        "{}{}/{}",
+                        self.download_prefix,
+                        tag.to_ascii_lowercase(),
+                        self.release_asset.to_ascii_lowercase()
+                    )
         })
     }
 
@@ -95,6 +106,10 @@ impl Companion {
 
     fn asset(&self) -> String {
         format!("{}.exe", self.name)
+    }
+
+    pub fn release_asset(&self) -> &'static str {
+        self.release_asset
     }
 
     pub fn status(&self, lang: Language) -> String {
@@ -276,19 +291,19 @@ impl Companion {
         {
             return Err("The latest release is not a stable release.".into());
         }
-        let wanted = self.asset();
+        let wanted = self.release_asset();
         let asset = release["assets"]
             .as_array()
             .and_then(|a| {
                 a.iter()
-                    .find(|a| a["name"].as_str() == Some(wanted.as_str()))
+                    .find(|a| a["name"].as_str() == Some(wanted))
             })
             .ok_or("The release has no Windows download.")?;
         let url = asset["browser_download_url"]
             .as_str()
             .unwrap_or_default()
             .to_string();
-        let trusted = self.trusted_download(&url);
+        let trusted = self.trusted_download(&url, tag);
         let digest = asset["digest"].as_str().and_then(net::parse_digest);
         let (true, Some(sha256)) = (trusted, digest) else {
             return Err("The download cannot be verified.".into());
@@ -326,67 +341,99 @@ impl Companion {
     }
 
     fn download(&self, release: &Release, lang: Language) -> Result<(), String> {
+        if self.index == HOLM.index {
+            self.download_holm_package(release, lang)
+        } else {
+            self.download_executable(release, lang)
+        }
+    }
+
+    fn download_verified(
+        &self,
+        release: &Release,
+        lang: Language,
+        temp: &std::path::Path,
+    ) -> Result<(), String> {
         use std::io::Write;
         let name = self.name;
+        let mut file = std::fs::File::create_new(temp).map_err(|e| e.to_string())?;
+        let mut hash = net::Sha256::new().ok_or("SHA-256 is not available.")?;
+        let mut total = 0u64;
+        let mut last = -2i64;
+        net::get(&release.url, "application/octet-stream", |part, length| {
+            let expected = length.or(release.size);
+            total = total
+                .checked_add(part.len() as u64)
+                .ok_or("The download is unexpectedly large.")?;
+            if expected.unwrap_or(0) > MAX_DOWNLOAD || total > MAX_DOWNLOAD {
+                return Err("The download is unexpectedly large.".into());
+            }
+            if !hash.update(part) {
+                return Err("SHA-256 failed.".into());
+            }
+            file.write_all(part).map_err(|e| e.to_string())?;
+            let percent = expected
+                .filter(|&e| e > 0)
+                .map_or(-1, |e| (total * 100 / e).min(100) as i64);
+            if percent != last {
+                last = percent;
+                self.set_status(
+                    lang,
+                    if percent < 0 {
+                        crate::pages::text_dynamic(
+                            lang,
+                            &format!("Downloading {name}…"),
+                            &format!("Lade {name}…"),
+                            &format!("Lad {name}…"),
+                            &format!("正在下载 {name}……"),
+                        )
+                    } else {
+                        crate::pages::text_dynamic(
+                            lang,
+                            &format!("Downloading {name}… {percent} %"),
+                            &format!("Lade {name}… {percent} %"),
+                            &format!("Lad {name}… {percent} %"),
+                            &format!("正在下载 {name}… {percent}%"),
+                        )
+                );
+            }
+            Ok(())
+        })?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        let actual = hash.finish().ok_or("SHA-256 failed.")?;
+        if net::same_hash(&actual, &release.sha256) {
+            Ok(())
+        } else {
+            Err("The download does not match GitHub's checksum.".into())
+        }
+    }
+
+    fn verify_executable(
+        &self,
+        exe: &std::path::Path,
+        version: (u32, u32, u32),
+    ) -> Result<(), String> {
+        if net::product_name(exe).as_deref() == Some(self.expected_product)
+            && net::file_version(exe) == Some([version.0, version.1, version.2, 0])
+        {
+            Ok(())
+        } else {
+            Err("The downloaded file is not the expected version.".into())
+        }
+    }
+
+    fn download_executable(&self, release: &Release, lang: Language) -> Result<(), String> {
         let directory = self.install_directory();
         std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
         let temp = directory.join(format!(
-            "{name}.{}.download",
+            "{}.{}.download",
+            self.name,
             crate::settings::guid_key(&crate::settings::new_guid())
         ));
         let result = (|| {
-            let mut file = std::fs::File::create_new(&temp).map_err(|e| e.to_string())?;
-            let mut hash = net::Sha256::new().ok_or("SHA-256 is not available.")?;
-            let mut total = 0u64;
-            let mut last = -2i64;
-            net::get(&release.url, "application/octet-stream", |part, length| {
-                let expected = length.or(release.size);
-                total += part.len() as u64;
-                if expected.unwrap_or(0) > MAX_DOWNLOAD || total > MAX_DOWNLOAD {
-                    return Err("The download is unexpectedly large.".into());
-                }
-                hash.update(part);
-                file.write_all(part).map_err(|e| e.to_string())?;
-                let percent = expected
-                    .filter(|&e| e > 0)
-                    .map_or(-1, |e| (total * 100 / e).min(100) as i64);
-                if percent != last {
-                    last = percent;
-                    self.set_status(
-                        lang,
-                        if percent < 0 {
-                            crate::pages::text_dynamic(
-                                lang,
-                                &format!("Downloading {name}…"),
-                                &format!("Lade {name}…"),
-                                &format!("Lad {name}…"),
-                                &format!("正在下载 {name}……"),
-                            )
-                        } else {
-                            crate::pages::text_dynamic(
-                                lang,
-                                &format!("Downloading {name}… {percent} %"),
-                                &format!("Lade {name}… {percent} %"),
-                                &format!("Lad {name}… {percent} %"),
-                                &format!("正在下载 {name}… {percent}%"),
-                            )
-                        },
-                    );
-                }
-                Ok(())
-            })?;
-            drop(file);
-            let actual = hash.finish().ok_or("SHA-256 failed.")?;
-            if !net::same_hash(&actual, &release.sha256) {
-                return Err("The download does not match GitHub's checksum.".to_string());
-            }
-            // A release binary must carry the expected product and FileVersion x.y.z.0.
-            let v = release.version;
-            if net::product_name(&temp).as_deref() != Some(self.expected_product)
-                || net::file_version(&temp) != Some([v.0, v.1, v.2, 0])
-            {
-                return Err("The downloaded file is not the expected version.".to_string());
-            }
+            self.download_verified(release, lang, &temp)?;
+            self.verify_executable(&temp, release.version)?;
             if std::fs::rename(&temp, self.exe_path()).is_err() {
                 return Err(if self.installed_running() {
                     "The app is running. Quit it and try again.".to_string()
@@ -398,6 +445,47 @@ impl Companion {
             Ok(())
         })();
         let _ = std::fs::remove_file(&temp);
+        result
+    }
+
+    fn download_holm_package(&self, release: &Release, lang: Language) -> Result<(), String> {
+        let directory = self.install_directory();
+        let parent = directory.parent().ok_or("No install directory is available.")?;
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let token = crate::settings::guid_key(&crate::settings::new_guid());
+        let stage = parent.join(format!(".Holm-{token}.staging"));
+        let previous = parent.join(format!(".Holm-{token}.previous"));
+        std::fs::create_dir(&stage).map_err(|e| e.to_string())?;
+        let zip = stage.join("package.zip");
+        let content = stage.join("content");
+        let result = (|| {
+            self.download_verified(release, lang, &zip)?;
+            crate::holm_package::unpack(&zip, &content)?;
+            self.verify_executable(&content.join(self.asset()), release.version)?;
+            if self.installed_running() {
+                return Err("The app is running. Quit it and try again.".into());
+            }
+            let had_previous = directory.exists();
+            if had_previous {
+                std::fs::rename(&directory, &previous)
+                    .map_err(|_| "The app could not be moved into place.")?;
+            }
+            if std::fs::rename(&content, &directory).is_err() {
+                if had_previous && std::fs::rename(&previous, &directory).is_err() {
+                    return Err(format!(
+                        "The previous Holm installation is still at {}.",
+                        previous.display()
+                    ));
+                }
+                return Err("The app could not be moved into place.".into());
+            }
+            self.mark_as_downloaded(&release.url);
+            if had_previous {
+                let _ = std::fs::remove_dir_all(&previous);
+            }
+            Ok(())
+        })();
+        let _ = std::fs::remove_dir_all(&stage);
         result
     }
 
@@ -467,15 +555,28 @@ mod tests {
             assert!(app.api.ends_with(&format!("/repos{repo}/releases/latest")));
         }
         assert!(HOLM.trusted_download(
-            "https://github.com/mschr703/Holm/releases/download/v2.10.2/Holm.exe"
+            "https://github.com/mschr703/Holm/releases/download/v2.10.2/Holm-win-x64.zip",
+            "v2.10.2"
         ));
         assert!(!HOLM.trusted_download(
-            "https://github.com/ademerci/Holm/releases/download/v2.10.2/Holm.exe"
+            "https://github.com/ademerci/Holm/releases/download/v2.10.2/Holm-win-x64.zip",
+            "v2.10.2"
         ));
         assert!(!HOLM.trusted_download(
-            "https://github.com/diffsource/spotlite/releases/download/v0.2.0/Spotlite.exe"
+            "https://github.com/diffsource/spotlite/releases/download/v0.2.0/Spotlite.exe",
+            "v0.2.0"
+        ));
+        assert!(!HOLM.trusted_download(
+            "https://github.com/mschr703/Holm/releases/download/v2.10.1/Holm-win-x64.zip",
+            "v2.10.2"
+        ));
+        assert!(!HOLM.trusted_download(
+            "https://github.com/mschr703/Holm/releases/download/v2.10.2/Holm.exe",
+            "v2.10.2"
         ));
         assert_eq!(HOLM.expected_product, "Holm Local");
+        assert_eq!(HOLM.release_asset(), "Holm-win-x64.zip");
+        assert_eq!(SPOTLITE.release_asset(), "Spotlite.exe");
         assert!(!HOLM.self_updating);
     }
 

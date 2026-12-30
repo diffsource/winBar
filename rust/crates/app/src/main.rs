@@ -22,6 +22,7 @@ mod cycle;
 mod engine;
 mod gfx;
 mod hider;
+mod holm_package;
 mod media;
 mod net;
 mod pages;

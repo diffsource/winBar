@@ -14,6 +14,12 @@ pub fn text(english: &str) -> &str {
 
 /// Keep unknown Windows errors verbatim so a user can still report the diagnostic.
 pub fn error(english: &str) -> String {
+    if let Some(path) = english
+        .strip_prefix("The previous Holm installation is still at ")
+        .and_then(|path| path.strip_suffix('.'))
+    {
+        return format!("之前的 Holm 安装仍保留在 {path}。请从该位置手动恢复。");
+    }
     let translated = text(english);
     if translated == english {
         format!("系统错误（{english}）")

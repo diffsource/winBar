@@ -2971,9 +2971,10 @@ pub fn confirm_companion(
         .size
         .map(|bytes| format!(" ({:.0} MB)", bytes as f64 / 1_048_576.0))
         .unwrap_or_default();
-    let (name, label, url, dir) = (
+    let (name, label, asset, url, dir) = (
         app.name,
         release.label(),
+        app.release_asset(),
         app.repository,
         app.install_directory().display().to_string(),
     );
@@ -3004,16 +3005,16 @@ pub fn confirm_companion(
     let question = text_dynamic(
         lang,
         &format!(
-            "Install {name} {label}{size}?\n\n{origin_en} winBar downloads {name}.exe from {url}, checks it against GitHub's SHA-256 checksum, installs it to\n{dir}\nand starts it.{after_en}"
+            "Install {name} {label}{size}?\n\n{origin_en} winBar downloads {asset} from {url}, checks it against GitHub's SHA-256 checksum, installs it to\n{dir}\nand starts it.{after_en}"
         ),
         &format!(
-            "{name} {label}{size} installieren?\n\n{origin_de} winBar lädt {name}.exe von {url}, prüft die Datei mit der SHA-256-Prüfsumme von GitHub, installiert sie nach\n{dir}\nund startet sie.{after_de}"
+            "{name} {label}{size} installieren?\n\n{origin_de} winBar lädt {asset} von {url}, prüft die Datei mit der SHA-256-Prüfsumme von GitHub, installiert sie nach\n{dir}\nund startet sie.{after_de}"
         ),
         &format!(
-            "{name} {label}{size} installiere?\n\n{origin_ch} winBar ladet {name}.exe vo {url}, prüeft d Datei mit de SHA-256-Prüefsumme vo GitHub, installiert sie nach\n{dir}\nund startet sie.{after_ch}"
+            "{name} {label}{size} installiere?\n\n{origin_ch} winBar ladet {asset} vo {url}, prüeft d Datei mit de SHA-256-Prüefsumme vo GitHub, installiert sie nach\n{dir}\nund startet sie.{after_ch}"
         ),
         &format!(
-            "安装 {name} {label}{size}？\n\n{origin_zh}winBar 将从 {url} 下载 {name}.exe，使用 GitHub 提供的 SHA-256 校验值验证文件，安装到\n{dir}\n并启动。{after_zh}"
+            "安装 {name} {label}{size}？\n\n{origin_zh}winBar 将从 {url} 下载 {asset}，使用 GitHub 提供的 SHA-256 校验值验证文件，安装到\n{dir}\n并启动。{after_zh}"
         ),
     );
     if message(&question, 0x1 | 0x20) == 1 {
@@ -3025,22 +3026,45 @@ pub fn confirm_companion(
 }
 
 pub fn companion_installed(app: &'static Companion, lang: Language) {
-    if !(app.is_installed() && app.launch()) {
+    if !app.is_installed() {
+        app.set_status(
+            lang,
+            tr(
+                lang,
+                "The app could not be moved into place.",
+                "Die App konnte nicht am Installationsort abgelegt werden.",
+                "D App het nöd am Installationsort chöne abgleit werde.",
+            ),
+        );
+        return;
+    }
+    if !app.launch() {
+        let name = app.name;
+        app.set_status(
+            lang,
+            text_dynamic(
+                lang,
+                &format!("{name} was installed, but Windows could not start it."),
+                &format!("{name} wurde installiert, konnte von Windows aber nicht gestartet werden."),
+                &format!("{name} isch installiert, aber Windows het s nöd chöne starte."),
+                &format!("{name} 已安装，但 Windows 无法启动它。"),
+            ),
+        );
         return;
     }
     let text = if std::ptr::eq(app, &HOLM) {
         tr(
             lang,
-            "Holm is installed and running. Hover over the notch at the top of the screen to open it.",
-            "Holm ist installiert und läuft. Fahre mit der Maus über die Notch oben am Bildschirm, um sie zu öffnen.",
-            "Holm isch installiert und lauft. Fahr mit de Muus über d Notch obe am Bildschirm, zum sie z öffne.",
+            "Holm installed. Launch requested. If it stays hidden, check Windows Security.",
+            "Holm installiert. Start angefragt. Falls es verborgen bleibt, prüfe Windows-Sicherheit.",
+            "Holm installiert. Start agfragt. Falls es verborgä bliibt, prüef Windows-Sicherheit.",
         )
     } else {
         tr(
             lang,
-            "Spotlite is installed and running. Press Alt+Space to search.",
-            "Spotlite ist installiert und läuft. Drücke Alt+Leertaste, um zu suchen.",
-            "Spotlite isch installiert und lauft. Drück Alt+Leertaste zum sueche.",
+            "Spotlite installed. Launch requested. If it stays hidden, check Windows Security.",
+            "Spotlite installiert. Start angefragt. Falls es verborgen bleibt, prüfe Windows-Sicherheit.",
+            "Spotlite installiert. Start agfragt. Falls es verborgä bliibt, prüef Windows-Sicherheit.",
         )
     };
     app.set_status(lang, text);
