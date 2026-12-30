@@ -46,6 +46,8 @@ const DRAG_SAMPLE_INTERVAL_MS: u64 = 32;
 const MAX_DRAG_ROOT_WATCHES: usize = 16;
 const STACK_DROP_DWELL_MS: u64 = 180;
 const HOLM_SHOULDER: f64 = 10.0;
+const HOLM_MIN_GAP: f64 = HOLM_SHOULDER * 2.0 + 8.0;
+const HOLM_INNER_PAD: f64 = 4.0;
 const HOLM_CORE_HEIGHT: f64 = 52.0;
 const HOLM_CORE_RADIUS: f64 = 20.0;
 const HOLM_TRAY_HEIGHT: f64 = 44.0;
@@ -795,19 +797,54 @@ fn span_from_screen(bounds: Rect, surface: Rect, width: f64) -> Option<Span> {
     )
 }
 
-fn native_part_span(bar: HWND, class: &str, surface: Rect, width: f64) -> Option<Span> {
+fn native_part(bar: HWND, class: &str) -> Option<HWND> {
     let class = wide(class);
-    let child = unsafe {
-        FindWindowExW(
-            bar,
-            core::ptr::null_mut(),
-            PCWSTR(class.as_ptr()),
-            PCWSTR::null(),
-        )
-    };
-    if child.is_null() {
-        return None;
+    let mut parents = vec![bar];
+    let mut visited = 0;
+    // Explorer nests MSTaskSwWClass under ReBarWindow32 and may nest Start in its XAML host.
+    // This bounded search runs only if XAML geometry was unavailable; it never polls Explorer.
+    for _ in 0..3 {
+        let mut next = Vec::new();
+        for parent in parents {
+            let found = unsafe {
+                FindWindowExW(
+                    parent,
+                    core::ptr::null_mut(),
+                    PCWSTR(class.as_ptr()),
+                    PCWSTR::null(),
+                )
+            };
+            if !found.is_null() {
+                return Some(found);
+            }
+            let mut child = core::ptr::null_mut();
+            while visited < 64 {
+                child = unsafe { FindWindowExW(parent, child, PCWSTR::null(), PCWSTR::null()) };
+                if child.is_null() {
+                    break;
+                }
+                let mut actual = [0u16; 64];
+                let length =
+                    unsafe { GetClassNameW(child, windows_core::PWSTR(actual.as_mut_ptr()), 64) };
+                if actual
+                    .iter()
+                    .copied()
+                    .take(length.max(0) as usize)
+                    .eq(class.iter().copied().take_while(|unit| *unit != 0))
+                {
+                    return Some(child);
+                }
+                next.push(child);
+                visited += 1;
+            }
+        }
+        parents = next;
     }
+    None
+}
+
+fn native_part_span(bar: HWND, class: &str, surface: Rect, width: f64) -> Option<Span> {
+    let child = native_part(bar, class)?;
     let mut bounds = RECT::default();
     if !unsafe { GetWindowRect(child, &mut bounds) }.as_bool() {
         return None;
@@ -894,11 +931,10 @@ fn holm_islands(
     if let (Some(raw_tray), Some(right)) = (tray_content, tray.as_mut()) {
         // The black shoulders extend ten DIPs into the gap on each side. If the controls
         // themselves have room, trim only decorative padding before merging the islands.
-        let minimum_gap = HOLM_SHOULDER * 2.0 + 8.0;
-        if raw_tray.left - app_content.right >= minimum_gap {
+        if raw_tray.left - app_content.right >= HOLM_MIN_GAP + HOLM_INNER_PAD * 2.0 {
             let middle = (app_content.right + raw_tray.left) / 2.0;
-            core.right = core.right.min(middle - minimum_gap / 2.0);
-            right.left = right.left.max(middle + minimum_gap / 2.0);
+            core.right = core.right.min(middle - HOLM_MIN_GAP / 2.0);
+            right.left = right.left.max(middle + HOLM_MIN_GAP / 2.0);
         } else if right.left < core.right + HOLM_SHOULDER * 2.0 {
             // Truly crowded native controls get a single backing surface, not clipped icons.
             core = core.union(*right);
@@ -924,7 +960,7 @@ fn tray_content_or_frame(
         // already stands apart from the measured app controls.
         frame.filter(|span| {
             span.width() <= width * 0.6
-                && span.left - app_content.right >= HOLM_SHOULDER * 2.0 + 8.0
+                && span.left - app_content.right >= HOLM_MIN_GAP + HOLM_INNER_PAD * 2.0
         })
     })
 }
@@ -1005,7 +1041,9 @@ fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
     // in the same XAML root as BackgroundFill.
     let mut tray_content = measured_tray(false);
     let surface_screen = if !measured.iter().any(|(_, app)| *app) || tray_content.is_none() {
-        screen_bounds(&surface).or_else(|| screen_bounds(background))
+        // The Fill can be inset or transformed independently of this Grid. Only the exact
+        // Grid's screen bounds can scale HWND/UIA coordinates into its ActualWidth safely.
+        screen_bounds(&surface)
     } else {
         None
     };
@@ -3979,7 +4017,7 @@ mod holm_tests {
             separated.and_then(|layout| layout.tray.map(|tray| (layout.core, tray))),
             Some((
                 Span {
-                    left: 484.0,
+                    left: 475.0,
                     right: 606.0
                 },
                 Span {
@@ -4001,6 +4039,19 @@ mod holm_tests {
             }),
         );
         assert!(crowded.is_some_and(|layout| layout.tray.is_none()));
+        let no_inner_padding = holm_islands(
+            1000.0,
+            52.0,
+            Span {
+                left: 500.0,
+                right: 600.0,
+            },
+            Some(Span {
+                left: 628.0,
+                right: 800.0,
+            }),
+        );
+        assert!(no_inner_padding.is_some_and(|layout| layout.tray.is_none()));
     }
 
     #[test]
