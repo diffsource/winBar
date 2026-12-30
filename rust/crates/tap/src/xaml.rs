@@ -4632,10 +4632,7 @@ mod start_logo_tests {
         };
         assert_eq!(start_logo_color(dark, 0, 3), Some(0xFFFF_FFFF));
         assert_eq!(start_logo_color(light, 0, 1), Some(0xFF24_1C18));
-        assert_eq!(
-            start_logo_color(Config::default(), 0, 3),
-            Some(0xFF24_1C18)
-        );
+        assert_eq!(start_logo_color(Config::default(), 0, 3), Some(0xFF24_1C18));
     }
 
     #[test]
