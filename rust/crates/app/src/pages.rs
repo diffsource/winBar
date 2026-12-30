@@ -857,14 +857,14 @@ impl Page<'_> {
                 )
             }),
         ]);
-        if s.dock_shape == 0 || self.search_mode {
+        if standard {
             rows.extend([
                 Row::Section(self.l("Style and color", "Stil und Farbe", "Stil und Farb")),
                 choice(
                     self.l("Taskbar style", "Taskleisten-Stil", "Taskleischte-Stil"),
                     style_names(lang),
                     s.style as usize,
-                    standard,
+                    true,
                     act(|shell, v| {
                         save(shell, |e| {
                             e.store.set("Style", v.into());
@@ -932,7 +932,7 @@ impl Page<'_> {
                         ((alpha * 100 + 127) / 255) as i32,
                         (0, 100),
                         "%",
-                        tinted && standard,
+                        tinted,
                         act(|shell, percent| {
                             crate::preview_settings(shell, |e| {
                                 let color = opacity_color(e.store.settings.color, percent);
@@ -951,14 +951,13 @@ impl Page<'_> {
                         "Automatische Tönung",
                         "Automatischi Tönig",
                     )),
-                    check_if(
+                    check(
                         self.l(
                             "Adapt to the Windows accent color and light or dark mode",
                             "An Windows-Akzentfarbe und hellen oder dunklen Modus anpassen",
                             "A d Windows-Akzäntfarb und de hälle oder dunkle Modus aapasse",
                         ),
                         s.auto_contrast,
-                        standard,
                         act(|shell, on| {
                             save(shell, |e| {
                                 e.store.set("AutoContrast", (on != 0).into());
@@ -968,14 +967,13 @@ impl Page<'_> {
                             })
                         }),
                     ),
-                    check_if(
+                    check(
                         self.l(
                             "Take a calm tint from the wallpaper of each monitor",
                             "Ruhige Tönung aus dem Hintergrundbild jedes Monitors",
                             "Ruhigi Tönig us em Hintergrundbild vo jedem Monitor",
                         ),
                         s.wallpaper_accent,
-                        standard,
                         act(|shell, on| {
                             save(shell, |e| {
                                 e.store.set("WallpaperAccent", (on != 0).into());
@@ -986,14 +984,13 @@ impl Page<'_> {
                             })
                         }),
                     ),
-                    check_if(
+                    check(
                         self.l(
                             "Take a subtle tint from the active app's icon",
                             "Dezente Tönung aus dem Symbol der aktiven App",
                             "Dezänti Tönig us em Symbol vo de aktive App",
                         ),
                         s.app_accent,
-                        standard,
                         act(|shell, on| {
                             save(shell, |e| {
                                 e.store.set("AppAccent", (on != 0).into());
@@ -1033,14 +1030,13 @@ impl Page<'_> {
                     "Maximierte Fenster",
                     "Maximierti Fänschter",
                 )),
-                check_if(
+                check(
                     self.l(
                         "Use a different style while a window is maximized",
                         "Anderen Stil verwenden, solange ein Fenster maximiert ist",
                         "En andere Stil bruuche, solang es Fänschter maximiert isch",
                     ),
                     s.context_style,
-                    standard,
                     set_flag("ContextStyle"),
                 ),
             ]);
@@ -1053,7 +1049,7 @@ impl Page<'_> {
                     ),
                     style_names(lang),
                     s.maximized_style as usize,
-                    s.context_style && standard,
+                    s.context_style,
                     set("MaximizedStyle"),
                 ));
             }
