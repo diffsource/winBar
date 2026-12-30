@@ -9,16 +9,17 @@ use crate::bindings::Windows::Foundation::Rect;
 use crate::bindings::Windows::System::{DispatcherQueue, DispatcherQueueHandler};
 use crate::bindings::Windows::UI::Color;
 use crate::bindings::Windows::UI::Xaml::Automation::Peers::FrameworkElementAutomationPeer;
-use crate::bindings::Windows::UI::Xaml::Controls::{Border, Grid, Panel};
+use crate::bindings::Windows::UI::Xaml::Controls::{Border, Canvas, Grid, Panel};
 use crate::bindings::Windows::UI::Xaml::Input::{PointerEventHandler, PointerRoutedEventArgs};
 use crate::bindings::Windows::UI::Xaml::Media::{
-    AcrylicBackgroundSource, AcrylicBrush, Brush, IAcrylicBrushFactory, SolidColorBrush,
-    VisualTreeHelper, XamlCompositionBrushBase,
+    AcrylicBackgroundSource, AcrylicBrush, Brush, GeneralTransform, IAcrylicBrushFactory,
+    SolidColorBrush, VisualTreeHelper, XamlCompositionBrushBase,
 };
 use crate::bindings::Windows::UI::Xaml::Shapes::Shape;
 use crate::bindings::Windows::UI::Xaml::{
-    DependencyObject, DependencyPropertyChangedCallback, FrameworkElement, IDependencyObject2,
-    IUIElement10, RoutedEvent, UIElement, Visibility, VisualStateGroup, VisualStateManager,
+    CornerRadius, DependencyObject, DependencyPropertyChangedCallback, FrameworkElement,
+    HorizontalAlignment, IDependencyObject2, IUIElement10, RoutedEvent, UIElement,
+    VerticalAlignment, Visibility, VisualStateGroup, VisualStateManager,
 };
 use crate::bindings::Windows::Win32::{
     FindWindowExW, FindWindowW, GetClassNameW, GetCursorPos, GetTickCount64, GetWindowRect, HWND,
@@ -44,6 +45,11 @@ const LIVE_TARGET_LIMIT: usize = 3;
 const DRAG_SAMPLE_INTERVAL_MS: u64 = 32;
 const MAX_DRAG_ROOT_WATCHES: usize = 16;
 const STACK_DROP_DWELL_MS: u64 = 180;
+const HOLM_SHOULDER: f64 = 10.0;
+const HOLM_CORE_HEIGHT: f64 = 52.0;
+const HOLM_CORE_RADIUS: f64 = 20.0;
+const HOLM_TRAY_HEIGHT: f64 = 44.0;
+const HOLM_TRAY_RADIUS: f64 = 18.0;
 
 /// Tray parts by XAML type and name (Windows 11 24H2+ tree). `bit` is the `proto::MSG_TRAY` mask bit.
 const PARTS: [(&str, &str, u32); 6] = [
@@ -140,6 +146,10 @@ struct State {
     owners: Vec<(usize, isize)>,
     items: Vec<Arc<Item>>,
     pinned: Vec<Arc<Pinned>>,
+    /// Buttons in the central taskbar cluster, including Start and optional Search/Task View.
+    dock_parts: Vec<Arc<DockPart>>,
+    /// 0 native/full-width styles, 1 Holm Classic. This is global across monitor snapshots.
+    dock_shape: u32,
     /// Icon hover motion: 0 off, 1 magnify, 2 lift, 3 quick pop.
     hover_mode: u32,
     wheel_cycle: bool,
@@ -178,6 +188,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     owners: Vec::new(),
     items: Vec::new(),
     pinned: Vec::new(),
+    dock_parts: Vec::new(),
+    dock_shape: 0,
     hover_mode: 0,
     wheel_cycle: false,
     can_create_folder: false,
@@ -189,6 +201,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     drag: None,
     drag_roots: Vec::new(),
 });
+static HOLM_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 impl State {
     fn owner(&self, root: usize) -> isize {
@@ -292,6 +305,61 @@ struct ItemUi {
     /// We changed opacity or visibility and must restore it. Without this flag an idle helper
     /// would fight the C++ helper if both end up loaded in one Explorer.
     changed: bool,
+    holm: Option<HolmUi>,
+}
+
+/// Decorative geometry inside Explorer's existing background grid. The grid remains below its
+/// native buttons; none of these elements can receive pointer input.
+struct HolmUi {
+    canvas: UiWeak<Canvas>,
+    core: UiWeak<Border>,
+    left: UiWeak<Border>,
+    right: UiWeak<Border>,
+    tray: UiWeak<Border>,
+    tray_left: UiWeak<Border>,
+    tray_right: UiWeak<Border>,
+    last: Option<HolmLayout>,
+}
+
+/// Native taskbar button or system button to include in the content-width central island.
+struct DockPart {
+    handle: InstanceHandle,
+    element: UiWeak<UIElement>,
+    root: usize,
+    app: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Span {
+    left: f64,
+    right: f64,
+}
+
+impl Span {
+    fn width(self) -> f64 {
+        self.right - self.left
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            left: self.left.min(other.left),
+            right: self.right.max(other.right),
+        }
+    }
+
+    fn gap(self, other: Self) -> f64 {
+        (other.left - self.right)
+            .max(self.left - other.right)
+            .max(0.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HolmLayout {
+    width: f64,
+    height: f64,
+    core: Span,
+    tray: Option<Span>,
 }
 
 /// A taskbar app button, tracked through its `IconPanel`.
@@ -563,6 +631,22 @@ fn refresh_pinned() {
     }
 }
 
+fn refresh_background(root: usize) {
+    let items = {
+        let state = lock(&STATE);
+        state
+            .items
+            .iter()
+            .filter(|item| item.root == root && item.background_fill)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    for item in items {
+        let queue = item.queue.clone();
+        enqueue(&queue, move || apply_item(&item));
+    }
+}
+
 /// XAML brushes from Explorer's own factories. AcrylicBrush is composable: create it with no outer object.
 fn new_acrylic() -> windows_core::Result<AcrylicBrush> {
     let factory = windows_core::factory::<AcrylicBrush, IAcrylicBrushFactory>()?;
@@ -592,6 +676,353 @@ fn tint(abgr: u32) -> Color {
     }
 }
 
+fn black_brush() -> windows_core::Result<Brush> {
+    let brush = SolidColorBrush::new()?;
+    brush.SetColor(Color {
+        a: 255,
+        r: 0,
+        g: 0,
+        b: 0,
+    })?;
+    brush.cast()
+}
+
+fn rounded(top_left: f64, top_right: f64) -> CornerRadius {
+    CornerRadius {
+        top_left,
+        top_right,
+        bottom_right: 0.0,
+        bottom_left: 0.0,
+    }
+}
+
+/// Local XAML coordinates, so a change in DPI or Explorer's own layout cannot shift the island.
+fn span_in_background(element: &UIElement, background: &UIElement) -> Option<Span> {
+    if element.Visibility().ok()? != VISIBLE {
+        return None;
+    }
+    let framework = element.cast::<FrameworkElement>().ok()?;
+    let width = framework.ActualWidth().ok()?;
+    let height = framework.ActualHeight().ok()?;
+    if !width.is_finite() || !height.is_finite() || width < 8.0 || height < 8.0 {
+        return None;
+    }
+    let transformed = element
+        .TransformToVisual(background)
+        .and_then(|transform: GeneralTransform| {
+            transform.TransformBounds(Rect {
+                x: 0.0,
+                y: 0.0,
+                width: width as f32,
+                height: height as f32,
+            })
+        })
+        .ok()?;
+    if !usable(&transformed) {
+        return None;
+    }
+    Some(Span {
+        left: f64::from(transformed.x),
+        right: f64::from(transformed.x + transformed.width),
+    })
+}
+
+/// Expand from native app buttons into immediately adjacent Start/Search/Task View controls.
+/// Distant widgets and other taskbar clusters remain outside the central island.
+fn app_cluster(parts: &[(Span, bool)], width: f64) -> Option<Span> {
+    let mut cluster = parts
+        .iter()
+        .filter(|(_, app)| *app)
+        .map(|(span, _)| *span)
+        .reduce(Span::union)
+        .or_else(|| {
+            parts.iter().map(|(span, _)| *span).min_by(|a, b| {
+                ((a.left + a.right) / 2.0 - width / 2.0)
+                    .abs()
+                    .total_cmp(&((b.left + b.right) / 2.0 - width / 2.0).abs())
+            })
+        })?;
+    for _ in 0..parts.len() {
+        let mut grew = false;
+        for &(part, app) in parts {
+            if !app && cluster.gap(part) <= 14.0 && cluster.union(part).width() <= width * 0.78 {
+                let expanded = cluster.union(part);
+                if expanded != cluster {
+                    cluster = expanded;
+                    grew = true;
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    Some(cluster)
+}
+
+fn padded_span(span: Span, padding: f64, minimum: f64, width: f64) -> Option<Span> {
+    if !span.left.is_finite() || !span.right.is_finite() || span.width() < 8.0 || width < minimum {
+        return None;
+    }
+    let center = (span.left + span.right) / 2.0;
+    let wanted = (span.width() + padding * 2.0).max(minimum).min(width);
+    let left = (center - wanted / 2.0).clamp(0.0, width - wanted).round();
+    Some(Span {
+        left,
+        right: (left + wanted).round(),
+    })
+}
+
+fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
+    let frame = background.cast::<FrameworkElement>().ok()?;
+    let width = (frame.ActualWidth().ok()? * 2.0).round() / 2.0;
+    let height = (frame.ActualHeight().ok()? * 2.0).round() / 2.0;
+    if !width.is_finite()
+        || !height.is_finite()
+        || width < 200.0
+        || !(40.0..=128.0).contains(&height)
+    {
+        return None;
+    }
+    let (parts, tray_items) = {
+        let state = lock(&STATE);
+        (
+            state
+                .dock_parts
+                .iter()
+                .filter(|part| part.root == root)
+                .cloned()
+                .collect::<Vec<_>>(),
+            state
+                .items
+                .iter()
+                .filter(|item| item.root == root && item.bit != 0)
+                .cloned()
+                .collect::<Vec<_>>(),
+        )
+    };
+    let measured = parts
+        .iter()
+        .filter_map(|part| {
+            let element = part.element.get()?;
+            let span = span_in_background(&element, background)?;
+            (span.left >= -2.0 && span.right <= width + 2.0 && span.width() <= width * 0.8)
+                .then_some((span, part.app))
+        })
+        .collect::<Vec<_>>();
+    let mut core = padded_span(app_cluster(&measured, width)?, 16.0, 150.0, width)?;
+    let measured_tray = |full_frame: bool| {
+        tray_items
+            .iter()
+            .filter(|item| (item.bit == proto::TRAY_ALL) == full_frame)
+            .filter_map(|item| item.element.get())
+            .filter_map(|element| span_in_background(&element, background))
+            .filter(|span| span.left > width * 0.45 && span.right <= width + 2.0)
+            .reduce(Span::union)
+    };
+    let mut tray = measured_tray(true)
+        .or_else(|| measured_tray(false))
+        .and_then(|span| padded_span(span, 12.0, 44.0, width));
+    if let Some(right) = tray
+        && right.left < core.right + HOLM_SHOULDER * 2.0
+    {
+        // On a crowded taskbar one merged island keeps every visible native control backed.
+        core = core.union(right);
+        tray = None;
+    }
+    Some(HolmLayout {
+        width,
+        height,
+        core,
+        tray,
+    })
+}
+
+fn create_holm(background: &UIElement) -> windows_core::Result<HolmUi> {
+    let container = parent(&background.cast::<DependencyObject>()?)
+        .ok_or_else(windows_core::Error::from_win32)?;
+    let grid = container.cast::<Grid>()?;
+    let canvas = Canvas::new()?;
+    canvas.cast::<UIElement>()?.SetIsHitTestVisible(false)?;
+    canvas
+        .cast::<FrameworkElement>()?
+        .SetHorizontalAlignment(HorizontalAlignment(0))?;
+    canvas
+        .cast::<FrameworkElement>()?
+        .SetVerticalAlignment(VerticalAlignment(0))?;
+    let black = black_brush()?;
+    let make = |corners: CornerRadius| -> windows_core::Result<Border> {
+        let border = Border::new()?;
+        border.SetBackground(&black)?;
+        border.SetCornerRadius(corners)?;
+        border.cast::<UIElement>()?.SetIsHitTestVisible(false)?;
+        Ok(border)
+    };
+    let core = make(rounded(HOLM_CORE_RADIUS, HOLM_CORE_RADIUS))?;
+    let left = make(rounded(HOLM_SHOULDER, 0.0))?;
+    let right = make(rounded(0.0, HOLM_SHOULDER))?;
+    let tray = make(rounded(HOLM_TRAY_RADIUS, HOLM_TRAY_RADIUS))?;
+    let tray_left = make(rounded(HOLM_SHOULDER, 0.0))?;
+    let tray_right = make(rounded(0.0, HOLM_SHOULDER))?;
+    let children = canvas.cast::<Panel>()?.Children()?;
+    for border in [&left, &right, &core, &tray_left, &tray_right, &tray] {
+        children.Append(&border.cast::<UIElement>()?)?;
+    }
+    let holm = HolmUi {
+        canvas: UiWeak::new(&canvas).ok_or_else(windows_core::Error::from_win32)?,
+        core: UiWeak::new(&core).ok_or_else(windows_core::Error::from_win32)?,
+        left: UiWeak::new(&left).ok_or_else(windows_core::Error::from_win32)?,
+        right: UiWeak::new(&right).ok_or_else(windows_core::Error::from_win32)?,
+        tray: UiWeak::new(&tray).ok_or_else(windows_core::Error::from_win32)?,
+        tray_left: UiWeak::new(&tray_left).ok_or_else(windows_core::Error::from_win32)?,
+        tray_right: UiWeak::new(&tray_right).ok_or_else(windows_core::Error::from_win32)?,
+        last: None,
+    };
+    // Append only after every object was created: a failed setup leaves Explorer's original fill.
+    grid.cast::<Panel>()?
+        .Children()?
+        .Append(&canvas.cast::<UIElement>()?)?;
+    Ok(holm)
+}
+
+fn place(border: &Border, x: f64, y: f64, width: f64, height: f64) -> windows_core::Result<()> {
+    let frame = border.cast::<FrameworkElement>()?;
+    frame.SetWidth(width)?;
+    frame.SetHeight(height)?;
+    Canvas::SetLeft(border, x)?;
+    Canvas::SetTop(border, y)
+}
+
+fn show_tray(ui: &HolmUi, tray: Option<Span>, height: f64) -> windows_core::Result<()> {
+    let (Some(panel), Some(left), Some(right)) =
+        (ui.tray.get(), ui.tray_left.get(), ui.tray_right.get())
+    else {
+        return Err(windows_core::Error::from_win32());
+    };
+    for border in [&panel, &left, &right] {
+        border
+            .cast::<UIElement>()?
+            .SetVisibility(if tray.is_some() { VISIBLE } else { COLLAPSED })?;
+    }
+    if let Some(tray) = tray {
+        let panel_height = height.min(HOLM_TRAY_HEIGHT);
+        place(
+            &panel,
+            tray.left,
+            height - panel_height,
+            tray.width(),
+            panel_height,
+        )?;
+        place(
+            &left,
+            tray.left - HOLM_SHOULDER,
+            height - HOLM_SHOULDER,
+            HOLM_SHOULDER,
+            HOLM_SHOULDER,
+        )?;
+        place(
+            &right,
+            tray.right,
+            height - HOLM_SHOULDER,
+            HOLM_SHOULDER,
+            HOLM_SHOULDER,
+        )?;
+    }
+    Ok(())
+}
+
+fn update_holm(ui: &mut HolmUi, layout: HolmLayout) -> windows_core::Result<()> {
+    if ui.last == Some(layout) {
+        return Ok(());
+    }
+    let (Some(canvas), Some(core), Some(left), Some(right)) = (
+        ui.canvas.get(),
+        ui.core.get(),
+        ui.left.get(),
+        ui.right.get(),
+    ) else {
+        return Err(windows_core::Error::from_win32());
+    };
+    let frame = canvas.cast::<FrameworkElement>()?;
+    frame.SetWidth(layout.width)?;
+    frame.SetHeight(layout.height)?;
+    let core_height = layout.height.min(HOLM_CORE_HEIGHT);
+    place(
+        &core,
+        layout.core.left,
+        layout.height - core_height,
+        layout.core.width(),
+        core_height,
+    )?;
+    place(
+        &left,
+        layout.core.left - HOLM_SHOULDER,
+        layout.height - HOLM_SHOULDER,
+        HOLM_SHOULDER,
+        HOLM_SHOULDER,
+    )?;
+    place(
+        &right,
+        layout.core.right,
+        layout.height - HOLM_SHOULDER,
+        HOLM_SHOULDER,
+        HOLM_SHOULDER,
+    )?;
+    show_tray(ui, layout.tray, layout.height)?;
+    ui.last = Some(layout);
+    Ok(())
+}
+
+fn remove_holm(ui: &mut ItemUi) {
+    let Some(holm) = ui.holm.take() else {
+        return;
+    };
+    let Some(canvas) = holm.canvas.get() else {
+        return;
+    };
+    let _ = canvas
+        .cast::<UIElement>()
+        .and_then(|e| e.SetVisibility(COLLAPSED));
+    if let Some(panel) = canvas
+        .cast::<DependencyObject>()
+        .ok()
+        .as_ref()
+        .and_then(parent)
+        .and_then(|p| p.cast::<Panel>().ok())
+        && let Ok(children) = panel.Children()
+        && let Ok(canvas_element) = canvas.cast::<UIElement>()
+    {
+        let mut index = 0;
+        if children
+            .IndexOf(&canvas_element, &mut index)
+            .unwrap_or(false)
+        {
+            let _ = children.RemoveAt(index);
+        }
+    }
+}
+
+fn apply_holm(item: &Item, background: &UIElement, ui: &mut ItemUi, enabled: bool) -> bool {
+    if !enabled {
+        remove_holm(ui);
+        return false;
+    }
+    let Some(layout) = holm_layout(background, item.root) else {
+        remove_holm(ui);
+        return false;
+    };
+    if ui.holm.is_none() {
+        ui.holm = create_holm(background).ok();
+    }
+    if let Some(holm) = ui.holm.as_mut()
+        && update_holm(holm, layout).is_ok()
+    {
+        return true;
+    }
+    remove_holm(ui);
+    false
+}
+
 /// Runs on the element's UI thread. One system brush on the existing rectangle: no window, timer or surface.
 fn apply_item(item: &Item) {
     let Some(element) = item.element.get() else {
@@ -600,8 +1031,11 @@ fn apply_item(item: &Item) {
     let Ok(mut ui) = item.ui.try_lock() else {
         return;
     };
-    let config = lock(&STATE).config(item.root);
-    let _ = apply_item_ui(item, &element, &mut ui, config);
+    let (config, holm) = {
+        let state = lock(&STATE);
+        (state.config(item.root), state.dock_shape == 1)
+    };
+    let _ = apply_item_ui(item, &element, &mut ui, config, holm);
 }
 
 fn apply_item_ui(
@@ -609,6 +1043,7 @@ fn apply_item_ui(
     element: &UIElement,
     ui: &mut ItemUi,
     config: Config,
+    holm: bool,
 ) -> windows_core::Result<()> {
     if item.bit != 0 {
         // Tray parts: only touched while hidden, so Explorer's own visibility stays as is otherwise.
@@ -625,8 +1060,16 @@ fn apply_item_ui(
         }
         return Ok(());
     }
-    let custom_fill =
-        config.hide_background && item.background_fill && (2..=4).contains(&config.accent_state);
+    let holm_requested = holm && config.hide_background && item.background_fill;
+    let holm_installed = if item.background_fill {
+        apply_holm(item, element, ui, holm_requested)
+    } else {
+        false
+    };
+    let holm_fallback = holm_requested && !holm_installed;
+    let custom_fill = config.hide_background
+        && item.background_fill
+        && (holm_fallback || (!holm_requested && (2..=4).contains(&config.accent_state)));
     if item.background_fill {
         let shape = element.cast::<Shape>()?;
         let current = shape.Fill().ok();
@@ -635,10 +1078,14 @@ fn apply_item_ui(
             if !ours {
                 ui.original_fill = current.clone();
             }
-            let color = config.accent_color;
+            let color = if holm_fallback {
+                0xFF00_0000
+            } else {
+                config.accent_color
+            };
             let tint = tint(color);
             let opacity = f64::from((color >> 24) as u8) / 255.0;
-            if config.accent_state == 3 || config.accent_state == 4 {
+            if !holm_fallback && (config.accent_state == 3 || config.accent_state == 4) {
                 let existing = ui
                     .applied_fill
                     .as_ref()
@@ -692,7 +1139,11 @@ fn apply_item_ui(
                 }
             }
             ui.applied_color = color;
-            ui.applied_state = config.accent_state;
+            ui.applied_state = if holm_fallback {
+                2
+            } else {
+                config.accent_state
+            };
             if current != ui.applied_fill {
                 shape.SetFill(ui.applied_fill.as_ref())?;
             }
@@ -701,7 +1152,10 @@ fn apply_item_ui(
             ui.applied_fill = None;
         }
     }
-    let opacity = if !custom_fill && config.hide_background {
+    let opacity = if holm_installed
+        || (!item.background_fill && holm && config.hide_background)
+        || (!custom_fill && config.hide_background && !holm)
+    {
         0.0
     } else {
         1.0
@@ -735,9 +1189,10 @@ fn apply_pinned(item: &Arc<Pinned>) {
     let Ok(mut ui) = item.ui.try_lock() else {
         return;
     };
-    let (config, groups, icons, icon_revision, hovered, siblings) = {
+    let (config, holm, groups, icons, icon_revision, hovered, siblings) = {
         let state = lock(&STATE);
         let config = state.config(item.root);
+        let holm = state.dock_shape == 1;
         let groups = if config.identity_mask != 0 {
             state.groups.clone()
         } else {
@@ -759,6 +1214,7 @@ fn apply_pinned(item: &Arc<Pinned>) {
         let hovered = state.hovered.as_ref().map(|h| (h.slot, h.parent));
         (
             config,
+            holm,
             groups,
             state.stack_icons.clone(),
             state.stack_icon_revision,
@@ -802,6 +1258,7 @@ fn apply_pinned(item: &Arc<Pinned>) {
         &groups,
         icons.as_deref(),
         icon_revision,
+        holm,
     );
     item.folder_hover_active.store(
         updated.is_ok()
@@ -880,6 +1337,7 @@ fn update_badge(
     groups: &[proto::StackGroup],
     icons: Option<&[proto::StackIconGroup; 4]>,
     icon_revision: u64,
+    holm: bool,
 ) -> windows_core::Result<()> {
     let anchor = stack.filter(|s| s.anchor);
     let mut badge = ui.badge.as_ref().and_then(UiWeak::get);
@@ -937,7 +1395,7 @@ fn update_badge(
                 };
                 ui.image_revision = Some(icon_revision);
             }
-            stacks::paint_folder(&badge, color, glyphs, count, ui.image_mask)
+            stacks::paint_folder(&badge, color, glyphs, count, ui.image_mask, holm)
         }
         Some(anchor) => stacks::paint_count(&badge, anchor.size),
         None => Ok(()),
@@ -966,6 +1424,16 @@ fn element_from(diag: &IXamlDiagnostics, handle: InstanceHandle) -> Option<IInsp
 pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
     if equals(&element.Name, "IconPanel") {
         track_pinned(diag, element.Handle);
+        return;
+    }
+    let app = equals(&element.Type, "Taskbar.TaskListButton")
+        || equals(&element.Type, "Taskbar.TaskListLabeledButton");
+    if app
+        || equals(&element.Type, "Taskbar.ExperienceToggleButton")
+        || equals(&element.Type, "Taskbar.TaskbarExtensionElement")
+        || equals(&element.Type, "Taskbar.SearchBoxButton")
+    {
+        track_dock_part(diag, element, app);
         return;
     }
     let bit =
@@ -1038,6 +1506,23 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
             }),
         );
     }
+    if item.background_fill {
+        let target = Arc::downgrade(&item);
+        if let Ok(revoker) = ui.cast::<FrameworkElement>().and_then(|frame| {
+            frame.LayoutUpdated(move |_, _| {
+                guard((), || {
+                    if HOLM_ACTIVE.load(Ordering::Relaxed)
+                        && let Some(item) = target.upgrade()
+                    {
+                        apply_item(&item);
+                    }
+                });
+            })
+        }) {
+            // The weak target cannot retain the element; XAML removes this event with its owner.
+            core::mem::forget(revoker);
+        }
+    }
     lock(&STATE).items.push(item.clone());
     if remember_owner(root, owner) {
         refresh(Some(root));
@@ -1045,6 +1530,34 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
     if bit == 0 || hidden(&item) {
         apply_item(&item);
     }
+}
+
+fn track_dock_part(diag: &IXamlDiagnostics, element: &VisualElement, app: bool) {
+    let Some(ui) = element_from(diag, element.Handle).and_then(|o| o.cast::<UIElement>().ok())
+    else {
+        return;
+    };
+    let Some(weak) = UiWeak::new(&ui) else {
+        return;
+    };
+    let root = root_identity(&ui);
+    {
+        let mut state = lock(&STATE);
+        if state
+            .dock_parts
+            .iter()
+            .any(|part| part.handle == element.Handle)
+        {
+            return;
+        }
+        state.dock_parts.push(Arc::new(DockPart {
+            handle: element.Handle,
+            element: weak,
+            root,
+            app,
+        }));
+    }
+    refresh_background(root);
 }
 
 fn hidden(item: &Item) -> bool {
@@ -1150,6 +1663,7 @@ fn track_pinned(diag: &IXamlDiagnostics, handle: InstanceHandle) {
 pub(crate) fn on_removed(handle: InstanceHandle) {
     let mut roots = Vec::new();
     let mut removed = Vec::new();
+    let mut removed_items = Vec::new();
     let mut leave = None;
     {
         let mut state = lock(&STATE);
@@ -1164,6 +1678,7 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
             let keep = item.handle != handle;
             if !keep {
                 roots.push(item.root);
+                removed_items.push(item.clone());
             }
             keep
         });
@@ -1172,6 +1687,13 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
             if !keep {
                 roots.push(item.root);
                 removed.push(item.clone());
+            }
+            keep
+        });
+        state.dock_parts.retain(|part| {
+            let keep = part.handle != handle;
+            if !keep {
+                roots.push(part.root);
             }
             keep
         });
@@ -1194,6 +1716,14 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
         {
             let _ = set_visibility(&button, VISIBLE);
         }
+    }
+    for item in removed_items {
+        let queue = item.queue.clone();
+        enqueue(&queue, move || {
+            if let Ok(mut ui) = item.ui.try_lock() {
+                remove_holm(&mut ui);
+            }
+        });
     }
     for root in roots {
         refresh(Some(root));
@@ -1239,6 +1769,15 @@ pub(crate) fn on_message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> 
                 state.global.accent_state = w as u32;
                 state.global.accent_color = l as u32;
             }
+            refresh(None);
+            Some(1)
+        }
+        proto::MSG_DOCK_SHAPE => {
+            if w > 1 {
+                return Some(0);
+            }
+            lock(&STATE).dock_shape = w as u32;
+            HOLM_ACTIVE.store(w == 1, Ordering::Relaxed);
             refresh(None);
             Some(1)
         }
@@ -3059,6 +3598,8 @@ pub(crate) fn restore_all() {
     let (items, pinned) = {
         let mut state = lock(&STATE);
         state.global = Config::default();
+        state.dock_shape = 0;
+        HOLM_ACTIVE.store(false, Ordering::Relaxed);
         state.hover_mode = 0;
         state.wheel_cycle = false;
         state.monitors.clear();
@@ -3073,7 +3614,7 @@ pub(crate) fn restore_all() {
         let _ = queue.TryEnqueue(&DispatcherQueueHandler::new(move || {
             let _ = std::panic::catch_unwind(|| {
                 if let (Some(element), Ok(mut ui)) = (item.element.get(), item.ui.try_lock()) {
-                    let _ = apply_item_ui(&item, &element, &mut ui, Config::default());
+                    let _ = apply_item_ui(&item, &element, &mut ui, Config::default(), false);
                 }
             });
         }));
@@ -3108,6 +3649,78 @@ pub(crate) fn restore_all() {
                 }
             });
         }));
+    }
+}
+
+#[cfg(test)]
+mod holm_tests {
+    use super::*;
+
+    #[test]
+    fn central_island_includes_adjacent_start_but_not_distant_widgets() {
+        let parts = [
+            (
+                Span {
+                    left: 0.0,
+                    right: 80.0,
+                },
+                false,
+            ),
+            (
+                Span {
+                    left: 452.0,
+                    right: 500.0,
+                },
+                false,
+            ),
+            (
+                Span {
+                    left: 500.0,
+                    right: 548.0,
+                },
+                true,
+            ),
+            (
+                Span {
+                    left: 548.0,
+                    right: 596.0,
+                },
+                true,
+            ),
+        ];
+        assert_eq!(
+            app_cluster(&parts, 1920.0),
+            Some(Span {
+                left: 452.0,
+                right: 596.0
+            })
+        );
+    }
+
+    #[test]
+    fn island_keeps_minimum_width_and_stays_on_screen() {
+        let narrow = Span {
+            left: 20.0,
+            right: 68.0,
+        };
+        assert_eq!(
+            padded_span(narrow, 16.0, 150.0, 1920.0),
+            Some(Span {
+                left: 0.0,
+                right: 150.0
+            })
+        );
+        let far_right = Span {
+            left: 1860.0,
+            right: 1908.0,
+        };
+        assert_eq!(
+            padded_span(far_right, 16.0, 150.0, 1920.0),
+            Some(Span {
+                left: 1770.0,
+                right: 1920.0
+            })
+        );
     }
 }
 

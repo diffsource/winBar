@@ -1,5 +1,78 @@
 pub mod Windows {
     pub mod Foundation {
+        #[repr(transparent)]
+        #[derive(Clone, Debug, Eq, PartialEq)]
+        pub struct EventHandler<T>(windows_core::IUnknown, core::marker::PhantomData<T>)
+        where
+            T: windows_core::RuntimeType + 'static;
+        unsafe impl<T: windows_core::RuntimeType + 'static> windows_core::Interface for EventHandler<T> {
+            type Vtable = EventHandler_Vtbl<T>;
+            const IID: windows_core::GUID =
+                windows_core::GUID::from_signature(<Self as windows_core::RuntimeType>::SIGNATURE);
+        }
+        impl<T: windows_core::RuntimeType + 'static> windows_core::RuntimeType for EventHandler<T> {
+            const SIGNATURE: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::new()
+                .push_slice(b"pinterface({9de1c535-6ae1-11e0-84e1-18a905bcc53f}")
+                .push_slice(b";")
+                .push_other(T::SIGNATURE)
+                .push_slice(b")");
+        }
+        #[repr(C)]
+        pub struct EventHandler_Vtbl<T>
+        where
+            T: windows_core::RuntimeType + 'static,
+        {
+            base__: windows_core::IUnknown_Vtbl,
+            Invoke: unsafe extern "system" fn(
+                this: *mut core::ffi::c_void,
+                sender: *mut core::ffi::c_void,
+                args: windows_core::imp::AbiType<T>,
+            ) -> windows_core::HRESULT,
+            T: core::marker::PhantomData<T>,
+        }
+        struct EventHandlerBox<
+            T,
+            F: Fn(windows_core::Ref<windows_core::IInspectable>, windows_core::Ref<T>)
+                + Send
+                + Sync
+                + 'static,
+        >(core::marker::PhantomData<(T, fn() -> F)>)
+        where
+            T: windows_core::RuntimeType + 'static;
+        impl<
+            T: windows_core::RuntimeType + 'static,
+            F: Fn(windows_core::Ref<windows_core::IInspectable>, windows_core::Ref<T>)
+                + Send
+                + Sync
+                + 'static,
+        > EventHandlerBox<T, F>
+        {
+            const VTABLE: EventHandler_Vtbl<T> = EventHandler_Vtbl::<T> {
+                base__: windows_core::IUnknown_Vtbl {
+                    QueryInterface:
+                        windows_core::imp::DelegateBox::<EventHandler<T>, F>::QueryInterface,
+                    AddRef: windows_core::imp::DelegateBox::<EventHandler<T>, F>::AddRef,
+                    Release: windows_core::imp::DelegateBox::<EventHandler<T>, F>::Release,
+                },
+                Invoke: Self::Invoke,
+                T: core::marker::PhantomData::<T>,
+            };
+            unsafe extern "system" fn Invoke(
+                this: *mut core::ffi::c_void,
+                sender: *mut core::ffi::c_void,
+                args: windows_core::imp::AbiType<T>,
+            ) -> windows_core::HRESULT {
+                unsafe {
+                    let this = &*(this as *mut *mut core::ffi::c_void
+                        as *mut windows_core::imp::DelegateBox<EventHandler<T>, F>);
+                    (this.invoke)(
+                        core::mem::transmute_copy(&sender),
+                        core::mem::transmute_copy(&args),
+                    );
+                    windows_core::HRESULT(0)
+                }
+            }
+        }
         #[repr(C)]
         #[derive(Clone, Copy, Debug, Default, PartialEq)]
         pub struct Point {
@@ -1932,6 +2005,45 @@ pub mod Windows {
                         .ok()
                     }
                 }
+                pub fn LayoutUpdated<F>(
+                    &self,
+                    handler: F,
+                ) -> windows_core::Result<windows_core::EventRevoker>
+                where
+                    F: Fn(
+                            windows_core::Ref<windows_core::IInspectable>,
+                            windows_core::Ref<windows_core::IInspectable>,
+                        ) + Send
+                        + Sync
+                        + 'static,
+                {
+                    let handler: super::super::Foundation::EventHandler<
+                        windows_core::IInspectable,
+                    > = {
+                        let com = windows_core::imp::DelegateBox::<
+                            super::super::Foundation::EventHandler<windows_core::IInspectable>,
+                            F,
+                        >::new(
+                            &EventHandlerBox::<windows_core::IInspectable, F>::VTABLE,
+                            handler,
+                        );
+                        unsafe { core::mem::transmute(windows_core::imp::box_new(com)) }
+                    };
+                    unsafe {
+                        let mut result__ = core::mem::zeroed();
+                        let token__ = (windows_core::Interface::vtable(self).LayoutUpdated)(
+                            windows_core::Interface::as_raw(self),
+                            windows_core::Interface::as_raw(&handler),
+                            &mut result__,
+                        )
+                        .map(|| result__)?;
+                        Ok(windows_core::EventRevoker::new(
+                            self.clone(),
+                            token__,
+                            windows_core::Interface::vtable(self).RemoveLayoutUpdated,
+                        ))
+                    }
+                }
             }
             #[repr(C)]
             pub struct IFrameworkElement_Vtbl {
@@ -1993,6 +2105,32 @@ pub mod Windows {
                     VerticalAlignment,
                 )
                     -> windows_core::HRESULT,
+                Margin: usize,
+                SetMargin: usize,
+                Name: usize,
+                SetName: usize,
+                BaseUri: usize,
+                DataContext: usize,
+                SetDataContext: usize,
+                Style: usize,
+                SetStyle: usize,
+                Parent: usize,
+                FlowDirection: usize,
+                SetFlowDirection: usize,
+                Loaded: usize,
+                RemoveLoaded: usize,
+                Unloaded: usize,
+                RemoveUnloaded: usize,
+                SizeChanged: usize,
+                RemoveSizeChanged: usize,
+                pub LayoutUpdated: unsafe extern "system" fn(
+                    *mut core::ffi::c_void,
+                    *mut core::ffi::c_void,
+                    *mut i64,
+                )
+                    -> windows_core::HRESULT,
+                pub RemoveLayoutUpdated:
+                    unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
             }
             windows_core::imp::define_winrt_interface!(
                 IRoutedEvent,
@@ -2093,6 +2231,23 @@ pub mod Windows {
                             handledeventstoo,
                         )
                         .ok()
+                    }
+                }
+                pub fn TransformToVisual<P0>(
+                    &self,
+                    visual: P0,
+                ) -> windows_core::Result<Media::GeneralTransform>
+                where
+                    P0: windows_core::Param<UIElement>,
+                {
+                    unsafe {
+                        let mut result__ = core::mem::zeroed();
+                        (windows_core::Interface::vtable(self).TransformToVisual)(
+                            windows_core::Interface::as_raw(self),
+                            visual.param().abi(),
+                            &mut result__,
+                        )
+                        .and_then(|| windows_core::imp::from_abi(result__))
                     }
                 }
             }
@@ -2214,6 +2369,13 @@ pub mod Windows {
                     *mut core::ffi::c_void,
                     bool,
                 ) -> windows_core::HRESULT,
+                RemoveHandler: usize,
+                pub TransformToVisual: unsafe extern "system" fn(
+                    *mut core::ffi::c_void,
+                    *mut core::ffi::c_void,
+                    *mut *mut core::ffi::c_void,
+                )
+                    -> windows_core::HRESULT,
             }
             windows_core::imp::define_winrt_interface!(
                 IUIElement10,
@@ -4404,6 +4566,36 @@ pub mod Windows {
                 }
                 unsafe impl Send for Brush {}
                 unsafe impl Sync for Brush {}
+                #[repr(transparent)]
+                #[derive(Clone, Debug, Eq, PartialEq)]
+                pub struct GeneralTransform(windows_core::IUnknown);
+                windows_core::imp::interface_hierarchy!(
+                    GeneralTransform,
+                    windows_core::IUnknown,
+                    windows_core::IInspectable
+                );
+                windows_core::imp::required_hierarchy!(GeneralTransform, super::DependencyObject);
+                impl windows_core::RuntimeType for GeneralTransform {
+                    const SIGNATURE: windows_core::imp::ConstBuffer =
+                        windows_core::imp::ConstBuffer::for_class::<Self, IGeneralTransform>();
+                }
+                unsafe impl windows_core::Interface for GeneralTransform {
+                    type Vtable = <IGeneralTransform as windows_core::Interface>::Vtable;
+                    const IID: windows_core::GUID =
+                        <IGeneralTransform as windows_core::Interface>::IID;
+                    const INSPECTABLE: bool = true;
+                }
+                impl core::ops::Deref for GeneralTransform {
+                    type Target = IGeneralTransform;
+                    fn deref(&self) -> &Self::Target {
+                        unsafe { core::mem::transmute(self) }
+                    }
+                }
+                impl windows_core::RuntimeName for GeneralTransform {
+                    const NAME: &'static str = "Windows.UI.Xaml.Media.GeneralTransform";
+                }
+                unsafe impl Send for GeneralTransform {}
+                unsafe impl Sync for GeneralTransform {}
                 windows_core::imp::define_winrt_interface!(
                     IAcrylicBrush,
                     IAcrylicBrush_Vtbl,
@@ -4563,6 +4755,41 @@ pub mod Windows {
                     pub SetOpacity: unsafe extern "system" fn(
                         *mut core::ffi::c_void,
                         f64,
+                    )
+                        -> windows_core::HRESULT,
+                }
+                windows_core::imp::define_winrt_interface!(
+                    IGeneralTransform,
+                    IGeneralTransform_Vtbl,
+                    0xa06798b7_a2ec_415f_ade2_eade9333f2c7
+                );
+                impl IGeneralTransform {
+                    pub fn TransformBounds(
+                        &self,
+                        rect: super::super::super::Foundation::Rect,
+                    ) -> windows_core::Result<super::super::super::Foundation::Rect>
+                    {
+                        unsafe {
+                            let mut result__ = core::mem::zeroed();
+                            (windows_core::Interface::vtable(self).TransformBounds)(
+                                windows_core::Interface::as_raw(self),
+                                rect,
+                                &mut result__,
+                            )
+                            .map(|| result__)
+                        }
+                    }
+                }
+                #[repr(C)]
+                pub struct IGeneralTransform_Vtbl {
+                    pub base__: windows_core::IInspectable_Vtbl,
+                    Inverse: usize,
+                    TransformPoint: usize,
+                    TryTransform: usize,
+                    pub TransformBounds: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        super::super::super::Foundation::Rect,
+                        *mut super::super::super::Foundation::Rect,
                     )
                         -> windows_core::HRESULT,
                 }
