@@ -220,7 +220,7 @@
   "Previous settings backup:": "原设置备份位置：",
   "The configuration could not be imported. Your current settings were kept.": "无法导入配置。当前设置已保留。",
   "Holm notch": "Holm 顶部胶囊",
-  "Holm is a separate app by another developer: a notch at the top of the screen. winBar can install it for you; Holm keeps itself up to date after that.": "Holm 是另一位开发者制作的独立应用，在屏幕顶部显示胶囊区域。winBar 可以协助安装；Holm 之后会自行更新。",
+  "Holm Local is a separate notch app maintained by mschr703. winBar installs it from that fork's stable GitHub release and can check for updates here.": "Holm Local 是由 mschr703 维护的独立顶部胶囊应用。winBar 会从该派生项目的稳定 GitHub 发布版本安装，并可在此检查更新。",
   "Not installed by winBar.": "未由 winBar 安装。",
   "View on GitHub": "在 GitHub 上查看",
   "winBar · Settings": "winBar · 设置",

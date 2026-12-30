@@ -2804,9 +2804,9 @@ impl Page<'_> {
             "Holm-Notch",
         )));
         rows.push(Row::Hint(self.l(
-            "Holm is a separate app by another developer: a notch at the top of the screen. winBar can install it for you; Holm keeps itself up to date after that.",
-            "Holm ist eine eigene App eines anderen Entwicklers: eine Notch oben am Bildschirm. winBar kann sie für dich installieren; danach hält sich Holm selbst aktuell.",
-            "Holm isch e eigeti App vomne andere Entwickler: e Notch obe am Bildschirm. winBar chan sie für dich installiere; nachher haltet sich Holm sälber aktuell.",
+            "Holm Local is a separate notch app maintained by mschr703. winBar installs it from that fork's stable GitHub release and can check for updates here.",
+            "Holm Local ist eine eigene Notch-App von mschr703. winBar installiert sie aus einem stabilen GitHub-Release dieses Forks und kann hier nach Updates suchen.",
+            "Holm Local isch e eigeti Notch-App vo mschr703. winBar installiert sie us eme stabile GitHub-Release vo dem Fork und chan da nach Updates sueche.",
         )));
         self.companion_rows(&mut rows, &HOLM);
 
@@ -2971,14 +2971,14 @@ pub fn confirm_companion(
     let (origin_en, origin_de, origin_ch, origin_zh, after_en, after_de, after_ch, after_zh) =
         if std::ptr::eq(app, &HOLM) {
             (
-                format!("{name} is made by another developer and is not part of winBar."),
-                format!("{name} stammt von einem anderen Entwickler und gehört nicht zu winBar."),
-                format!("{name} chunnt vomne andere Entwickler und ghört nöd zu winBar."),
-                format!("{name} 由其他开发者制作，不属于 winBar。"),
-                format!(" {name} updates itself after that."),
-                format!(" Danach aktualisiert sich {name} selbst."),
-                format!(" Nachher aktualisiert sich {name} sälber."),
-                format!("此后 {name} 会自行更新。"),
+                format!("{name} Local is a separate fork maintained by mschr703."),
+                format!("{name} Local ist ein eigener Fork von mschr703."),
+                format!("{name} Local isch en eigete Fork vo mschr703."),
+                format!("{name} Local 是 mschr703 维护的独立派生项目。"),
+                " You can check for updates here later.".to_string(),
+                " Später kannst du hier nach Updates suchen.".to_string(),
+                " Spöter chasch da nach Updates sueche.".to_string(),
+                "之后可在此检查更新。".to_string(),
             )
         } else {
             (

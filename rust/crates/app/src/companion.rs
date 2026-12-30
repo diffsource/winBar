@@ -1,9 +1,9 @@
-//! Optional companion apps. Holm (https://github.com/ademerci/Holm, MIT license) is a separate
-//! project by another developer; Spotlite (https://github.com/diffsource/spotlite) is a separate
+//! Optional companion apps. Holm Local (https://github.com/mschr703/Holm, Apache-2.0) is a
+//! separate fork of ademerci's Holm; Spotlite (https://github.com/diffsource/spotlite) is a separate
 //! app from the winBar team. Only when the user asks, winBar downloads the app's Windows build from
 //! its latest stable GitHub release, checks GitHub's SHA-256 digest, the product name and the
 //! release version, installs it per user and starts it. winBar never downloads anything for them on
-//! its own; Holm keeps itself up to date, Spotlite is updated from winBar on request.
+//! its own; both companions can be updated from winBar on request.
 
 use crate::bindings::*;
 use crate::{Language, SHELL, net, win};
@@ -15,8 +15,10 @@ use windows_core::{Interface, PCWSTR};
 pub struct Companion {
     /// Index into `ALL`, sent as lParam of `WM_COMPANION`.
     pub index: usize,
-    /// Product name, install folder, Start menu shortcut and `<name>.exe` release asset.
+    /// Display name, install folder, Start menu shortcut and `<name>.exe` release asset.
     pub name: &'static str,
+    /// Windows FileVersionInfo.ProductName of the expected release binary.
+    expected_product: &'static str,
     pub repository: &'static str,
     api: &'static str,
     /// Lowercase path every download URL must start with.
@@ -28,15 +30,17 @@ pub struct Companion {
 pub static HOLM: Companion = Companion {
     index: 0,
     name: "Holm",
-    repository: "https://github.com/ademerci/Holm",
-    api: "https://api.github.com/repos/ademerci/Holm/releases/latest",
-    download_prefix: "/ademerci/holm/releases/download/",
-    self_updating: true,
+    expected_product: "Holm Local",
+    repository: "https://github.com/mschr703/Holm",
+    api: "https://api.github.com/repos/mschr703/Holm/releases/latest",
+    download_prefix: "/mschr703/holm/releases/download/",
+    self_updating: false,
 };
 
 pub static SPOTLITE: Companion = Companion {
     index: 1,
     name: "Spotlite",
+    expected_product: "Spotlite",
     repository: "https://github.com/diffsource/spotlite",
     api: "https://api.github.com/repos/diffsource/spotlite/releases/latest",
     download_prefix: "/diffsource/spotlite/releases/download/",
@@ -79,6 +83,12 @@ static SLOTS: [Slot; 2] = [const {
 }; 2];
 
 impl Companion {
+    fn trusted_download(&self, url: &str) -> bool {
+        net::split_https(url).is_some_and(|(host, path)| {
+            host == "github.com" && path.to_ascii_lowercase().starts_with(self.download_prefix)
+        })
+    }
+
     fn slot(&self) -> &'static Slot {
         &SLOTS[self.index]
     }
@@ -265,9 +275,7 @@ impl Companion {
             .as_str()
             .unwrap_or_default()
             .to_string();
-        let trusted = net::split_https(&url).is_some_and(|(host, path)| {
-            host == "github.com" && path.to_ascii_lowercase().starts_with(self.download_prefix)
-        });
+        let trusted = self.trusted_download(&url);
         let digest = asset["digest"].as_str().and_then(net::parse_digest);
         let (true, Some(sha256)) = (trusted, digest) else {
             return Err("The download cannot be verified.".into());
@@ -359,9 +367,9 @@ impl Companion {
             if !net::same_hash(&actual, &release.sha256) {
                 return Err("The download does not match GitHub's checksum.".to_string());
             }
-            // Both release workflows stamp every exe with ProductName = name and FileVersion x.y.z.0.
+            // A release binary must carry the expected product and FileVersion x.y.z.0.
             let v = release.version;
-            if net::product_name(&temp).as_deref() != Some(name)
+            if net::product_name(&temp).as_deref() != Some(self.expected_product)
                 || net::file_version(&temp) != Some([v.0, v.1, v.2, 0])
             {
                 return Err("The downloaded file is not the expected version.".to_string());
@@ -445,6 +453,17 @@ mod tests {
             );
             assert!(app.api.ends_with(&format!("/repos{repo}/releases/latest")));
         }
+        assert!(HOLM.trusted_download(
+            "https://github.com/mschr703/Holm/releases/download/v2.10.2/Holm.exe"
+        ));
+        assert!(!HOLM.trusted_download(
+            "https://github.com/ademerci/Holm/releases/download/v2.10.2/Holm.exe"
+        ));
+        assert!(!HOLM.trusted_download(
+            "https://github.com/diffsource/spotlite/releases/download/v0.2.0/Spotlite.exe"
+        ));
+        assert_eq!(HOLM.expected_product, "Holm Local");
+        assert!(!HOLM.self_updating);
     }
 
     #[test]
