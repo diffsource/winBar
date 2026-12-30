@@ -923,7 +923,7 @@ fn holm_islands(
             let middle = (app_content.right + raw_tray.left) / 2.0;
             core.right = core.right.min(middle - HOLM_MIN_GAP / 2.0);
             right.left = right.left.max(middle + HOLM_MIN_GAP / 2.0);
-        } else if right.left < core.right + HOLM_SHOULDER * 2.0 {
+        } else if right.left < core.right + HOLM_MIN_GAP {
             // Truly crowded native controls get a single backing surface, not clipped icons.
             core = core.union(*right);
             tray = None;
@@ -4079,6 +4079,25 @@ mod holm_tests {
             }),
         );
         assert!(no_inner_padding.is_some_and(|layout| layout.tray.is_none()));
+    }
+
+    #[test]
+    fn shoulder_tips_do_not_touch_when_rounded_spans_leave_a_twelve_dip_body_gap() {
+        // The raw controls are just short of the gap needed to trim padding. Rounding the
+        // padded spans leaves a 12 DIP body gap. Splitting would make the two tips touch.
+        let layout = holm_islands(
+            1000.0,
+            52.0,
+            Span {
+                left: 100.0,
+                right: 220.0,
+            },
+            Some(Span {
+                left: 259.5,
+                right: 469.5,
+            }),
+        );
+        assert!(layout.is_some_and(|layout| layout.tray.is_none()));
     }
 
     #[test]
