@@ -312,6 +312,9 @@ struct Pinned {
     last_stack_move_ms: AtomicU64,
     /// Only a primary press on the tile itself may open its folder on release.
     tile_pressed: AtomicBool,
+    /// Updated with the tile on its XAML thread; lets pointer moves suppress Explorer's preview
+    /// without locking STATE or querying XAML for every mouse sample.
+    folder_hover_active: AtomicBool,
     ui: Mutex<PinnedUi>,
     motion: Mutex<Motion>,
 }
@@ -334,6 +337,12 @@ struct PinnedUi {
 impl Pinned {
     fn stack_slot(&self) -> Option<u32> {
         u32::try_from(self.stack.load(Ordering::Relaxed)).ok()
+    }
+
+    /// The folder tile covers IconPanel, but a labeled task button also has hit space around it.
+    /// Treat those edge hovers as folder hovers only while the tile is actually visible.
+    fn owns_folder_button_hover(&self) -> bool {
+        self.folder_hover_active.load(Ordering::Relaxed)
     }
 
     /// Hover notice for this button's stack, or `None` outside a stack.
@@ -785,7 +794,7 @@ fn apply_pinned(item: &Arc<Pinned>) {
     let on_demand = config.hide_pinned && pinned_only && pinned_before >= config.keep_pinned;
     let should_hide = stacks::should_hide(on_demand, pinned_only, stack, expanded);
     // The badge is part of the native icon panel, so it needs no separate window or timer.
-    let _ = update_badge(
+    let updated = update_badge(
         item,
         &mut ui,
         stack,
@@ -793,6 +802,13 @@ fn apply_pinned(item: &Arc<Pinned>) {
         &groups,
         icons.as_deref(),
         icon_revision,
+    );
+    item.folder_hover_active.store(
+        updated.is_ok()
+            && stack.is_some_and(|s| s.identity && s.anchor)
+            && ui.folder_tile
+            && ui.badge.as_ref().and_then(UiWeak::get).is_some(),
+        Ordering::Relaxed,
     );
     // By the button's real visibility, as C++: Explorer may collapse a button itself (then it is not
     // ours to show) or show one we hid (then it is collapsed again).
@@ -1097,6 +1113,7 @@ fn track_pinned(diag: &IXamlDiagnostics, handle: InstanceHandle) {
                 stack: AtomicI32::new(-1),
                 last_stack_move_ms: AtomicU64::new(0),
                 tile_pressed: AtomicBool::new(false),
+                folder_hover_active: AtomicBool::new(false),
                 ui: Mutex::new(PinnedUi::default()),
                 motion: Mutex::new(Motion::default()),
             });
@@ -1564,11 +1581,14 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
         UIElement::PointerEnteredEvent(),
         true,
         item,
-        |item, _| {
+        |item, args| {
             if stacks::primary_button_down() {
                 observe_drag_motion(item.root);
                 remember_drag_target(item);
                 return;
+            }
+            if item.owns_folder_button_hover() && !stacks::any_mouse_button_down() {
+                let _ = args.SetHandled(true);
             }
             clear_released_drag();
             hover(item, Some(true));
@@ -1623,13 +1643,16 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
         UIElement::PointerMovedEvent(),
         true,
         item,
-        |item, _| {
+        |item, args| {
             if dragging() {
                 observe_drag_motion(item.root);
                 if move_due(item) {
                     remember_drag_target(item);
                 }
                 return;
+            }
+            if item.owns_folder_button_hover() && !stacks::any_mouse_button_down() {
+                let _ = args.SetHandled(true);
             }
             if !move_due(item) {
                 return;
