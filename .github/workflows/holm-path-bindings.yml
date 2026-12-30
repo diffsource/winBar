@@ -1,0 +1,19 @@
+name: Generate Holm bindings
+
+on:
+  push:
+    branches: [codex/holm-path-bindings-20261230]
+
+jobs:
+  bindings:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate Windows bindings
+        working-directory: rust
+        run: cargo run -p gen
+      - uses: actions/upload-artifact@v4
+        with:
+          name: holm-tap-bindings
+          path: rust/crates/tap/src/bindings.rs
+          if-no-files-found: error
