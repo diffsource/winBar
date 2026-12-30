@@ -38,6 +38,7 @@ pub struct Capsule {
     next_audio_read: Option<Instant>,
     label: &'static str,
     language: Language,
+    holm: bool,
 }
 
 fn segment(x: f32) -> usize {
@@ -63,10 +64,12 @@ impl Capsule {
         bars: &[Rect],
         label: &'static str,
         language: Language,
+        holm: bool,
     ) {
-        let changed = self.label != label || self.language != language;
+        let changed = self.label != label || self.language != language || self.holm != holm;
         self.label = label;
         self.language = language;
+        self.holm = holm;
         if changed {
             self.repaint();
         }
@@ -165,25 +168,43 @@ impl Capsule {
     }
 
     fn paint(&mut self, bounds: Rect) {
-        let (hover, volume, muted, label, language) = (
+        let (hover, volume, muted, label, language, holm) = (
             self.hover,
             self.volume,
             self.muted,
             self.label,
             self.language,
+            self.holm,
         );
         let Some(surface) = self.surface.as_mut() else {
             return;
         };
         surface.draw(bounds, self.scale, 255, |c| {
-            c.panel((WIDTH, HEIGHT), 7.0, 0x1F2739, 0x638ABB);
+            if holm {
+                c.fill_round((0.0, 0.0, WIDTH, HEIGHT), 19.0, 0x000000);
+            } else {
+                c.panel((WIDTH, HEIGHT), 7.0, 0x1F2739, 0x638ABB);
+            }
             for end in &ENDS[..5] {
-                c.line((end - 0.5, 8.0), (end - 0.5, HEIGHT - 8.0), 0x485E7A);
+                c.line(
+                    (end - 0.5, 8.0),
+                    (end - 0.5, HEIGHT - 8.0),
+                    if holm { 0x333333 } else { 0x485E7A },
+                );
             }
             if let Some(index) = hover {
                 let start = if index == 0 { 0.0 } else { ENDS[index - 1] };
                 let end = ENDS[index];
-                c.fill_round((start + 3.0, 4.0, end - start - 7.0, 30.0), 4.5, 0x365B83);
+                if holm {
+                    c.fill_round_alpha(
+                        (start + 3.0, 4.0, end - start - 7.0, 30.0),
+                        15.0,
+                        0xFFFFFF,
+                        0.08,
+                    );
+                } else {
+                    c.fill_round((start + 3.0, 4.0, end - start - 7.0, 30.0), 4.5, 0x365B83);
+                }
             }
             let cell = |i: usize| {
                 let start = if i == 0 { 0.0 } else { ENDS[i - 1] };
@@ -191,7 +212,14 @@ impl Capsule {
             };
             let normal = 12.7; // 9.5 pt
             let small = 10.7; // 8 pt
-            c.text(label, cell(0), normal, 700, Align::Center, 0xFFFFFF);
+            c.text(
+                label,
+                cell(0),
+                normal,
+                if holm { 600 } else { 700 },
+                Align::Center,
+                0xFFFFFF,
+            );
             c.text("◉", cell(1), normal, 700, Align::Center, 0xFFFFFF);
             c.text("⚡", cell(2), normal, 700, Align::Center, 0xFFFFFF);
             let volume = volume.map_or_else(
@@ -208,12 +236,19 @@ impl Capsule {
                 0xFFFFFF,
             );
             if let Some(muted) = muted {
-                let dot = if muted { 0xF57479 } else { 0x60DCAB };
+                let dot = if muted {
+                    if holm { 0xFF453A } else { 0xF57479 }
+                } else if holm {
+                    0x30D158
+                } else {
+                    0x60DCAB
+                };
                 c.ellipse((ENDS[4] - 8.5, 8.5), 2.5, dot);
             }
             // Two overlapping windows.
-            c.outline_round((310.0, 10.0, 17.0, 15.0), 2.0, 1.5, 0xE0EEFF);
-            c.outline_round((304.0, 14.0, 17.0, 15.0), 2.0, 1.5, 0xE0EEFF);
+            let icon = if holm { 0xFFFFFF } else { 0xE0EEFF };
+            c.outline_round((310.0, 10.0, 17.0, 15.0), 2.0, 1.5, icon);
+            c.outline_round((304.0, 14.0, 17.0, 15.0), 2.0, 1.5, icon);
         });
     }
 

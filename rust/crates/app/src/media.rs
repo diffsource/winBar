@@ -62,6 +62,7 @@ pub struct Media {
     drawn: Option<(Rect, u32, bool)>,
     card_drawn: Option<(Rect, String, String, String, bool, u32)>,
     language: Language,
+    holm: bool,
 }
 
 /// MediaRail's source label: the package name or the EXE name without extension.
@@ -86,6 +87,15 @@ pub fn source_label(id: &str) -> String {
 }
 
 impl Media {
+    /// Change only the paint treatment; the media worker and its event schedule stay unchanged.
+    pub fn set_holm(&mut self, holm: bool) {
+        if self.holm != holm {
+            self.holm = holm;
+            self.drawn = None;
+            self.card_drawn = None;
+        }
+    }
+
     /// Rail shown: the shell polls the pointer for the card and ticks the progress while playing.
     pub fn shown(&self) -> bool {
         self.rail.as_ref().is_some_and(|r| r.visible)
@@ -172,9 +182,20 @@ impl Media {
         if let Some(surface) = self.rail.as_mut()
             && (self.drawn != Some((rail, filled, snapshot.playing)) || !surface.visible)
         {
-            let color = if snapshot.playing { 0x94C3FF } else { 0x7C8EA9 };
+            let holm = self.holm;
+            let color = if holm {
+                if snapshot.playing { 0x0A84FF } else { 0xA6A6A6 }
+            } else if snapshot.playing {
+                0x94C3FF
+            } else {
+                0x7C8EA9
+            };
             surface.draw(rail, 1.0, 255, |c| {
-                c.fill_round((0.0, 0.0, width as f32, 3.0), 1.5, 0x35455D);
+                c.fill_round(
+                    (0.0, 0.0, width as f32, 3.0),
+                    1.5,
+                    if holm { 0x333333 } else { 0x35455D },
+                );
                 if filled > 0 {
                     c.fill_round((0.0, 0.0, filled as f32, 3.0), 1.5, color);
                 }
@@ -244,16 +265,25 @@ impl Media {
         } else {
             snapshot.source.clone()
         };
-        card.draw(bounds, scale, 250, |c| {
-            c.panel((CARD_W, CARD_H), 8.0, 0x1B2536, 0x5E779A);
-            c.fill_round((16.0, 19.0, 62.0, 62.0), 10.0, 0x2B405A);
+        let holm = self.holm;
+        card.draw(bounds, scale, if holm { 255 } else { 250 }, |c| {
+            if holm {
+                c.fill_round((0.0, 0.0, CARD_W, CARD_H), 24.0, 0x000000);
+            } else {
+                c.panel((CARD_W, CARD_H), 8.0, 0x1B2536, 0x5E779A);
+            }
+            c.fill_round(
+                (16.0, 19.0, 62.0, 62.0),
+                if holm { 16.0 } else { 10.0 },
+                if holm { 0x1C1C1E } else { 0x2B405A },
+            );
             c.text(
                 "♫",
                 (16.0, 19.0, 62.0, 62.0),
                 26.0,
                 400,
                 Align::Center,
-                0x94C3FF,
+                if holm { 0xFFFFFF } else { 0x94C3FF },
             );
             c.text(
                 &title,
@@ -269,27 +299,39 @@ impl Media {
                 11.3,
                 400,
                 Align::Left,
-                0xABC1E1,
+                if holm { 0xA6A6A6 } else { 0xABC1E1 },
             );
-            c.fill_round((91.0, 77.0, 188.0, 23.0), 11.5, 0x2B405A);
+            c.fill_round(
+                (91.0, 77.0, 188.0, 23.0),
+                11.5,
+                if holm { 0x1C1C1E } else { 0x2B405A },
+            );
             c.text(
                 &source,
                 (101.0, 77.0, 170.0, 23.0),
                 11.0,
                 600,
                 Align::Left,
-                0xD0E0F5,
+                if holm { 0xA6A6A6 } else { 0xD0E0F5 },
             );
-            c.ellipse((303.0, 47.0), 20.0, 0x395377);
+            c.ellipse((303.0, 47.0), 20.0, if holm { 0x262626 } else { 0x395377 });
             if snapshot.playing {
                 c.fill_rect((296.0, 39.0, 5.0, 16.0), 0xFFFFFF);
                 c.fill_rect((305.0, 39.0, 5.0, 16.0), 0xFFFFFF);
             } else {
                 c.triangle([(298.0, 38.0), (298.0, 56.0), (313.0, 47.0)], 0xFFFFFF);
             }
-            c.fill_round((16.0, 115.0, 308.0, 4.0), 2.0, 0x40526D);
+            c.fill_round(
+                (16.0, 115.0, 308.0, 4.0),
+                2.0,
+                if holm { 0x333333 } else { 0x40526D },
+            );
             if seek > 0 {
-                c.fill_round((16.0, 115.0, seek as f32, 4.0), 2.0, 0x94C3FF);
+                c.fill_round(
+                    (16.0, 115.0, seek as f32, 4.0),
+                    2.0,
+                    if holm { 0x0A84FF } else { 0x94C3FF },
+                );
             }
         });
         self.card_drawn = Some(key);

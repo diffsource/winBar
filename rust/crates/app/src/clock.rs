@@ -22,6 +22,7 @@ struct Pill {
     surface: Surface,
     layout: u32,
     scale: f32,
+    bottom: bool,
     zone: Option<String>,
     drawn: Option<(Rect, u32, u16)>,
 }
@@ -34,6 +35,7 @@ pub struct Clock {
     zones: Vec<(String, Option<DYNAMIC_TIME_ZONE_INFORMATION>)>,
     world: Vec<String>,
     language: Language,
+    holm: bool,
 }
 
 /// DesignClock.VisibleBar: the part of a bar on its screen, or `None` while it is (partly)
@@ -191,15 +193,17 @@ impl Clock {
         bars: &[Taskbar],
         world: &[String],
         language: Language,
+        holm: bool,
         want: impl Fn(&Taskbar) -> Want,
     ) {
-        if self.language != language {
+        if self.language != language || self.holm != holm {
             self.card_drawn = None;
             for pill in self.pills.values_mut() {
                 pill.drawn = None;
             }
         }
         self.language = language;
+        self.holm = holm;
         if self.world != world {
             self.world = world.to_vec();
             self.zones.clear();
@@ -230,22 +234,34 @@ impl Clock {
                         surface,
                         layout: 0,
                         scale: 1.0,
+                        bottom: true,
                         zone: None,
                         drawn: None,
                     })
                 }
             };
-            let (bounds, scale) = clock_bounds(
+            let (mut bounds, scale) = clock_bounds(
                 visible,
                 bar.screen.bounds,
                 wanted.layout,
                 dpi_scale(bar.bounds),
             );
+            let bottom = bar.bounds.top >= bar.screen.bounds.top + bar.screen.bounds.height() / 2;
+            if holm {
+                let height = bounds.height();
+                bounds.top = if bottom {
+                    visible.bottom - height
+                } else {
+                    visible.top
+                };
+                bounds.bottom = bounds.top + height;
+            }
             pill.layout = wanted.layout;
             pill.scale = scale;
+            pill.bottom = bottom;
             pill.zone = wanted.second_zone;
             if pill.drawn != Some((bounds, pill.layout, minute)) || !pill.surface.visible {
-                paint_pill(pill, bounds, language);
+                paint_pill(pill, bounds, language, holm);
             }
         }
         self.pills
@@ -258,9 +274,10 @@ impl Clock {
     /// Minute tick: repaint every shown pill.
     pub fn tick(&mut self) {
         let language = self.language;
+        let holm = self.holm;
         for pill in self.pills.values_mut().filter(|p| p.surface.visible) {
             let bounds = pill.surface.bounds;
-            paint_pill(pill, bounds, language);
+            paint_pill(pill, bounds, language, holm);
         }
         self.card_drawn = None;
     }
@@ -384,20 +401,29 @@ impl Clock {
             Language::Chinese => "世界时间",
             Language::English => "WORLD TIME",
         };
-        card.draw(bounds, scale, 250, |c| {
-            c.panel((250.0, base_h), 8.0, 0x1B2536, 0x5E779A);
+        let holm = self.holm;
+        card.draw(bounds, scale, if holm { 255 } else { 250 }, |c| {
+            if holm {
+                c.fill_round((0.0, 0.0, 250.0, base_h), 20.0, 0x000000);
+            } else {
+                c.panel((250.0, base_h), 8.0, 0x1B2536, 0x5E779A);
+            }
             c.text(
                 heading,
                 (17.0, 12.0, 216.0, 18.0),
                 10.0,
                 700,
                 Align::Left,
-                0x7DA2D3,
+                if holm { 0xA6A6A6 } else { 0x7DA2D3 },
             );
             for (row, (label, value)) in rows.iter().enumerate() {
                 let y = 39.0 + row as f32 * 43.0;
                 if row > 0 {
-                    c.line((17.0, y - 4.0), (233.0, y - 4.0), 0x3E526F);
+                    c.line(
+                        (17.0, y - 4.0),
+                        (233.0, y - 4.0),
+                        if holm { 0x333333 } else { 0x3E526F },
+                    );
                 }
                 c.text(
                     label,
@@ -405,7 +431,7 @@ impl Clock {
                     12.0,
                     400,
                     Align::Left,
-                    0xB1C9E7,
+                    if holm { 0xA6A6A6 } else { 0xB1C9E7 },
                 );
                 c.text(
                     value,
@@ -421,7 +447,7 @@ impl Clock {
     }
 }
 
-fn paint_pill(pill: &mut Pill, bounds: Rect, language: Language) {
+fn paint_pill(pill: &mut Pill, bounds: Rect, language: Language, holm: bool) {
     let time = now();
     let layout = pill.layout;
     let (w, h) = if layout == 1 {
@@ -431,8 +457,15 @@ fn paint_pill(pill: &mut Pill, bounds: Rect, language: Language) {
     };
     let clock = hhmm(&time);
     let date = date_text(&time, language);
+    let bottom = pill.bottom;
     pill.surface.draw(bounds, pill.scale, 255, |c| {
-        c.panel((w, h), 6.0, 0x1A2233, 0x4B6A99);
+        if holm {
+            // The off-surface half of the rounded rectangle is clipped at the screen edge.
+            let top = if bottom { 0.0 } else { -18.0 };
+            c.fill_round((0.0, top, w, h + 18.0), 18.0, 0x000000);
+        } else {
+            c.panel((w, h), 6.0, 0x1A2233, 0x4B6A99);
+        }
         let area = if layout == 1 {
             (4.0, 7.0, 74.0, 23.0)
         } else {
@@ -446,7 +479,7 @@ fn paint_pill(pill: &mut Pill, bounds: Rect, language: Language) {
                 10.0,
                 400,
                 Align::Center,
-                0xA5C6F5,
+                if holm { 0xA6A6A6 } else { 0xA5C6F5 },
             );
         }
     });
