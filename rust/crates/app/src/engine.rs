@@ -883,7 +883,16 @@ impl Engine {
             .update(!s.hide_taskbar, alt, &visible, label, lang);
         self.clock.hover(pointer, bars);
         self.media.update(bars, pointer, lang);
-        if self.popup.as_mut().is_some_and(|p| p.expired(pointer)) {
+        let on_other_taskbar_area = self.popup.as_ref().is_some_and(|popup| {
+            let Owner::Stack { bar, .. } = popup.owner() else {
+                return false;
+            };
+            bars.iter()
+                .find(|candidate| candidate.handle as isize == bar)
+                .and_then(|taskbar| clock::visible_bar(taskbar.bounds, taskbar.screen.bounds))
+                .is_some_and(|bounds| popup.pointer_on_taskbar_away_from_anchor(pointer, bounds))
+        });
+        if on_other_taskbar_area || self.popup.as_mut().is_some_and(|p| p.expired(pointer)) {
             self.popup = None;
         }
         if self.preview.as_mut().is_some_and(|p| p.expired(pointer)) {

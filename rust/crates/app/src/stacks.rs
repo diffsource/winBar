@@ -678,6 +678,32 @@ pub struct Popup {
     wheel_remainder: i32,
 }
 
+/// A pointer on the same taskbar but away from the anchor has left this mouse-open folder.
+/// The gap between its taskbar anchor and popup is outside `bar`, so it keeps the normal grace.
+fn pointer_on_neighbor(
+    owner: Owner,
+    protected: bool,
+    anchor: Rect,
+    popup: Rect,
+    bar: Rect,
+    pointer: (i32, i32),
+) -> bool {
+    // The anchor is centered on the click point, which may be at one edge of a 32-DIP tile.
+    // Keep a small horizontal corridor so crossing the tile itself cannot dismiss the popup.
+    let near_anchor =
+        pointer.0 >= anchor.left.saturating_sub(16) && pointer.0 < anchor.right.saturating_add(16);
+    matches!(
+        owner,
+        Owner::Stack {
+            keyboard: false,
+            ..
+        }
+    ) && !protected
+        && bar.contains(pointer.0, pointer.1)
+        && !near_anchor
+        && !popup.contains(pointer.0, pointer.1)
+}
+
 const CLOSE_BUTTON: (f32, f32, f32, f32) = (431.0, 20.0, 28.0, 28.0);
 const STACK_SEARCH: (f32, f32, f32, f32) = (18.0, 56.0, 368.0, 34.0);
 const STACK_GRID_Y: f32 = 101.0;
@@ -1534,6 +1560,23 @@ impl Popup {
         self.outside_since = None;
     }
 
+    /// Close promptly when the pointer visits another part of this taskbar. Outside grace still
+    /// lets the pointer cross the gap into this popup, and an in-progress tile drag stays open.
+    pub fn pointer_on_taskbar_away_from_anchor(&self, pointer: (i32, i32), bar: Rect) -> bool {
+        let protected = self.pressed.is_some()
+            || self.dragging
+            || (self.view.search_focused
+                && unsafe { GetForegroundWindow() } == self.surface.window);
+        pointer_on_neighbor(
+            self.view.owner,
+            protected,
+            self.anchor,
+            self.bounds,
+            bar,
+            pointer,
+        )
+    }
+
     /// The idle check of the overlay poll: true when the popup should close. It closes once the
     /// pointer was outside the popup and its anchor for 450 ms. A popup opened from the keyboard
     /// waits for the pointer to come in first, at most 8 s.
@@ -1930,6 +1973,46 @@ pub fn center_anchor(bar: Rect) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neighbor_taskbar_pointer_closes_mouse_folder_but_not_its_popup_or_drag() {
+        let owner = Owner::Stack {
+            bar: 1,
+            slot: 0,
+            keyboard: false,
+        };
+        let rect = |left, top, right, bottom| Rect {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let bar = rect(0, 1008, 1920, 1080);
+        let anchor = rect(100, 1008, 148, 1080);
+        let popup = rect(80, 820, 428, 1000);
+        let close = |owner, protected, pointer| {
+            pointer_on_neighbor(owner, protected, anchor, popup, bar, pointer)
+        };
+        assert!(close(owner, false, (180, 1030))); // neighbor
+        assert!(!close(owner, false, (120, 1030))); // anchor
+        assert!(!close(owner, false, (156, 1030))); // tile edge near anchor
+        assert!(!close(owner, false, (120, 900))); // popup
+        assert!(!close(owner, false, (120, 1004))); // gap into popup
+        assert!(!close(owner, true, (180, 1030))); // pressed or dragging
+        assert!(!pointer_on_neighbor(
+            Owner::Stack {
+                bar: 1,
+                slot: 0,
+                keyboard: true,
+            },
+            false,
+            anchor,
+            popup,
+            bar,
+            (180, 1030),
+        ));
+        assert!(!close(Owner::Shelf, false, (180, 1030)));
+    }
 
     #[test]
     fn completed_icon_lookup_reuses_the_app_identity_but_not_a_changed_launch_path() {
