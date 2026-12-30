@@ -318,6 +318,7 @@ struct ItemUi {
 struct HolmUi {
     canvas: UiWeak<Canvas>,
     core: UiWeak<Path>,
+    start: UiWeak<Path>,
     tray: UiWeak<Path>,
     last: Option<HolmLayout>,
 }
@@ -360,6 +361,7 @@ struct HolmLayout {
     width: f64,
     height: f64,
     core: Span,
+    start: Option<Span>,
     tray: Option<Span>,
 }
 
@@ -738,6 +740,75 @@ fn screen_bounds(element: &UIElement) -> Option<Rect> {
     usable(&bounds).then_some(bounds)
 }
 
+/// A task button can live in a different XAML root from BackgroundFill. Its own automation
+/// peer can also be absent, even while the root has a valid screen rectangle. Measure the
+/// button inside that root and project through the root's screen bounds instead.
+fn span_via_xaml_root(element: &UIElement, surface: Rect, width: f64) -> Option<Span> {
+    if element.Visibility().ok()? != VISIBLE {
+        return None;
+    }
+    let frame = element.cast::<FrameworkElement>().ok()?;
+    let element_width = frame.ActualWidth().ok()?;
+    let element_height = frame.ActualHeight().ok()?;
+    if element_width < 8.0 || element_height < 8.0 {
+        return None;
+    }
+    let root = element.cast::<IUIElement10>().ok()?.XamlRoot().ok()?.Content().ok()?;
+    let root_frame = root.cast::<FrameworkElement>().ok()?;
+    let root_width = root_frame.ActualWidth().ok()?;
+    let root_height = root_frame.ActualHeight().ok()?;
+    if root_width < 200.0 || root_height < 20.0 {
+        return None;
+    }
+    let root_screen = screen_bounds(&root)?;
+    let local = element
+        .TransformToVisual(&root)
+        .and_then(|transform: GeneralTransform| {
+            transform.TransformBounds(Rect {
+                x: 0.0,
+                y: 0.0,
+                width: element_width as f32,
+                height: element_height as f32,
+            })
+        })
+        .ok()?;
+    if !usable(&local) {
+        return None;
+    }
+    let scale_x = f64::from(root_screen.width) / root_width;
+    let scale_y = f64::from(root_screen.height) / root_height;
+    let bounds = Rect {
+        x: (f64::from(root_screen.x) + f64::from(local.x) * scale_x) as f32,
+        y: (f64::from(root_screen.y) + f64::from(local.y) * scale_y) as f32,
+        width: (f64::from(local.width) * scale_x) as f32,
+        height: (f64::from(local.height) * scale_y) as f32,
+    };
+    span_from_screen(bounds, surface, width)
+}
+
+fn button_span(
+    element: &UIElement,
+    surface: &UIElement,
+    surface_screen: Option<Rect>,
+    width: f64,
+    same_root: bool,
+) -> Option<Span> {
+    let valid = |span: &Span| {
+        span.left >= -2.0 && span.right <= width + 2.0 && span.width() <= 320.0
+    };
+    let direct = same_root
+        .then(|| span_in_background(element, surface))
+        .flatten();
+    direct
+        .filter(&valid)
+        .or_else(|| {
+            let screen = surface_screen?;
+            let bounds = screen_bounds(element)?;
+            span_from_screen(bounds, screen, width).filter(&valid)
+        })
+        .or_else(|| span_via_xaml_root(element, surface_screen?, width).filter(&valid))
+}
+
 /// Windows UI Automation and HWND bounds use screen pixels; the background Grid uses DIPs.
 /// The Grid's own screen bounds provide both its origin and DPI scale, including when Explorer
 /// insets the taskbar background on a secondary display.
@@ -862,21 +933,38 @@ fn holm_bar(root: usize, background: &UIElement) -> Option<HWND> {
     bars.first().copied().filter(|_| bars.len() == 1)
 }
 
-/// Expand from native app buttons into immediately adjacent Start/Search/Task View controls.
-/// Distant widgets and other taskbar clusters remain outside the central island.
+/// Expand from individual app buttons into adjacent Start/Search/Task View controls. A broad
+/// native task-list HWND is not a button: it can contain hundreds of pixels of empty spacer.
 fn app_cluster(parts: &[(Span, bool)], width: f64) -> Option<Span> {
-    let mut cluster = parts
+    let mut apps = parts
         .iter()
-        .filter(|(_, app)| *app)
+        .filter(|(span, app)| *app && span.width() <= 320.0)
         .map(|(span, _)| *span)
-        .reduce(Span::union)
-        .or_else(|| {
-            parts.iter().map(|(span, _)| *span).min_by(|a, b| {
-                ((a.left + a.right) / 2.0 - width / 2.0)
-                    .abs()
-                    .total_cmp(&((b.left + b.right) / 2.0 - width / 2.0).abs())
-            })
-        })?;
+        .collect::<Vec<_>>();
+    apps.sort_by(|a, b| a.left.total_cmp(&b.left));
+    let mut groups = Vec::<(Span, usize)>::new();
+    for app in apps {
+        if let Some((span, count)) = groups.last_mut()
+            && span.gap(app) <= 14.0
+        {
+            *span = span.union(app);
+            *count += 1;
+        } else {
+            groups.push((app, 1));
+        }
+    }
+    let mut cluster = groups
+        .into_iter()
+        .max_by(|a, b| {
+            a.1.cmp(&b.1)
+                .then_with(|| a.0.width().total_cmp(&b.0.width()))
+                .then_with(|| {
+                    let ac = (a.0.left + a.0.right) / 2.0;
+                    let bc = (b.0.left + b.0.right) / 2.0;
+                    (bc - width / 2.0).abs().total_cmp(&(ac - width / 2.0).abs())
+                })
+        })?
+        .0;
     for _ in 0..parts.len() {
         let mut grew = false;
         for &(part, app) in parts {
@@ -891,6 +979,25 @@ fn app_cluster(parts: &[(Span, bool)], width: f64) -> Option<Span> {
         if !grew {
             break;
         }
+    }
+    Some(cluster)
+}
+
+/// When the Windows Start/Search controls are detached from the app row, give their nearest
+/// left-hand cluster its own compact backing rather than filling the intervening desktop.
+fn detached_start(parts: &[(Span, bool)], app: Span) -> Option<Span> {
+    let mut parts = parts
+        .iter()
+        .filter(|(span, is_app)| !is_app && span.right + 14.0 < app.left && span.width() <= 320.0)
+        .map(|(span, _)| *span)
+        .collect::<Vec<_>>();
+    parts.sort_by(|a, b| b.right.total_cmp(&a.right));
+    let mut cluster = *parts.first()?;
+    for part in parts.into_iter().skip(1) {
+        if cluster.gap(part) > 14.0 {
+            break;
+        }
+        cluster = cluster.union(part);
     }
     Some(cluster)
 }
@@ -912,9 +1019,17 @@ fn holm_islands(
     width: f64,
     height: f64,
     app_content: Span,
+    start_content: Option<Span>,
     tray_content: Option<Span>,
 ) -> Option<HolmLayout> {
     let mut core = padded_span(app_content, 16.0, 150.0, width)?;
+    let mut start = start_content.and_then(|span| padded_span(span, 8.0, 52.0, width));
+    if let Some(left) = start
+        && core.left - left.right < HOLM_MIN_GAP
+    {
+        core = core.union(left);
+        start = None;
+    }
     let mut tray = tray_content.and_then(|span| padded_span(span, 12.0, 44.0, width));
     if let (Some(raw_tray), Some(right)) = (tray_content, tray.as_mut()) {
         // Keep a clear gap between the curved shoulder tips. Trim decorative padding first;
@@ -933,6 +1048,7 @@ fn holm_islands(
         width,
         height,
         core,
+        start,
         tray,
     })
 }
@@ -983,26 +1099,31 @@ fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
             state.config(root),
         )
     };
+    // The background Grid and task buttons are sometimes in different XAML roots. Prefer
+    // individual button rectangles over the much wider native task-list container.
+    let surface_screen = screen_bounds(&surface);
     let mut measured = parts
         .iter()
-        .filter(|part| part.root == root)
         .filter_map(|part| {
             let element = part.element.get()?;
-            let span = span_in_background(&element, &surface)?;
-            (span.left >= -2.0 && span.right <= width + 2.0 && span.width() <= width * 0.8)
-                .then_some((span, part.app))
+            let span = button_span(&element, &surface, surface_screen, width, part.root == root)?;
+            Some((span, part.app))
         })
         .collect::<Vec<_>>();
     if !measured.iter().any(|(_, app)| *app) {
         measured.extend(
             pinned
                 .iter()
-                .filter(|item| item.root == root)
                 .filter_map(|item| {
                     let button = item.button.get()?.cast::<UIElement>().ok()?;
-                    let span = span_in_background(&button, &surface)?;
-                    (span.left >= -2.0 && span.right <= width + 2.0 && span.width() <= width * 0.8)
-                        .then_some((span, true))
+                    let span = button_span(
+                        &button,
+                        &surface,
+                        surface_screen,
+                        width,
+                        item.root == root,
+                    )?;
+                    Some((span, true))
                 }),
         );
     }
@@ -1028,31 +1149,6 @@ fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
     // controls define the island; consult native geometry only if Explorer does not expose them
     // in the same XAML root as BackgroundFill.
     let mut tray_content = measured_tray(false);
-    let surface_screen = if !measured.iter().any(|(_, app)| *app) || tray_content.is_none() {
-        // The Fill can be inset or transformed independently of this Grid. Only the exact
-        // Grid's screen bounds can scale HWND/UIA coordinates into its ActualWidth safely.
-        screen_bounds(&surface)
-    } else {
-        None
-    };
-    if !measured.iter().any(|(_, app)| *app)
-        && let Some(screen) = surface_screen
-    {
-        measured.extend(parts.iter().filter_map(|part| {
-            let element = part.element.get()?;
-            let bounds = screen_bounds(&element)?;
-            let span = span_from_screen(bounds, screen, width)?;
-            (span.width() <= width * 0.8).then_some((span, part.app))
-        }));
-        if !measured.iter().any(|(_, app)| *app) {
-            measured.extend(pinned.iter().filter_map(|item| {
-                let button = item.button.get()?.cast::<UIElement>().ok()?;
-                let bounds = screen_bounds(&button)?;
-                let span = span_from_screen(bounds, screen, width)?;
-                (span.width() <= width * 0.8).then_some((span, true))
-            }));
-        }
-    }
     if tray_available
         && tray_content.is_none()
         && let Some(screen) = surface_screen
@@ -1066,16 +1162,17 @@ fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
             .filter(|span| span.left > width * 0.45 && span.width() <= width * 0.6)
             .reduce(Span::union);
     }
-    if (!measured.iter().any(|(_, app)| *app) || tray_content.is_none())
-        && let Some(screen) = surface_screen
+    if let Some(screen) = surface_screen
         && let Some(bar) = holm_bar(root, background)
     {
-        if !measured.iter().any(|(_, app)| *app)
-            && let Some(task_list) = native_part_span(bar, "MSTaskSwWClass", screen, width)
-            && task_list.width() <= width * 0.8
+        if measured.iter().any(|(_, app)| *app)
+            && let Some(start) = native_part_span(bar, "Start", screen, width)
+            && start.width() <= 100.0
         {
-            measured.push((task_list, true));
-            if let Some(start) = native_part_span(bar, "Start", screen, width) {
+            if !measured
+                .iter()
+                .any(|(span, app)| !app && span.gap(start) < 4.0)
+            {
                 measured.push((start, false));
             }
         }
@@ -1085,13 +1182,14 @@ fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
         }
     }
     let app_content = app_cluster(&measured, width)?;
+    let start_content = detached_start(&measured, app_content);
     tray_content = tray_content_or_frame(tray_content, measured_tray(true), app_content, width);
     if tray_available && tray_content.is_none() {
         // A visible native right area must not float over the desktop without a backing island.
         // Keep Explorer's original surface until its geometry can be measured again.
         return None;
     }
-    holm_islands(width, height, app_content, tray_content)
+    holm_islands(width, height, app_content, start_content, tray_content)
 }
 
 fn create_holm(background: &UIElement) -> windows_core::Result<HolmUi> {
@@ -1113,14 +1211,16 @@ fn create_holm(background: &UIElement) -> windows_core::Result<HolmUi> {
         Ok(path)
     };
     let core = make()?;
+    let start = make()?;
     let tray = make()?;
     let children = canvas.cast::<Panel>()?.Children()?;
-    for path in [&core, &tray] {
+    for path in [&core, &start, &tray] {
         children.Append(&path.cast::<UIElement>()?)?;
     }
     let holm = HolmUi {
         canvas: UiWeak::new(&canvas).ok_or_else(holm_error)?,
         core: UiWeak::new(&core).ok_or_else(holm_error)?,
+        start: UiWeak::new(&start).ok_or_else(holm_error)?,
         tray: UiWeak::new(&tray).ok_or_else(holm_error)?,
         last: None,
     };
@@ -1241,6 +1341,23 @@ fn show_tray(ui: &HolmUi, tray: Option<Span>, height: f64) -> windows_core::Resu
     Ok(())
 }
 
+fn show_start(ui: &HolmUi, start: Option<Span>, height: f64) -> windows_core::Result<()> {
+    let panel = ui.start.get().ok_or_else(holm_error)?;
+    panel
+        .cast::<UIElement>()?
+        .SetVisibility(if start.is_some() { VISIBLE } else { COLLAPSED })?;
+    if let Some(start) = start {
+        place_holm(
+            &panel,
+            start,
+            height,
+            height.min(HOLM_CORE_HEIGHT),
+            HOLM_CORE_RADIUS,
+        )?;
+    }
+    Ok(())
+}
+
 fn update_holm(ui: &mut HolmUi, layout: HolmLayout) -> windows_core::Result<()> {
     if ui.last == Some(layout) {
         return Ok(());
@@ -1259,6 +1376,7 @@ fn update_holm(ui: &mut HolmUi, layout: HolmLayout) -> windows_core::Result<()> 
         core_height,
         HOLM_CORE_RADIUS,
     )?;
+    show_start(ui, layout.start, layout.height)?;
     show_tray(ui, layout.tray, layout.height)?;
     ui.last = Some(layout);
     Ok(())
@@ -4021,7 +4139,7 @@ mod holm_tests {
         );
         assert_eq!(tray_content_or_frame(None, Some(frame), app, 1920.0), None);
         assert!(
-            holm_islands(1920.0, 52.0, app, Some(leaves))
+            holm_islands(1920.0, 52.0, app, None, Some(leaves))
                 .is_some_and(|layout| layout.tray.is_some())
         );
     }
@@ -4035,6 +4153,7 @@ mod holm_tests {
                 left: 500.0,
                 right: 600.0,
             },
+            None,
             Some(Span {
                 left: 640.0,
                 right: 850.0,
@@ -4060,6 +4179,7 @@ mod holm_tests {
                 left: 500.0,
                 right: 600.0,
             },
+            None,
             Some(Span {
                 left: 615.0,
                 right: 800.0,
@@ -4073,6 +4193,7 @@ mod holm_tests {
                 left: 500.0,
                 right: 600.0,
             },
+            None,
             Some(Span {
                 left: 628.0,
                 right: 800.0,
@@ -4092,6 +4213,7 @@ mod holm_tests {
                 left: 100.0,
                 right: 220.0,
             },
+            None,
             Some(Span {
                 left: 259.5,
                 right: 469.5,
@@ -4138,6 +4260,36 @@ mod holm_tests {
                 left: 452.0,
                 right: 596.0
             })
+        );
+    }
+
+    #[test]
+    fn detached_start_stays_compact_when_apps_have_a_large_leading_gap() {
+        // A 150% display captured Start near x=188 DIP and the app row near x=450 DIP.
+        // The native task-list HWND spans the gap, but visible button bounds do not.
+        let parts = [
+            (Span { left: 188.0, right: 233.0 }, false),
+            (Span { left: 449.0, right: 493.0 }, false),
+            (Span { left: 493.0, right: 541.0 }, true),
+            (Span { left: 541.0, right: 589.0 }, true),
+        ];
+        let app = Span { left: 449.0, right: 589.0 };
+        assert_eq!(app_cluster(&parts, 1280.0), Some(app));
+        let start = detached_start(&parts, app);
+        assert_eq!(start, Some(Span { left: 188.0, right: 233.0 }));
+        let layout = holm_islands(1280.0, 52.0, app, start, None);
+        assert!(layout.is_some_and(|layout| {
+            layout.start.is_some_and(|start| {
+                start.width() <= 70.0 && layout.core.left - start.right >= HOLM_MIN_GAP
+            })
+        }));
+    }
+
+    #[test]
+    fn broad_native_task_list_is_not_an_app_button() {
+        assert_eq!(
+            app_cluster(&[(Span { left: 233.0, right: 721.0 }, true)], 1280.0),
+            None
         );
     }
 
