@@ -194,10 +194,12 @@ pub struct ThemePackage {
     pub auto_contrast: bool,
     pub context_style: bool,
     pub maximized_style: u32,
+    /// Optional dock silhouette. Version 1 designs always use the standard shape.
+    pub dock_shape: u32,
 }
 
 impl ThemePackage {
-    /// `ThemePackage.Import`: exactly the eight known fields, Version 1, sane name and description.
+    /// Version 1 remains compatible with C# designs; Version 2 adds the dock silhouette.
     pub fn import(json: &str) -> Option<Self> {
         if json.len() > 16 * 1024 {
             return None;
@@ -215,7 +217,13 @@ impl ThemePackage {
             "ContextStyle",
             "MaximizedStyle",
         ];
-        if p.len() != FIELDS.len() || !FIELDS.iter().all(|f| p.contains_key(*f)) {
+        let version = p.get("Version").and_then(Value::as_u64)?;
+        let v2 = version == 2;
+        if !matches!(version, 1 | 2)
+            || p.len() != FIELDS.len() + (if v2 { 1 } else { 0 })
+            || !FIELDS.iter().all(|f| p.contains_key(*f))
+            || (v2 && !p.contains_key("DockShape"))
+        {
             return None;
         }
         let number = |key: &str| p.get(key).and_then(Value::as_i64);
@@ -229,9 +237,11 @@ impl ThemePackage {
         let style = number("Style").filter(|s| (0..=5).contains(s))?;
         let maximized = number("MaximizedStyle").filter(|s| (0..=5).contains(s))?;
         let color = number("Color").and_then(|c| i32::try_from(c).ok())?;
-        if number("Version") != Some(1) {
-            return None;
-        }
+        let dock_shape = if v2 {
+            number("DockShape").filter(|shape| (0..=1).contains(shape))? as u32
+        } else {
+            0
+        };
         Some(Self {
             name: line("Name", 32)?,
             description: line("Description", 80)?,
@@ -240,12 +250,13 @@ impl ThemePackage {
             auto_contrast: boolean("AutoContrast")?,
             context_style: boolean("ContextStyle")?,
             maximized_style: maximized as u32,
+            dock_shape,
         })
     }
 
     pub fn export(&self) -> String {
         let value = serde_json::json!({
-            "Version": 1,
+            "Version": if self.dock_shape == 0 { 1 } else { 2 },
             "Name": self.name,
             "Description": self.description,
             "Style": self.style,
@@ -254,13 +265,17 @@ impl ThemePackage {
             "ContextStyle": self.context_style,
             "MaximizedStyle": self.maximized_style,
         });
+        let mut value = value;
+        if self.dock_shape != 0 {
+            value["DockShape"] = self.dock_shape.into();
+        }
         serde_json::to_string_pretty(&value).unwrap_or_default()
     }
 
-    /// "shared-" and 12 hex digits of SHA-256 over the canonical text, as the C# build computes it.
+    /// Version 1 keeps the C# id; Version 2 includes the shape to avoid a palette collision.
     pub fn id(&self) -> String {
         let bool_text = |b: bool| if b { "True" } else { "False" };
-        let canonical = format!(
+        let mut canonical = format!(
             "{}\n{}\n{}\n{}\n{}\n{}\n{}",
             self.name,
             self.description,
@@ -270,6 +285,10 @@ impl ThemePackage {
             bool_text(self.context_style),
             self.maximized_style
         );
+        if self.dock_shape != 0 {
+            canonical.push('\n');
+            canonical.push_str(&self.dock_shape.to_string());
+        }
         let mut input = canonical.into_bytes();
         let mut hash = [0u8; 32];
         // BCRYPT_SHA256_ALG_HANDLE is the pseudo handle 0x41.
@@ -298,6 +317,7 @@ impl ThemePackage {
             && self.auto_contrast == s.auto_contrast
             && self.context_style == s.context_style
             && self.maximized_style == s.maximized_style
+            && self.dock_shape == s.dock_shape
             && !s.app_accent
             && !s.wallpaper_accent
     }
@@ -989,6 +1009,8 @@ impl Workspace {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub style: u32,
+    /// 0 native taskbar silhouette, 1 Holm Classic black islands.
+    pub dock_shape: u32,
     /// ARGB, stored in JSON as a signed 32-bit integer.
     pub color: u32,
     pub auto_contrast: bool,
@@ -1319,6 +1341,9 @@ impl Store {
         put("Name", name.into());
         put("ThemeId", s.theme().map(|t| t.id).into());
         put("Style", s.style.into());
+        if s.dock_shape != 0 {
+            put("DockShape", s.dock_shape.into());
+        }
         put("Color", (s.color as i32).into());
         put("AutoContrast", s.auto_contrast.into());
         put("WallpaperAccent", s.wallpaper_accent.into());
@@ -1408,6 +1433,13 @@ impl Store {
         ];
         for (key, value) in fields {
             self.doc.insert(key.to_string(), value);
+        }
+        // A scene saved before dock shapes existed restores the original silhouette.
+        if scene.contains_key("DockShape") {
+            self.doc
+                .insert("DockShape".to_string(), range("DockShape", 0, 0, 1));
+        } else {
+            self.doc.remove("DockShape");
         }
         for key in [
             "AutoContrast",
@@ -1505,6 +1537,13 @@ impl Store {
         for (key, value) in fields {
             self.doc.insert(key.to_string(), value);
         }
+        // Legacy profiles have no dock shape and restore the standard silhouette.
+        if p.contains_key("DockShape") {
+            self.doc
+                .insert("DockShape".to_string(), range("DockShape", 0, 0, 1));
+        } else {
+            self.doc.remove("DockShape");
+        }
         for key in [
             "AutoContrast",
             "WallpaperAccent",
@@ -1563,6 +1602,9 @@ impl Store {
         };
         put("Version", 1.into());
         put("Style", s.style.into());
+        if s.dock_shape != 0 {
+            put("DockShape", s.dock_shape.into());
+        }
         put("Color", (s.color as i32).into());
         put("AutoContrast", s.auto_contrast.into());
         put("WallpaperAccent", s.wallpaper_accent.into());
@@ -1898,6 +1940,7 @@ impl Settings {
             .unwrap_or_default();
         Self {
             style: clamp(doc, "Style", 0, 0, 5),
+            dock_shape: clamp(doc, "DockShape", 0, 0, 1),
             color: argb(int(doc, "Color"), 0x4000_0000),
             auto_contrast: flag(doc, "AutoContrast"),
             context_style: flag(doc, "ContextStyle"),
@@ -2142,6 +2185,40 @@ mod tests {
         store.apply_profile(0).unwrap();
         assert!(store.settings.edge_handle);
         assert_eq!(store.settings.edge_handle_style, 1);
+    }
+
+    #[test]
+    fn dock_shape_defaults_and_round_trips_through_scenes_and_profiles() {
+        assert_eq!(parse("{}").dock_shape, 0);
+        assert_eq!(parse(r#"{"DockShape": 9}"#).dock_shape, 1);
+        let mut store = Store {
+            path: PathBuf::new(),
+            doc: Map::new(),
+            invalid: false,
+            unreadable: false,
+            settings: parse("{}"),
+        };
+        store.set("DockShape", 1.into());
+        let scene = store.capture_scene("Holm", false);
+        store.save_profile(0, &[], false);
+        store.set("DockShape", 0.into());
+        store.apply_scene(&scene).unwrap();
+        assert_eq!(store.settings.dock_shape, 1);
+        store.set("DockShape", 0.into());
+        store.apply_profile(0).unwrap();
+        assert_eq!(store.settings.dock_shape, 1);
+
+        let legacy_scene = serde_json::json!({"Version": 1});
+        store
+            .apply_scene(legacy_scene.as_object().unwrap())
+            .unwrap();
+        assert_eq!(store.settings.dock_shape, 0);
+        assert!(store.value("DockShape").is_none());
+        store.set("DockShape", 1.into());
+        store.set("Profiles", serde_json::json!([{"Version": 1}, null]));
+        store.apply_profile(0).unwrap();
+        assert_eq!(store.settings.dock_shape, 0);
+        assert!(store.value("DockShape").is_none());
     }
 
     #[test]
@@ -2545,7 +2622,21 @@ mod tests {
         let theme = ThemePackage::import(json).unwrap();
         assert_eq!(theme.color, 0xA02A405A);
         assert_eq!(theme.id(), "shared-c64f55b1cec2");
-        assert_eq!(ThemePackage::import(&theme.export()), Some(theme));
+        assert_eq!(theme.dock_shape, 0);
+        assert_eq!(ThemePackage::import(&theme.export()), Some(theme.clone()));
+        let holm = ThemePackage {
+            dock_shape: 1,
+            ..ThemePackage::import(json).unwrap()
+        };
+        let exported = holm.export();
+        assert!(exported.contains("\"Version\": 2"));
+        assert!(exported.contains("\"DockShape\": 1"));
+        assert_eq!(ThemePackage::import(&exported), Some(holm.clone()));
+        assert_ne!(holm.id(), theme.id());
+        assert!(
+            ThemePackage::import(&exported.replace("\"DockShape\": 1", "\"DockShape\": 9"))
+                .is_none()
+        );
         // Unknown fields, a wrong version or an empty name are refused.
         assert!(ThemePackage::import(&json.replace("}", r#","Path":"x"}"#)).is_none());
         assert!(ThemePackage::import(&json.replace(r#""Version":1"#, r#""Version":2"#)).is_none());

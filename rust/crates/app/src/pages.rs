@@ -424,6 +424,7 @@ fn shared_themes(e: &Engine) -> Vec<ThemePackage> {
 fn apply_package(e: &mut Engine, p: &ThemePackage) {
     let store = &mut e.store;
     store.set("Style", p.style.into());
+    store.set("DockShape", p.dock_shape.into());
     store.set("Color", (p.color as i32).into());
     store.set("AutoContrast", p.auto_contrast.into());
     store.set("AppAccent", false.into());
@@ -673,15 +674,18 @@ impl Page<'_> {
         let shared = shared_themes(self.e);
         let mut options: Vec<String> = THEMES.iter().map(|t| t.name.to_string()).collect();
         options.extend(shared.iter().map(|t| t.name.clone()));
-        let current = s
+        let built_in = s
             .theme()
-            .and_then(|t| THEMES.iter().position(|x| x.id == t.id))
-            .or_else(|| {
-                shared
-                    .iter()
-                    .position(|t| t.matches(s))
-                    .map(|i| i + THEMES.len())
-            });
+            .and_then(|t| THEMES.iter().position(|x| x.id == t.id));
+        let imported = shared
+            .iter()
+            .position(|t| t.matches(s))
+            .map(|i| i + THEMES.len());
+        let current = if s.dock_shape == 0 {
+            built_in.or(imported)
+        } else {
+            imported.or(built_in)
+        };
         let index = current.unwrap_or_else(|| {
             options.push(self.l("Custom", "Eigenes", "Eigets"));
             options.len() - 1
@@ -809,199 +813,221 @@ impl Page<'_> {
             ]);
         }
         rows.extend([
-            Row::Section(self.l("Style and color", "Stil und Farbe", "Stil und Farb")),
+            Row::Section(self.l("Taskbar silhouette", "Taskleistenform", "Taskleischteform")),
             choice(
-                self.l("Taskbar style", "Taskleisten-Stil", "Taskleischte-Stil"),
-                style_names(lang),
-                s.style as usize,
+                self.l("Shape", "Form", "Form"),
+                vec![
+                    self.l("Standard taskbar", "Standard-Taskleiste", "Standard-Taskleischte"),
+                    self.l("Holm Classic", "Holm Classic", "Holm Classic"),
+                ],
+                s.dock_shape as usize,
                 true,
-                act(|shell, v| {
-                    save(shell, |e| {
-                        e.store.set("Style", v.into());
-                        let color = e.store.settings.color;
-                        set_color(e, color);
-                    })
+                act(|shell, shape| {
+                    save(shell, |e| e.store.set("DockShape", shape.into()))
                 }),
             ),
-            Row::ChoiceHint(match s.style {
-                0 => self.l("The taskbar looks as Windows draws it.", "Die Taskleiste sieht aus, wie Windows sie zeichnet.", "D Taskleischte gseht us, wie Windows sie zeichnet."),
-                1 => self.l("No background at all: the wallpaper shows through.", "Kein Hintergrund: das Hintergrundbild scheint durch.", "Kei Hintergrund: s Hintergrundbild schiint dure."),
-                2 => self.l("A flat color with your opacity.", "Eine flache Farbe mit deiner Deckkraft.", "E flachi Farb mit dinere Deckchraft."),
-                3 => self.l("Blurs what is behind the taskbar, tinted with your color.", "Verwischt, was hinter der Taskleiste liegt, mit deiner Farbe getönt.", "Verwüscht, was hinder de Taskleischte isch, mit dinere Farb tönt."),
-                4 => self.l("Frosted glass like Windows menus, tinted with your color.", "Milchglas wie in Windows-Menüs, mit deiner Farbe getönt.", "Milchglas wie i de Windows-Menüs, mit dinere Farb tönt."),
-                _ => self.l("Transparent, with a contrast layer that follows the wallpaper so icons stay readable.", "Transparent, mit einer Kontrastschicht nach dem Hintergrundbild, damit Symbole lesbar bleiben.", "Transparänt, mit ere Kontrascht-Schicht nach em Hintergrundbild, damit d Symbol läsbar bliibet."),
-            }),
+            Row::ChoiceHint(self.l(
+                "Holm Classic draws solid black app and tray islands at the screen edge. Your color settings are kept for the standard shape.",
+                "Holm Classic zeichnet schwarze App- und Tray-Inseln am Bildschirmrand. Deine Farbeinstellungen bleiben für die Standardform erhalten.",
+                "Holm Classic zeichnet schwarzi App- und Tray-Inslä am Bildschirmrand. Dini Farb-Iistellige bliibed für d Standardform erhalte.",
+            )),
         ]);
-        let main_tinted = (2..=4).contains(&s.style);
-        let tinted = main_tinted || (s.context_style && (2..=4).contains(&s.maximized_style));
-        if tinted && !main_tinted {
-            rows.push(Row::Hint(self.l(
-                "These color controls apply while a window is maximized.",
-                "Diese Farbregler gelten, solange ein Fenster maximiert ist.",
-                "Die Farbregler gälted, solang es Fänschter maximiert isch.",
-            )));
-        }
-        let automatic = s.auto_contrast || s.wallpaper_accent || s.app_accent;
-        if tinted && !automatic {
-            rows.push(Row::Item {
-                label: self.l("Color", "Farbe", "Farb"),
-                buttons: vec![(
-                    format!(
-                        "#{:06X} · {}",
-                        s.color & 0xFF_FFFF,
-                        self.l("change…", "ändern…", "ändere…")
-                    ),
-                    act(|shell, _| {
-                        let current =
-                            ENGINE.with_borrow(|e| e.as_ref().map(|e| e.store.settings.color));
-                        if let Some(color) = current.and_then(pick_color) {
-                            save(shell, |e| set_color(e, color));
-                        }
-                    }),
-                )],
-            });
-        } else if tinted {
-            rows.push(Row::Hint(self.l(
-                "The color is chosen automatically while a tint below is on.",
-                "Die Farbe wird automatisch gewählt, solange unten eine Tönung aktiv ist.",
-                "D Farb wird automatisch gwählt, solang unde e Tönig aa isch.",
-            )));
-        }
-        if !tinted {
-            rows.push(Row::Hint(self.l(
-                "Color and tint controls appear with Tinted color, Blur or Acrylic, including when used for maximized windows.",
-                "Farbe und Tönung erscheinen bei Farbe (getönt), Blur oder Acrylic, auch als Stil für maximierte Fenster.",
-                "Farb und Tönig erschiined bi Farb (tönt), Blur oder Acrylic, au als Stil für maximierti Fänschter.",
-            )));
-        }
-        let alpha = s.color >> 24;
-        if tinted || self.search_mode {
+        if s.dock_shape == 0 || self.search_mode {
             rows.extend([
-                slider(
-                    self.l("Opacity", "Deckkraft", "Deckchraft"),
-                    ((alpha * 100 + 127) / 255) as i32,
-                    (0, 100),
-                    "%",
-                    tinted,
-                    act(|shell, percent| {
-                        crate::preview_settings(shell, |e| {
-                            let color = opacity_color(e.store.settings.color, percent);
-                            set_color(e, color);
-                        });
-                    }),
-                    act(|shell, percent| {
+                Row::Section(self.l("Style and color", "Stil und Farbe", "Stil und Farb")),
+                choice(
+                    self.l("Taskbar style", "Taskleisten-Stil", "Taskleischte-Stil"),
+                    style_names(lang),
+                    s.style as usize,
+                    true,
+                    act(|shell, v| {
                         save(shell, |e| {
-                            let color = opacity_color(e.store.settings.color, percent);
+                            e.store.set("Style", v.into());
+                            let color = e.store.settings.color;
                             set_color(e, color);
-                        });
+                        })
                     }),
                 ),
+                Row::ChoiceHint(match s.style {
+                    0 => self.l("The taskbar looks as Windows draws it.", "Die Taskleiste sieht aus, wie Windows sie zeichnet.", "D Taskleischte gseht us, wie Windows sie zeichnet."),
+                    1 => self.l("No background at all: the wallpaper shows through.", "Kein Hintergrund: das Hintergrundbild scheint durch.", "Kei Hintergrund: s Hintergrundbild schiint dure."),
+                    2 => self.l("A flat color with your opacity.", "Eine flache Farbe mit deiner Deckkraft.", "E flachi Farb mit dinere Deckchraft."),
+                    3 => self.l("Blurs what is behind the taskbar, tinted with your color.", "Verwischt, was hinter der Taskleiste liegt, mit deiner Farbe getönt.", "Verwüscht, was hinder de Taskleischte isch, mit dinere Farb tönt."),
+                    4 => self.l("Frosted glass like Windows menus, tinted with your color.", "Milchglas wie in Windows-Menüs, mit deiner Farbe getönt.", "Milchglas wie i de Windows-Menüs, mit dinere Farb tönt."),
+                    _ => self.l("Transparent, with a contrast layer that follows the wallpaper so icons stay readable.", "Transparent, mit einer Kontrastschicht nach dem Hintergrundbild, damit Symbole lesbar bleiben.", "Transparänt, mit ere Kontrascht-Schicht nach em Hintergrundbild, damit d Symbol läsbar bliibet."),
+                }),
+            ]);
+            let main_tinted = (2..=4).contains(&s.style);
+            let tinted = main_tinted || (s.context_style && (2..=4).contains(&s.maximized_style));
+            if tinted && !main_tinted {
+                rows.push(Row::Hint(self.l(
+                    "These color controls apply while a window is maximized.",
+                    "Diese Farbregler gelten, solange ein Fenster maximiert ist.",
+                    "Die Farbregler gälted, solang es Fänschter maximiert isch.",
+                )));
+            }
+            let automatic = s.auto_contrast || s.wallpaper_accent || s.app_accent;
+            if tinted && !automatic {
+                rows.push(Row::Item {
+                    label: self.l("Color", "Farbe", "Farb"),
+                    buttons: vec![(
+                        format!(
+                            "#{:06X} · {}",
+                            s.color & 0xFF_FFFF,
+                            self.l("change…", "ändern…", "ändere…")
+                        ),
+                        act(|shell, _| {
+                            let current =
+                                ENGINE.with_borrow(|e| e.as_ref().map(|e| e.store.settings.color));
+                            if let Some(color) = current.and_then(pick_color) {
+                                save(shell, |e| set_color(e, color));
+                            }
+                        }),
+                    )],
+                });
+            } else if tinted {
+                rows.push(Row::Hint(self.l(
+                    "The color is chosen automatically while a tint below is on.",
+                    "Die Farbe wird automatisch gewählt, solange unten eine Tönung aktiv ist.",
+                    "D Farb wird automatisch gwählt, solang unde e Tönig aa isch.",
+                )));
+            }
+            if !tinted {
+                rows.push(Row::Hint(self.l(
+                    "Color and tint controls appear with Tinted color, Blur or Acrylic, including when used for maximized windows.",
+                    "Farbe und Tönung erscheinen bei Farbe (getönt), Blur oder Acrylic, auch als Stil für maximierte Fenster.",
+                    "Farb und Tönig erschiined bi Farb (tönt), Blur oder Acrylic, au als Stil für maximierti Fänschter.",
+                )));
+            }
+            let alpha = s.color >> 24;
+            if tinted || self.search_mode {
+                rows.extend([
+                    slider(
+                        self.l("Opacity", "Deckkraft", "Deckchraft"),
+                        ((alpha * 100 + 127) / 255) as i32,
+                        (0, 100),
+                        "%",
+                        tinted,
+                        act(|shell, percent| {
+                            crate::preview_settings(shell, |e| {
+                                let color = opacity_color(e.store.settings.color, percent);
+                                set_color(e, color);
+                            });
+                        }),
+                        act(|shell, percent| {
+                            save(shell, |e| {
+                                let color = opacity_color(e.store.settings.color, percent);
+                                set_color(e, color);
+                            });
+                        }),
+                    ),
+                    Row::Section(self.l(
+                        "Automatic tint",
+                        "Automatische Tönung",
+                        "Automatischi Tönig",
+                    )),
+                    check(
+                        self.l(
+                            "Adapt to the Windows accent color and light or dark mode",
+                            "An Windows-Akzentfarbe und hellen oder dunklen Modus anpassen",
+                            "A d Windows-Akzäntfarb und de hälle oder dunkle Modus aapasse",
+                        ),
+                        s.auto_contrast,
+                        act(|shell, on| {
+                            save(shell, |e| {
+                                e.store.set("AutoContrast", (on != 0).into());
+                                if on != 0 {
+                                    e.store.set("WallpaperAccent", false.into());
+                                }
+                            })
+                        }),
+                    ),
+                    check(
+                        self.l(
+                            "Take a calm tint from the wallpaper of each monitor",
+                            "Ruhige Tönung aus dem Hintergrundbild jedes Monitors",
+                            "Ruhigi Tönig us em Hintergrundbild vo jedem Monitor",
+                        ),
+                        s.wallpaper_accent,
+                        act(|shell, on| {
+                            save(shell, |e| {
+                                e.store.set("WallpaperAccent", (on != 0).into());
+                                if on != 0 {
+                                    e.store.set("AutoContrast", false.into());
+                                    e.store.set("AppAccent", false.into());
+                                }
+                            })
+                        }),
+                    ),
+                    check(
+                        self.l(
+                            "Take a subtle tint from the active app's icon",
+                            "Dezente Tönung aus dem Symbol der aktiven App",
+                            "Dezänti Tönig us em Symbol vo de aktive App",
+                        ),
+                        s.app_accent,
+                        act(|shell, on| {
+                            save(shell, |e| {
+                                e.store.set("AppAccent", (on != 0).into());
+                                if on != 0 {
+                                    e.store.set("WallpaperAccent", false.into());
+                                }
+                            })
+                        }),
+                    ),
+                ]);
+            }
+            rows.extend([
+                Row::Section(self.l("Quick looks", "Schnelle Looks", "Schnälli Looks")),
+                Row::Buttons(
+                    [
+                        (self.l("Clear", "Klar", "Klar"), 1, 0u32),
+                        (self.l("Frost", "Frost", "Frost"), 3, 0xA01B2940),
+                        (self.l("Solid", "Deckend", "Deckend"), 2, 0xE0222936),
+                    ]
+                    .into_iter()
+                    .map(|(label, style, color)| {
+                        (
+                            label,
+                            act(move |shell, _| {
+                                save(shell, |e| {
+                                    clear_accents(e);
+                                    e.store.set("Style", style.into());
+                                    e.store.set("Color", (color as i32).into());
+                                })
+                            }),
+                        )
+                    })
+                    .collect(),
+                ),
                 Row::Section(self.l(
-                    "Automatic tint",
-                    "Automatische Tönung",
-                    "Automatischi Tönig",
+                    "Maximized windows",
+                    "Maximierte Fenster",
+                    "Maximierti Fänschter",
                 )),
                 check(
                     self.l(
-                        "Adapt to the Windows accent color and light or dark mode",
-                        "An Windows-Akzentfarbe und hellen oder dunklen Modus anpassen",
-                        "A d Windows-Akzäntfarb und de hälle oder dunkle Modus aapasse",
+                        "Use a different style while a window is maximized",
+                        "Anderen Stil verwenden, solange ein Fenster maximiert ist",
+                        "En andere Stil bruuche, solang es Fänschter maximiert isch",
                     ),
-                    s.auto_contrast,
-                    act(|shell, on| {
-                        save(shell, |e| {
-                            e.store.set("AutoContrast", (on != 0).into());
-                            if on != 0 {
-                                e.store.set("WallpaperAccent", false.into());
-                            }
-                        })
-                    }),
-                ),
-                check(
-                    self.l(
-                        "Take a calm tint from the wallpaper of each monitor",
-                        "Ruhige Tönung aus dem Hintergrundbild jedes Monitors",
-                        "Ruhigi Tönig us em Hintergrundbild vo jedem Monitor",
-                    ),
-                    s.wallpaper_accent,
-                    act(|shell, on| {
-                        save(shell, |e| {
-                            e.store.set("WallpaperAccent", (on != 0).into());
-                            if on != 0 {
-                                e.store.set("AutoContrast", false.into());
-                                e.store.set("AppAccent", false.into());
-                            }
-                        })
-                    }),
-                ),
-                check(
-                    self.l(
-                        "Take a subtle tint from the active app's icon",
-                        "Dezente Tönung aus dem Symbol der aktiven App",
-                        "Dezänti Tönig us em Symbol vo de aktive App",
-                    ),
-                    s.app_accent,
-                    act(|shell, on| {
-                        save(shell, |e| {
-                            e.store.set("AppAccent", (on != 0).into());
-                            if on != 0 {
-                                e.store.set("WallpaperAccent", false.into());
-                            }
-                        })
-                    }),
+                    s.context_style,
+                    set_flag("ContextStyle"),
                 ),
             ]);
-        }
-        rows.extend([
-            Row::Section(self.l("Quick looks", "Schnelle Looks", "Schnälli Looks")),
-            Row::Buttons(
-                [
-                    (self.l("Clear", "Klar", "Klar"), 1, 0u32),
-                    (self.l("Frost", "Frost", "Frost"), 3, 0xA01B2940),
-                    (self.l("Solid", "Deckend", "Deckend"), 2, 0xE0222936),
-                ]
-                .into_iter()
-                .map(|(label, style, color)| {
-                    (
-                        label,
-                        act(move |shell, _| {
-                            save(shell, |e| {
-                                clear_accents(e);
-                                e.store.set("Style", style.into());
-                                e.store.set("Color", (color as i32).into());
-                            })
-                        }),
-                    )
-                })
-                .collect(),
-            ),
-            Row::Section(self.l(
-                "Maximized windows",
-                "Maximierte Fenster",
-                "Maximierti Fänschter",
-            )),
-            check(
-                self.l(
-                    "Use a different style while a window is maximized",
-                    "Anderen Stil verwenden, solange ein Fenster maximiert ist",
-                    "En andere Stil bruuche, solang es Fänschter maximiert isch",
-                ),
-                s.context_style,
-                set_flag("ContextStyle"),
-            ),
-        ]);
-        if s.context_style || self.search_mode {
-            rows.push(choice(
-                self.l(
-                    "Style with a maximized window",
-                    "Stil bei maximiertem Fenster",
-                    "Stil bim maximierte Fänschter",
-                ),
-                style_names(lang),
-                s.maximized_style as usize,
-                s.context_style,
-                set("MaximizedStyle"),
-            ));
+            if s.context_style || self.search_mode {
+                rows.push(choice(
+                    self.l(
+                        "Style with a maximized window",
+                        "Stil bei maximiertem Fenster",
+                        "Stil bim maximierte Fänschter",
+                    ),
+                    style_names(lang),
+                    s.maximized_style as usize,
+                    s.context_style,
+                    set("MaximizedStyle"),
+                ));
+            }
         }
         rows.extend([
             Row::Section(self.l(
@@ -1020,9 +1046,9 @@ impl Page<'_> {
                 ),
             ]),
             Row::Hint(self.l(
-                "A shared design holds only colors and styles, never apps or profiles.",
-                "Ein geteiltes Design enthält nur Farben und Stile, nie Apps oder Profile.",
-                "Es teilts Design het nur Farbe und Stil, nie Apps oder Profil.",
+                "A shared design includes color, style and shape, never apps or profiles.",
+                "Ein geteiltes Design enthält Farbe, Stil und Form, nie Apps oder Profile.",
+                "Es teilts Design het Farb, Stil und Form, nie Apps oder Profil.",
             )),
         ]);
         rows
@@ -3159,6 +3185,7 @@ fn share_design(lang: Language) {
             auto_contrast: s.auto_contrast,
             context_style: s.context_style,
             maximized_style: s.maximized_style,
+            dock_shape: s.dock_shape,
         })
     });
     let Some(package) = package else { return };
