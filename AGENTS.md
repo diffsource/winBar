@@ -93,7 +93,7 @@ cargo test --workspace         # run `cargo build --workspace` first: the DLL sm
 - Windows API bindings are generated. To use a new API, add its name to `rust/crates/gen/app.txt` or `tap.txt`
   and run `cargo run -p gen`; commit the regenerated `bindings.rs`. CI fails when they are out of date.
 - Only one winBar runs at a time. `--exit` stops it cleanly.
-- The Rust DLL (`TaskbarTweakerTapR1`) stays inactive in an Explorer that still has an older C++ DLL loaded.
+- The Rust DLL (`TaskbarTweakerTapR2`) stays inactive in an Explorer that still has an R1 or older C++ DLL loaded.
   To test the Rust DLL in that situation, Explorer must restart, which closes File Explorer windows: ask the user first.
 - `bench\measure.ps1` records memory and CPU of the running build and Explorer to `bench\results.jsonl`.
 

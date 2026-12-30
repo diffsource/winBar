@@ -6,9 +6,13 @@ use alloc::vec::Vec;
 
 /// Helper window class of the Rust DLL. Bump the suffix when the protocol changes:
 /// Explorer keeps an older DLL loaded until it restarts.
-pub const TAP_CLASS: &str = "TaskbarTweakerTapR1";
-/// Helper window classes of the C++ DLL, newest first.
-pub const LEGACY_TAP_CLASSES: [&str; 2] = ["TaskbarTweakerTap16", "TaskbarTweakerTap15"];
+pub const TAP_CLASS: &str = "TaskbarTweakerTapR2";
+/// Older helper window classes, newest first. An R1 helper stays pinned until Explorer restarts.
+pub const LEGACY_TAP_CLASSES: [&str; 3] = [
+    "TaskbarTweakerTapR1",
+    "TaskbarTweakerTap16",
+    "TaskbarTweakerTap15",
+];
 /// {3F0F7A5E-8E3B-4C1D-9B2A-6D1E5C7A9B42}, the CLSID both DLLs register.
 pub const TAP_CLSID: u128 = 0x3F0F7A5E_8E3B_4C1D_9B2A_6D1E5C7A9B42;
 

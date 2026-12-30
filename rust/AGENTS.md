@@ -27,7 +27,7 @@ The Rust app and Rust Explorer helper are the only build and release path. The s
 - A panic in the window procedure restores the taskbar and quits.
 - The DLL runs inside Explorer. A crash there can kill the desktop. `#![deny]` in `crates/tap/src/lib.rs` forbids `unwrap`, `expect`, `panic!` and slice indexing. Every entry point goes through `guard()`; after a panic the DLL restores its changes and becomes dormant.
 - XAML objects stay on their UI thread. Never hold the `STATE` lock across a XAML call. The DLL remains pinned rather than unloading.
-- The Rust DLL class is `TaskbarTweakerTapR1`. If an older C++ helper is already loaded in Explorer, the Rust DLL stays inactive and the app uses the older wire protocol until Explorer restarts. Keep this migration behavior even though the old source is gone.
+- The Rust DLL class is `TaskbarTweakerTapR2`. If an R1 or older C++ helper is already loaded in Explorer, the new DLL stays inactive and the app uses the older wire protocol until Explorer restarts. Keep this migration behavior even though the old source is gone.
 - For a new Windows API, edit `crates/gen/app.txt` or `tap.txt`, run `cargo run -p gen`, and commit the regenerated bindings. CI checks the generated files.
 - Keep settings validation, clamps, unknown-field preservation and the historical fixture tests when changing persistence.
 - Fixed user-facing English text passed through `t`, `tr` or `Page::l` needs a Chinese entry in `../localization/zh-CN.json`. Use `pages::text_dynamic` when a version, path or error is inserted; looking up an already formatted English string cannot work. Run the catalog audit.
