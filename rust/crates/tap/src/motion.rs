@@ -261,7 +261,10 @@ fn start_entrance(
     started.0 = Some(visual.clone());
     let object = visual.cast::<CompositionObject>()?;
     let compositor = object.Compositor()?;
-    let base = visual.Opacity()?;
+    // This is the revealed taskbar's XAML root, whose resting opacity is one. Reading the
+    // current opacity here can pick up an interrupted entrance fade and use that partial value
+    // as the next fade's destination, making rapid reveals progressively dim the whole bar.
+    const RESTING_OPACITY: f32 = 1.0;
     let easing = compositor
         .CreateCubicBezierEasingFunction(Vector2::new(0.18, 0.72), Vector2::new(0.24, 1.0))?;
     let duration = time(i64::from(duration_ms));
@@ -274,8 +277,8 @@ fn start_entrance(
         started.1 = true;
     }
     let opacity = compositor.CreateScalarKeyFrameAnimation()?;
-    opacity.InsertKeyFrame(0.0, base * fade_from)?;
-    opacity.InsertKeyFrameWithEasingFunction(1.0, base, &easing)?;
+    opacity.InsertKeyFrame(0.0, RESTING_OPACITY * fade_from)?;
+    opacity.InsertKeyFrameWithEasingFunction(1.0, RESTING_OPACITY, &easing)?;
     opacity
         .cast::<IKeyFrameAnimation>()?
         .SetDuration(duration)?;
