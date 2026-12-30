@@ -83,6 +83,7 @@ windows_core::link!("user32.dll" "system" fn GetSystemMetrics(nindex : i32) -> i
 windows_core::link!("kernel32.dll" "system" fn GetSystemPowerStatus(lpsystempowerstatus : LPSYSTEM_POWER_STATUS) -> windows_core::BOOL);
 windows_core::link!("kernel32.dll" "system" fn GetSystemTime(lpsystemtime : LPSYSTEMTIME));
 windows_core::link!("gdi32.dll" "system" fn GetTextExtentPoint32W(hdc : HDC, lpstring : windows_core::PCWSTR, c : i32, psizl : LPSIZE) -> windows_core::BOOL);
+windows_core::link!("kernel32.dll" "system" fn GetTickCount64() -> ULONGLONG);
 windows_core::link!("kernel32.dll" "system" fn GetUserDefaultUILanguage() -> LANGID);
 windows_core::link!("user32.dll" "system" fn GetWindow(hwnd : HWND, ucmd : UINT) -> HWND);
 #[cfg(target_arch = "x86")]

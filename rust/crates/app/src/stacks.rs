@@ -921,6 +921,7 @@ fn fit_view_to_work(view: &mut View, anchor: Rect, work: Rect, gap: i32, dpi: f3
 impl Popup {
     fn show(mut view: View, anchor: Rect, gap: i32) -> Option<Self> {
         let surface = Surface::new(false)?;
+        crate::click_diag::stage(crate::click_diag::Stage::Surface);
         let mut scale = crate::gfx::dpi_scale(anchor);
         let (cx, cy) = (
             anchor.left + anchor.width() / 2,
@@ -954,6 +955,9 @@ impl Popup {
             wheel_remainder: 0,
         };
         popup.redraw();
+        if popup.surface.visible {
+            crate::click_diag::stage(crate::click_diag::Stage::Draw);
+        }
         Some(popup)
     }
 
@@ -979,6 +983,10 @@ impl Popup {
 
     pub fn window(&self) -> HWND {
         self.surface.window
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.surface.visible
     }
 
     /// `StackFolderPopup.Show`. `german` picks the empty text.
@@ -1009,6 +1017,7 @@ impl Popup {
             group.members.clone()
         };
         let windows = cycle::app_windows();
+        crate::click_diag::stage(crate::click_diag::Stage::Windows);
         let mut entries: Vec<(StackMember, bool)> = members
             .into_iter()
             .map(|m| {
@@ -1021,6 +1030,7 @@ impl Popup {
             2 => entries.sort_by_key(|(_, running)| !*running), // stable: favorites keep their order
             _ => {}
         }
+        crate::click_diag::stage(crate::click_diag::Stage::Members);
         let tiles: Vec<Tile> = entries
             .into_iter()
             .map(|(member, running)| Tile {
@@ -1029,7 +1039,12 @@ impl Popup {
                 } else {
                     member.name.clone()
                 },
-                icon: app_icon(&member),
+                icon: {
+                    let started = crate::click_diag::now();
+                    let icon = app_icon(&member);
+                    crate::click_diag::icon_lookup(started);
+                    icon
+                },
                 running,
                 recent: group
                     .last_used
@@ -1038,6 +1053,7 @@ impl Popup {
                 target: Target::App(member),
             })
             .collect();
+        crate::click_diag::stage(crate::click_diag::Stage::Icons);
         let (search_hint, search_empty) = match crate::language(&s.language) {
             crate::Language::Chinese => (
                 crate::zh_cn::text("Search apps"),
@@ -1074,6 +1090,7 @@ impl Popup {
         };
         view.search();
         view.measure();
+        crate::click_diag::stage(crate::click_diag::Stage::View);
         Self::show(view, anchor, 8)
     }
 

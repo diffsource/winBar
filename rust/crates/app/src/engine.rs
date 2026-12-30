@@ -1099,7 +1099,13 @@ impl Engine {
         }
         let anchor = stacks::hover_anchor(visible, pointer.0);
         let empty = empty_folder_text(s);
+        if clicked {
+            crate::click_diag::begin_open();
+        }
         self.popup = Popup::open_stack(s, group, slot, bar as isize, anchor, false, empty);
+        if clicked {
+            crate::click_diag::finish_open(self.popup.as_ref().is_some_and(Popup::is_visible));
+        }
     }
 
     /// Ctrl+Alt+F1-F12 (`OpenStackByShortcut`): toggles the folder with that key on the primary bar.

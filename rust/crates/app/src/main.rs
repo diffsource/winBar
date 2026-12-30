@@ -15,6 +15,7 @@ mod autohide;
 )]
 mod bindings;
 mod capsule;
+mod click_diag;
 mod clock;
 mod colors;
 mod companion;
@@ -50,6 +51,8 @@ const WM_WHEEL_CYCLE: u32 = 0x8000 + 45;
 const WM_STACK_DROP: u32 = 0x8000 + 46;
 /// Read-only, bounded drop counters for diagnose-stack-drop.ps1.
 const WM_DROP_DIAG: u32 = 0x8000 + 140;
+/// Read-only folder click timings for diagnose-folder-click.ps1.
+const WM_CLICK_DIAG: u32 = 0x8000 + 141;
 const WM_COPYDATA: u32 = 0x004A;
 const WM_INPUT: u32 = 0x00FF;
 const WM_DISPLAYCHANGE: u32 = 0x007E;
@@ -1488,6 +1491,9 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         }
         proto::MSG_STACK_HOVER => {
             if let Some((slot, entered, clicked)) = proto::read_stack_hover(l) {
+                if clicked {
+                    click_diag::receive();
+                }
                 ENGINE.with_borrow_mut(|e| {
                     e.as_mut()
                         .map(|e| e.stack_hover(w as HWND, slot, entered, clicked))
@@ -1647,6 +1653,7 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
             });
             return Some(drop_diag::read(w, count));
         }
+        WM_CLICK_DIAG => return Some(click_diag::read(w)),
         WM_WHEEL_CYCLE => {
             if let Some(wheel) = PENDING_WHEEL.take() {
                 let app_id = String::from_utf16_lossy(&wheel.app_id);

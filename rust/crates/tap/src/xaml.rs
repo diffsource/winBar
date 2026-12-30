@@ -232,13 +232,22 @@ struct StackHover {
 impl StackHover {
     fn post(&self, entered: bool, clicked: bool) {
         if self.receiver != 0 && self.slot < 4 {
-            unsafe {
-                let _ = PostMessageW(
+            let at = if clicked {
+                unsafe { GetTickCount64() }
+            } else {
+                0
+            };
+            let success = unsafe {
+                PostMessageW(
                     self.receiver as HWND,
                     proto::MSG_STACK_HOVER,
                     self.taskbar as usize,
                     proto::stack_hover(self.slot, entered, clicked),
-                );
+                )
+                .as_bool()
+            };
+            if clicked {
+                crate::click_diag::posted(at, success);
             }
         }
     }
@@ -1152,6 +1161,7 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
 /// Handles a message to the control window. `None` passes it to `DefWindowProcW`.
 pub(crate) fn on_message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     match message {
+        0x800D => Some(crate::click_diag::read(w)),
         proto::MSG_BACKGROUND | proto::MSG_TRAY => {
             let count = {
                 let mut state = lock(&STATE);
@@ -1710,6 +1720,7 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
                 return;
             }
             item.tile_pressed.store(true, Ordering::Relaxed);
+            crate::click_diag::press();
             begin_drag(item, true, None);
             if let Some(notice) = item.stack_hover() {
                 notice.post(false, false);
@@ -1732,6 +1743,7 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
             }
             if pressed && let Some(notice) = item.stack_hover() {
                 let _ = args.SetHandled(true);
+                crate::click_diag::release();
                 notice.post(true, true);
             }
         },

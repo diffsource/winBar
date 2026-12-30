@@ -27,6 +27,7 @@
     clippy::restriction
 )]
 mod bindings;
+mod click_diag;
 mod motion;
 mod stacks;
 mod xaml;

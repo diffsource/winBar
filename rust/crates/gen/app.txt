@@ -1,7 +1,7 @@
 // TaskbarTweaker.exe (Rust core). Add a name here before using it, then `cargo run -p gen`.
 RegisterClassExW CreateWindowExW DefWindowProcW DestroyWindow GetMessageW TranslateMessage DispatchMessageW PostQuitMessage
 InitCommonControlsEx INITCOMMONCONTROLSEX
-PostMessageW SendMessageTimeoutW RegisterWindowMessageW SetTimer KillTimer FindWindowW FindWindowExW GetWindowRect
+PostMessageW SendMessageTimeoutW RegisterWindowMessageW SetTimer KillTimer FindWindowW FindWindowExW GetWindowRect GetTickCount64
 IsWindowVisible GetForegroundWindow IsZoomed ShowWindow GetWindowThreadProcessId GetCursorPos GetAsyncKeyState
 SetWinEventHook UnhookWinEvent GetClassNameW MonitorFromWindow MonitorFromRect GetMonitorInfoW EnumDisplayMonitors MONITORINFOEXW
 Shell_NotifyIconW NOTIFYICONDATAW CreatePopupMenu AppendMenuW TrackPopupMenu DestroyMenu SetForegroundWindow LoadImageW
