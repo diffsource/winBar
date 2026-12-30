@@ -1098,6 +1098,11 @@ fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
     }
     let app_content = app_cluster(&measured, width)?;
     tray_content = tray_content_or_frame(tray_content, measured_tray(true), app_content, width);
+    if tray_available && tray_content.is_none() {
+        // A visible native right area must not float over the desktop without a backing island.
+        // Keep Explorer's original surface until its geometry can be measured again.
+        return None;
+    }
     holm_islands(width, height, app_content, tray_content)
 }
 
