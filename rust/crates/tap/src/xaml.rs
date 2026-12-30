@@ -640,13 +640,19 @@ fn refresh_pinned() {
     }
 }
 
-fn refresh_background(root: usize) {
+/// A task button may belong to a different XAML root than the background Grid that paints it.
+/// Button layout changes are rare, so enqueue each taskbar background instead of guessing its
+/// owner from the button's root. The existing per-item layout cache skips unchanged geometry.
+fn refresh_holm_backgrounds() {
+    if !HOLM_ACTIVE.load(Ordering::Relaxed) {
+        return;
+    }
     let items = {
         let state = lock(&STATE);
         state
             .items
             .iter()
-            .filter(|item| item.root == root && item.background_fill)
+            .filter(|item| item.background_fill)
             .cloned()
             .collect::<Vec<_>>()
     };
@@ -753,7 +759,13 @@ fn span_via_xaml_root(element: &UIElement, surface: Rect, width: f64) -> Option<
     if element_width < 8.0 || element_height < 8.0 {
         return None;
     }
-    let root = element.cast::<IUIElement10>().ok()?.XamlRoot().ok()?.Content().ok()?;
+    let root = element
+        .cast::<IUIElement10>()
+        .ok()?
+        .XamlRoot()
+        .ok()?
+        .Content()
+        .ok()?;
     let root_frame = root.cast::<FrameworkElement>().ok()?;
     let root_width = root_frame.ActualWidth().ok()?;
     let root_height = root_frame.ActualHeight().ok()?;
@@ -793,9 +805,8 @@ fn button_span(
     width: f64,
     same_root: bool,
 ) -> Option<Span> {
-    let valid = |span: &Span| {
-        span.left >= -2.0 && span.right <= width + 2.0 && span.width() <= 320.0
-    };
+    let valid =
+        |span: &Span| span.left >= -2.0 && span.right <= width + 2.0 && span.width() <= 320.0;
     let direct = same_root
         .then(|| span_in_background(element, surface))
         .flatten();
@@ -961,7 +972,9 @@ fn app_cluster(parts: &[(Span, bool)], width: f64) -> Option<Span> {
                 .then_with(|| {
                     let ac = (a.0.left + a.0.right) / 2.0;
                     let bc = (b.0.left + b.0.right) / 2.0;
-                    (bc - width / 2.0).abs().total_cmp(&(ac - width / 2.0).abs())
+                    (bc - width / 2.0)
+                        .abs()
+                        .total_cmp(&(ac - width / 2.0).abs())
                 })
         })?
         .0;
@@ -1111,21 +1124,11 @@ fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
         })
         .collect::<Vec<_>>();
     if !measured.iter().any(|(_, app)| *app) {
-        measured.extend(
-            pinned
-                .iter()
-                .filter_map(|item| {
-                    let button = item.button.get()?.cast::<UIElement>().ok()?;
-                    let span = button_span(
-                        &button,
-                        &surface,
-                        surface_screen,
-                        width,
-                        item.root == root,
-                    )?;
-                    Some((span, true))
-                }),
-        );
+        measured.extend(pinned.iter().filter_map(|item| {
+            let button = item.button.get()?.cast::<UIElement>().ok()?;
+            let span = button_span(&button, &surface, surface_screen, width, item.root == root)?;
+            Some((span, true))
+        }));
     }
     let tray_available = config.tray_mask & proto::TRAY_ALL == 0
         && config.tray_mask & HOLM_TRAY_PARTS != HOLM_TRAY_PARTS;
@@ -1688,8 +1691,8 @@ fn apply_pinned(item: &Arc<Pinned>) {
         visibility_changed = set_visibility(&button, VISIBLE).is_ok();
     }
     drop(ui);
-    if visibility_changed && HOLM_ACTIVE.load(Ordering::Relaxed) {
-        refresh_background(item.root);
+    if visibility_changed {
+        refresh_holm_backgrounds();
     }
 }
 
@@ -1911,7 +1914,7 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
                         apply_item(&target);
                     }
                     if target.bit == proto::TRAY_ALL && HOLM_ACTIVE.load(Ordering::Relaxed) {
-                        refresh_background(target.root);
+                        refresh_holm_backgrounds();
                     }
                 });
             }),
@@ -1928,7 +1931,7 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
                         if item.background_fill {
                             apply_item(&item);
                         } else {
-                            refresh_background(item.root);
+                            refresh_holm_backgrounds();
                         }
                     }
                 });
@@ -1975,9 +1978,7 @@ fn track_dock_part(diag: &IXamlDiagnostics, element: &VisualElement, app: bool) 
     if let Ok(revoker) = ui.cast::<FrameworkElement>().and_then(|frame| {
         frame.SizeChanged(move |_, _| {
             guard((), || {
-                if HOLM_ACTIVE.load(Ordering::Relaxed) {
-                    refresh_background(root);
-                }
+                refresh_holm_backgrounds();
             });
         })
     }) {
@@ -1991,14 +1992,12 @@ fn track_dock_part(diag: &IXamlDiagnostics, element: &VisualElement, app: bool) 
             &property,
             &DependencyPropertyChangedCallback::new(move |_, _| {
                 guard((), || {
-                    if HOLM_ACTIVE.load(Ordering::Relaxed) {
-                        refresh_background(root);
-                    }
+                    refresh_holm_backgrounds();
                 });
             }),
         );
     }
-    refresh_background(root);
+    refresh_holm_backgrounds();
 }
 
 fn hidden(item: &Item) -> bool {
@@ -2096,6 +2095,7 @@ fn track_pinned(diag: &IXamlDiagnostics, handle: InstanceHandle) {
             watch_pointer(&ui, &item);
             watch_drag_root(&ui, item.root);
             apply_pinned(&item);
+            refresh_holm_backgrounds();
             return;
         }
     }
@@ -2169,6 +2169,7 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
     for root in roots {
         refresh(Some(root));
     }
+    refresh_holm_backgrounds();
 }
 
 /// Handles a message to the control window. `None` passes it to `DefWindowProcW`.
@@ -4268,15 +4269,48 @@ mod holm_tests {
         // A 150% display captured Start near x=188 DIP and the app row near x=450 DIP.
         // The native task-list HWND spans the gap, but visible button bounds do not.
         let parts = [
-            (Span { left: 188.0, right: 233.0 }, false),
-            (Span { left: 449.0, right: 493.0 }, false),
-            (Span { left: 493.0, right: 541.0 }, true),
-            (Span { left: 541.0, right: 589.0 }, true),
+            (
+                Span {
+                    left: 188.0,
+                    right: 233.0,
+                },
+                false,
+            ),
+            (
+                Span {
+                    left: 449.0,
+                    right: 493.0,
+                },
+                false,
+            ),
+            (
+                Span {
+                    left: 493.0,
+                    right: 541.0,
+                },
+                true,
+            ),
+            (
+                Span {
+                    left: 541.0,
+                    right: 589.0,
+                },
+                true,
+            ),
         ];
-        let app = Span { left: 449.0, right: 589.0 };
+        let app = Span {
+            left: 449.0,
+            right: 589.0,
+        };
         assert_eq!(app_cluster(&parts, 1280.0), Some(app));
         let start = detached_start(&parts, app);
-        assert_eq!(start, Some(Span { left: 188.0, right: 233.0 }));
+        assert_eq!(
+            start,
+            Some(Span {
+                left: 188.0,
+                right: 233.0
+            })
+        );
         let layout = holm_islands(1280.0, 52.0, app, start, None);
         assert!(layout.is_some_and(|layout| {
             layout.start.is_some_and(|start| {
@@ -4288,7 +4322,16 @@ mod holm_tests {
     #[test]
     fn broad_native_task_list_is_not_an_app_button() {
         assert_eq!(
-            app_cluster(&[(Span { left: 233.0, right: 721.0 }, true)], 1280.0),
+            app_cluster(
+                &[(
+                    Span {
+                        left: 233.0,
+                        right: 721.0
+                    },
+                    true
+                )],
+                1280.0
+            ),
             None
         );
     }
