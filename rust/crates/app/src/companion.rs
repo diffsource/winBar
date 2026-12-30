@@ -395,6 +395,7 @@ impl Companion {
                             &format!("Lad {name}… {percent} %"),
                             &format!("正在下载 {name}… {percent}%"),
                         )
+                    },
                 );
             }
             Ok(())
