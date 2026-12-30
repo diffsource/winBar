@@ -104,6 +104,7 @@ Integers unless noted. Defaults in brackets.
 | Field | Meaning |
 | --- | --- |
 | `Style` [0] | Normal taskbar look: 0 Windows default, 1 fully transparent, 2 tinted color, 3 Blur, 4 Acrylic, 5 contrast-adaptive (Clarity) |
+| `DockShape` [0] | Taskbar silhouette: 0 standard, 1 Holm Classic opaque black app and right-area islands. Independent of `Style`; switching back restores the saved color and opacity settings. Profiles, scenes and full-config export include it. |
 | `Color` [0x40000000] | Tint as a signed 32-bit ARGB int; the alpha byte is the opacity. Used by styles 2, 3, 4. Example `0xA02A405A` is `-1607843750` |
 | `ContextStyle` (bool) [false] | Use `MaximizedStyle` while a window is maximized |
 | `MaximizedStyle` [2] | Same values as `Style` |
@@ -138,6 +139,7 @@ Integers unless noted. Defaults in brackets.
 | `WelcomeSeen` (bool) | Set true to skip the welcome tour |
 
 Ready-made themes set `Style`, `Color`, `AutoContrast`, `ContextStyle`, `MaximizedStyle` together. Also set `AppAccent` to false.
+Shared design files use Version 1 for the standard shape and Version 2 with `DockShape` for Holm Classic. Existing Version 1 files remain readable.
 
 | Theme | Style | Color (hex / int) | AutoContrast | ContextStyle | MaximizedStyle |
 | --- | --- | --- | --- | --- | --- |

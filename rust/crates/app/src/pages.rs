@@ -826,11 +826,19 @@ impl Page<'_> {
                     save(shell, |e| e.store.set("DockShape", shape.into()))
                 }),
             ),
-            Row::ChoiceHint(self.l(
-                "Holm Classic draws solid black app and tray islands at the screen edge. Your color settings are kept for the standard shape.",
-                "Holm Classic zeichnet schwarze App- und Tray-Inseln am Bildschirmrand. Deine Farbeinstellungen bleiben für die Standardform erhalten.",
-                "Holm Classic zeichnet schwarzi App- und Tray-Inslä am Bildschirmrand. Dini Farb-Iistellige bliibed für d Standardform erhalte.",
-            )),
+            Row::ChoiceHint(if s.dock_shape == 1 {
+                self.l(
+                    "Holm Classic draws solid black app and tray islands at the screen edge. Your color settings are kept for the standard shape.",
+                    "Holm Classic zeichnet schwarze App- und Tray-Inseln am Bildschirmrand. Deine Farbeinstellungen bleiben für die Standardform erhalten.",
+                    "Holm Classic zeichnet schwarzi App- und Tray-Inslä am Bildschirmrand. Dini Farb-Iistellige bliibed für d Standardform erhalte.",
+                )
+            } else {
+                self.l(
+                    "Use the standard taskbar shape with your chosen theme, color and opacity.",
+                    "Verwende die Standardform der Taskleiste mit deinem gewählten Design, deiner Farbe und Deckkraft.",
+                    "Bruuch d Standardform vo de Taskleischte mit dim gwählte Design, dinere Farb und Deckchraft.",
+                )
+            }),
         ]);
         if s.dock_shape == 0 || self.search_mode {
             rows.extend([
