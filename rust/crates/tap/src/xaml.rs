@@ -346,6 +346,29 @@ impl Pinned {
             slot,
         })
     }
+
+    /// Click-open folders need enter/leave and click, but repeated move notices cannot open them.
+    /// Avoid queueing work on the app's single message thread for every 80 ms pointer sample.
+    fn stack_move_hover(&self) -> Option<StackHover> {
+        let slot = self.stack_slot()?;
+        let state = lock(&STATE);
+        if !moves_need_stack_hover(state.config(self.root).identity_mask, &state.groups, slot) {
+            return None;
+        }
+        Some(StackHover {
+            receiver: state.receiver,
+            taskbar: state.owner(self.root),
+            slot,
+        })
+    }
+}
+
+fn moves_need_stack_hover(identity_mask: u32, groups: &[proto::StackGroup], slot: u32) -> bool {
+    !(slot < 4
+        && identity_mask & (1_u32 << slot) != 0
+        && groups
+            .get(slot as usize)
+            .is_some_and(|group| group.ids.len() >= 2 && group.open_on_click))
 }
 
 fn set_visibility(button: &FrameworkElement, visibility: Visibility) -> windows_core::Result<()> {
@@ -1599,7 +1622,7 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
             if item.stack_slot().is_none() {
                 return;
             }
-            if let Some(notice) = item.stack_hover() {
+            if let Some(notice) = item.stack_move_hover() {
                 notice.post(true, false);
             }
         },
@@ -1672,7 +1695,7 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
             }
             if move_due(item) {
                 clear_released_drag();
-                if let Some(notice) = item.stack_hover() {
+                if let Some(notice) = item.stack_move_hover() {
                     notice.post(true, false);
                 }
             }
@@ -3046,6 +3069,23 @@ pub(crate) fn restore_all() {
 #[cfg(test)]
 mod drag_tests {
     use super::*;
+
+    #[test]
+    fn click_open_folder_skips_repeated_move_notices_but_hover_and_positional_stacks_keep_them() {
+        let click = proto::StackGroup {
+            open_on_click: true,
+            ids: vec![vec![b'a' as u16], vec![b'b' as u16]],
+            ..Default::default()
+        };
+        let hover = proto::StackGroup {
+            open_on_click: false,
+            ..click.clone()
+        };
+        assert!(!moves_need_stack_hover(1, &[click.clone()], 0));
+        assert!(moves_need_stack_hover(1, &[hover], 0));
+        assert!(moves_need_stack_hover(0, &[click], 0));
+        assert!(moves_need_stack_hover(1, &[], 0));
+    }
 
     fn icon(left: i32) -> RECT {
         RECT {
