@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use windows_core::PCWSTR;
 
 /// A completed shell lookup wakes the UI thread; no timer runs for folder icons.
-pub const WM_STACK_ICONS: u32 = 0x8000 + 51;
+pub const WM_STACK_ICONS: u32 = 0x8000 + 52;
 
 /// A shell extension may stall inside SHParseDisplayName. A burst of folder switches must not
 /// create an unbounded number of blocked threads in the background.
@@ -32,12 +32,21 @@ struct WorkerPermit;
 
 impl WorkerPermit {
     fn reserve() -> Option<Self> {
-        ACTIVE_ICON_WORKERS
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |active| {
-                (active < MAX_ICON_WORKERS).then_some(active + 1)
-            })
-            .ok()
-            .map(|_| Self)
+        let mut active = ACTIVE_ICON_WORKERS.load(Ordering::Acquire);
+        loop {
+            if active >= MAX_ICON_WORKERS {
+                return None;
+            }
+            match ACTIVE_ICON_WORKERS.compare_exchange_weak(
+                active,
+                active + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Self),
+                Err(current) => active = current,
+            }
+        }
     }
 }
 
@@ -104,6 +113,9 @@ impl IconCache {
     }
 
     fn ensure(&mut self, members: &[StackMember]) {
+        // A failed COM initialization disconnects the channel without posting a message.
+        // Reap it now so a later opening can retry the same folder.
+        let _ = self.complete();
         let missing: Vec<(IconKey, StackMember)> = members
             .iter()
             .filter_map(|member| {
@@ -1272,7 +1284,7 @@ impl Popup {
         };
         view.search();
         view.measure();
-        let popup = Self::show(view, anchor, 8)?;
+        let mut popup = Self::show(view, anchor, 8)?;
         let members: Vec<StackMember> = popup
             .view
             .tiles
@@ -1283,6 +1295,7 @@ impl Popup {
             })
             .collect();
         icons.ensure(&members);
+        popup.update_icons(icons);
         Some(popup)
     }
 
