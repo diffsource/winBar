@@ -789,13 +789,19 @@ fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
     {
         return None;
     }
-    let (parts, tray_items) = {
+    let (parts, pinned, tray_items) = {
         let state = lock(&STATE);
         (
             state
                 .dock_parts
                 .iter()
                 .filter(|part| part.root == root)
+                .cloned()
+                .collect::<Vec<_>>(),
+            state
+                .pinned
+                .iter()
+                .filter(|item| item.root == root)
                 .cloned()
                 .collect::<Vec<_>>(),
             state
@@ -806,7 +812,7 @@ fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
                 .collect::<Vec<_>>(),
         )
     };
-    let measured = parts
+    let mut measured = parts
         .iter()
         .filter_map(|part| {
             let element = part.element.get()?;
@@ -815,6 +821,14 @@ fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
                 .then_some((span, part.app))
         })
         .collect::<Vec<_>>();
+    if !measured.iter().any(|(_, app)| *app) {
+        measured.extend(pinned.iter().filter_map(|item| {
+            let button = item.button.get()?.cast::<UIElement>().ok()?;
+            let span = span_in_background(&button, &surface)?;
+            (span.left >= -2.0 && span.right <= width + 2.0 && span.width() <= width * 0.8)
+                .then_some((span, true))
+        }));
+    }
     let mut core = padded_span(app_cluster(&measured, width)?, 16.0, 150.0, width)?;
     let measured_tray = |full_frame: bool| {
         tray_items
