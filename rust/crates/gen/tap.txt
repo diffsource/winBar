@@ -29,7 +29,12 @@ Windows.UI.Xaml.Media.Brush::{Opacity}
 Windows.UI.Xaml.Media.SolidColorBrush::{CreateInstance, Color}
 Windows.UI.Xaml.Media.AcrylicBrush::{CreateInstance, BackgroundSource, TintColor, TintOpacity, FallbackColor}
 Windows.UI.Xaml.Shapes.Rectangle::{}
+Windows.UI.Xaml.Shapes.Path::{CreateInstance, Data}
 Windows.UI.Xaml.Shapes.Shape::{Fill, FillProperty}
+Windows.UI.Xaml.Media.PathGeometry::{CreateInstance, Figures}
+Windows.UI.Xaml.Media.PathFigure::{CreateInstance, StartPoint, Segments, IsClosed}
+Windows.UI.Xaml.Media.LineSegment::{CreateInstance, Point}
+Windows.UI.Xaml.Media.BezierSegment::{CreateInstance, Point1, Point2, Point3}
 Windows.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer::{CreatePeerForElement}
 Windows.UI.Xaml.Automation.Peers.AutomationPeer::{GetBoundingRectangle, GetAutomationId}
 Windows.System.DispatcherQueue::{GetForCurrentThread, TryEnqueue}

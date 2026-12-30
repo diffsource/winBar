@@ -4567,6 +4567,57 @@ pub mod Windows {
                 unsafe impl Sync for AcrylicBrush {}
                 #[repr(transparent)]
                 #[derive(Clone, Debug, Eq, PartialEq)]
+                pub struct BezierSegment(windows_core::IUnknown);
+                windows_core::imp::interface_hierarchy!(
+                    BezierSegment,
+                    windows_core::IUnknown,
+                    windows_core::IInspectable
+                );
+                windows_core::imp::required_hierarchy!(
+                    BezierSegment,
+                    PathSegment,
+                    super::DependencyObject
+                );
+                impl BezierSegment {
+                    pub fn new() -> windows_core::Result<Self> {
+                        Self::IActivationFactory(|f| f.ActivateInstance::<Self>())
+                    }
+                    fn IActivationFactory<
+                        R,
+                        F: FnOnce(&windows_core::imp::IGenericFactory) -> windows_core::Result<R>,
+                    >(
+                        callback: F,
+                    ) -> windows_core::Result<R> {
+                        static SHARED: windows_core::imp::FactoryCache<
+                            BezierSegment,
+                            windows_core::imp::IGenericFactory,
+                        > = windows_core::imp::FactoryCache::new();
+                        SHARED.call(callback)
+                    }
+                }
+                impl windows_core::RuntimeType for BezierSegment {
+                    const SIGNATURE: windows_core::imp::ConstBuffer =
+                        windows_core::imp::ConstBuffer::for_class::<Self, IBezierSegment>();
+                }
+                unsafe impl windows_core::Interface for BezierSegment {
+                    type Vtable = <IBezierSegment as windows_core::Interface>::Vtable;
+                    const IID: windows_core::GUID =
+                        <IBezierSegment as windows_core::Interface>::IID;
+                    const INSPECTABLE: bool = true;
+                }
+                impl core::ops::Deref for BezierSegment {
+                    type Target = IBezierSegment;
+                    fn deref(&self) -> &Self::Target {
+                        unsafe { core::mem::transmute(self) }
+                    }
+                }
+                impl windows_core::RuntimeName for BezierSegment {
+                    const NAME: &'static str = "Windows.UI.Xaml.Media.BezierSegment";
+                }
+                unsafe impl Send for BezierSegment {}
+                unsafe impl Sync for BezierSegment {}
+                #[repr(transparent)]
+                #[derive(Clone, Debug, Eq, PartialEq)]
                 pub struct Brush(windows_core::IUnknown);
                 windows_core::imp::interface_hierarchy!(
                     Brush,
@@ -4624,6 +4675,35 @@ pub mod Windows {
                 }
                 unsafe impl Send for GeneralTransform {}
                 unsafe impl Sync for GeneralTransform {}
+                #[repr(transparent)]
+                #[derive(Clone, Debug, Eq, PartialEq)]
+                pub struct Geometry(windows_core::IUnknown);
+                windows_core::imp::interface_hierarchy!(
+                    Geometry,
+                    windows_core::IUnknown,
+                    windows_core::IInspectable
+                );
+                windows_core::imp::required_hierarchy!(Geometry, super::DependencyObject);
+                impl windows_core::RuntimeType for Geometry {
+                    const SIGNATURE: windows_core::imp::ConstBuffer =
+                        windows_core::imp::ConstBuffer::for_class::<Self, IGeometry>();
+                }
+                unsafe impl windows_core::Interface for Geometry {
+                    type Vtable = <IGeometry as windows_core::Interface>::Vtable;
+                    const IID: windows_core::GUID = <IGeometry as windows_core::Interface>::IID;
+                    const INSPECTABLE: bool = true;
+                }
+                impl core::ops::Deref for Geometry {
+                    type Target = IGeometry;
+                    fn deref(&self) -> &Self::Target {
+                        unsafe { core::mem::transmute(self) }
+                    }
+                }
+                impl windows_core::RuntimeName for Geometry {
+                    const NAME: &'static str = "Windows.UI.Xaml.Media.Geometry";
+                }
+                unsafe impl Send for Geometry {}
+                unsafe impl Sync for Geometry {}
                 windows_core::imp::define_winrt_interface!(
                     IAcrylicBrush,
                     IAcrylicBrush_Vtbl,
@@ -4747,6 +4827,122 @@ pub mod Windows {
                         -> windows_core::HRESULT,
                 }
                 windows_core::imp::define_winrt_interface!(
+                    IBezierSegment,
+                    IBezierSegment_Vtbl,
+                    0xaf4bb9ee_8984_49b7_81df_3f35994b95eb
+                );
+                impl IBezierSegment {
+                    pub fn Point1(
+                        &self,
+                    ) -> windows_core::Result<super::super::super::Foundation::Point>
+                    {
+                        unsafe {
+                            let mut result__ = core::mem::zeroed();
+                            (windows_core::Interface::vtable(self).Point1)(
+                                windows_core::Interface::as_raw(self),
+                                &mut result__,
+                            )
+                            .map(|| result__)
+                        }
+                    }
+                    pub fn SetPoint1(
+                        &self,
+                        value: super::super::super::Foundation::Point,
+                    ) -> windows_core::Result<()> {
+                        unsafe {
+                            (windows_core::Interface::vtable(self).SetPoint1)(
+                                windows_core::Interface::as_raw(self),
+                                value,
+                            )
+                            .ok()
+                        }
+                    }
+                    pub fn Point2(
+                        &self,
+                    ) -> windows_core::Result<super::super::super::Foundation::Point>
+                    {
+                        unsafe {
+                            let mut result__ = core::mem::zeroed();
+                            (windows_core::Interface::vtable(self).Point2)(
+                                windows_core::Interface::as_raw(self),
+                                &mut result__,
+                            )
+                            .map(|| result__)
+                        }
+                    }
+                    pub fn SetPoint2(
+                        &self,
+                        value: super::super::super::Foundation::Point,
+                    ) -> windows_core::Result<()> {
+                        unsafe {
+                            (windows_core::Interface::vtable(self).SetPoint2)(
+                                windows_core::Interface::as_raw(self),
+                                value,
+                            )
+                            .ok()
+                        }
+                    }
+                    pub fn Point3(
+                        &self,
+                    ) -> windows_core::Result<super::super::super::Foundation::Point>
+                    {
+                        unsafe {
+                            let mut result__ = core::mem::zeroed();
+                            (windows_core::Interface::vtable(self).Point3)(
+                                windows_core::Interface::as_raw(self),
+                                &mut result__,
+                            )
+                            .map(|| result__)
+                        }
+                    }
+                    pub fn SetPoint3(
+                        &self,
+                        value: super::super::super::Foundation::Point,
+                    ) -> windows_core::Result<()> {
+                        unsafe {
+                            (windows_core::Interface::vtable(self).SetPoint3)(
+                                windows_core::Interface::as_raw(self),
+                                value,
+                            )
+                            .ok()
+                        }
+                    }
+                }
+                #[repr(C)]
+                pub struct IBezierSegment_Vtbl {
+                    pub base__: windows_core::IInspectable_Vtbl,
+                    pub Point1: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut super::super::super::Foundation::Point,
+                    )
+                        -> windows_core::HRESULT,
+                    pub SetPoint1: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        super::super::super::Foundation::Point,
+                    )
+                        -> windows_core::HRESULT,
+                    pub Point2: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut super::super::super::Foundation::Point,
+                    )
+                        -> windows_core::HRESULT,
+                    pub SetPoint2: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        super::super::super::Foundation::Point,
+                    )
+                        -> windows_core::HRESULT,
+                    pub Point3: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut super::super::super::Foundation::Point,
+                    )
+                        -> windows_core::HRESULT,
+                    pub SetPoint3: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        super::super::super::Foundation::Point,
+                    )
+                        -> windows_core::HRESULT,
+                }
+                windows_core::imp::define_winrt_interface!(
                     IBrush,
                     IBrush_Vtbl,
                     0x8806a321_1e06_422c_a1cc_01696559e021
@@ -4822,12 +5018,228 @@ pub mod Windows {
                         -> windows_core::HRESULT,
                 }
                 windows_core::imp::define_winrt_interface!(
+                    IGeometry,
+                    IGeometry_Vtbl,
+                    0xfa123889_0acd_417b_b62d_5ca1bf4dfc0e
+                );
+                #[repr(C)]
+                pub struct IGeometry_Vtbl {
+                    pub base__: windows_core::IInspectable_Vtbl,
+                }
+                windows_core::imp::define_winrt_interface!(
                     IImageSource,
                     IImageSource_Vtbl,
                     0x737ef309_ea41_4d96_a71c_98e98efcab07
                 );
                 #[repr(C)]
                 pub struct IImageSource_Vtbl {
+                    pub base__: windows_core::IInspectable_Vtbl,
+                }
+                windows_core::imp::define_winrt_interface!(
+                    ILineSegment,
+                    ILineSegment_Vtbl,
+                    0xef6a2e25_3ff0_4420_a411_7182a4cecb15
+                );
+                impl ILineSegment {
+                    pub fn Point(
+                        &self,
+                    ) -> windows_core::Result<super::super::super::Foundation::Point>
+                    {
+                        unsafe {
+                            let mut result__ = core::mem::zeroed();
+                            (windows_core::Interface::vtable(self).Point)(
+                                windows_core::Interface::as_raw(self),
+                                &mut result__,
+                            )
+                            .map(|| result__)
+                        }
+                    }
+                    pub fn SetPoint(
+                        &self,
+                        value: super::super::super::Foundation::Point,
+                    ) -> windows_core::Result<()> {
+                        unsafe {
+                            (windows_core::Interface::vtable(self).SetPoint)(
+                                windows_core::Interface::as_raw(self),
+                                value,
+                            )
+                            .ok()
+                        }
+                    }
+                }
+                #[repr(C)]
+                pub struct ILineSegment_Vtbl {
+                    pub base__: windows_core::IInspectable_Vtbl,
+                    pub Point: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut super::super::super::Foundation::Point,
+                    )
+                        -> windows_core::HRESULT,
+                    pub SetPoint: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        super::super::super::Foundation::Point,
+                    )
+                        -> windows_core::HRESULT,
+                }
+                windows_core::imp::define_winrt_interface!(
+                    IPathFigure,
+                    IPathFigure_Vtbl,
+                    0x5d955c8c_5fa9_4dda_a3cc_10fcdcaa20d7
+                );
+                impl IPathFigure {
+                    pub fn Segments(&self) -> windows_core::Result<PathSegmentCollection> {
+                        unsafe {
+                            let mut result__ = core::mem::zeroed();
+                            (windows_core::Interface::vtable(self).Segments)(
+                                windows_core::Interface::as_raw(self),
+                                &mut result__,
+                            )
+                            .and_then(|| windows_core::imp::from_abi(result__))
+                        }
+                    }
+                    pub fn SetSegments<P0>(&self, value: P0) -> windows_core::Result<()>
+                    where
+                        P0: windows_core::Param<PathSegmentCollection>,
+                    {
+                        unsafe {
+                            (windows_core::Interface::vtable(self).SetSegments)(
+                                windows_core::Interface::as_raw(self),
+                                value.param().abi(),
+                            )
+                            .ok()
+                        }
+                    }
+                    pub fn StartPoint(
+                        &self,
+                    ) -> windows_core::Result<super::super::super::Foundation::Point>
+                    {
+                        unsafe {
+                            let mut result__ = core::mem::zeroed();
+                            (windows_core::Interface::vtable(self).StartPoint)(
+                                windows_core::Interface::as_raw(self),
+                                &mut result__,
+                            )
+                            .map(|| result__)
+                        }
+                    }
+                    pub fn SetStartPoint(
+                        &self,
+                        value: super::super::super::Foundation::Point,
+                    ) -> windows_core::Result<()> {
+                        unsafe {
+                            (windows_core::Interface::vtable(self).SetStartPoint)(
+                                windows_core::Interface::as_raw(self),
+                                value,
+                            )
+                            .ok()
+                        }
+                    }
+                    pub fn IsClosed(&self) -> windows_core::Result<bool> {
+                        unsafe {
+                            let mut result__ = core::mem::zeroed();
+                            (windows_core::Interface::vtable(self).IsClosed)(
+                                windows_core::Interface::as_raw(self),
+                                &mut result__,
+                            )
+                            .map(|| result__)
+                        }
+                    }
+                    pub fn SetIsClosed(&self, value: bool) -> windows_core::Result<()> {
+                        unsafe {
+                            (windows_core::Interface::vtable(self).SetIsClosed)(
+                                windows_core::Interface::as_raw(self),
+                                value,
+                            )
+                            .ok()
+                        }
+                    }
+                }
+                #[repr(C)]
+                pub struct IPathFigure_Vtbl {
+                    pub base__: windows_core::IInspectable_Vtbl,
+                    pub Segments: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut *mut core::ffi::c_void,
+                    )
+                        -> windows_core::HRESULT,
+                    pub SetSegments: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut core::ffi::c_void,
+                    )
+                        -> windows_core::HRESULT,
+                    pub StartPoint: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut super::super::super::Foundation::Point,
+                    )
+                        -> windows_core::HRESULT,
+                    pub SetStartPoint: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        super::super::super::Foundation::Point,
+                    )
+                        -> windows_core::HRESULT,
+                    pub IsClosed: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut bool,
+                    )
+                        -> windows_core::HRESULT,
+                    pub SetIsClosed: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        bool,
+                    )
+                        -> windows_core::HRESULT,
+                }
+                windows_core::imp::define_winrt_interface!(
+                    IPathGeometry,
+                    IPathGeometry_Vtbl,
+                    0x081b9df8_bae6_4bcb_813c_bde0e46dc8b7
+                );
+                impl IPathGeometry {
+                    pub fn Figures(&self) -> windows_core::Result<PathFigureCollection> {
+                        unsafe {
+                            let mut result__ = core::mem::zeroed();
+                            (windows_core::Interface::vtable(self).Figures)(
+                                windows_core::Interface::as_raw(self),
+                                &mut result__,
+                            )
+                            .and_then(|| windows_core::imp::from_abi(result__))
+                        }
+                    }
+                    pub fn SetFigures<P0>(&self, value: P0) -> windows_core::Result<()>
+                    where
+                        P0: windows_core::Param<PathFigureCollection>,
+                    {
+                        unsafe {
+                            (windows_core::Interface::vtable(self).SetFigures)(
+                                windows_core::Interface::as_raw(self),
+                                value.param().abi(),
+                            )
+                            .ok()
+                        }
+                    }
+                }
+                #[repr(C)]
+                pub struct IPathGeometry_Vtbl {
+                    pub base__: windows_core::IInspectable_Vtbl,
+                    FillRule: usize,
+                    SetFillRule: usize,
+                    pub Figures: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut *mut core::ffi::c_void,
+                    )
+                        -> windows_core::HRESULT,
+                    pub SetFigures: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut core::ffi::c_void,
+                    )
+                        -> windows_core::HRESULT,
+                }
+                windows_core::imp::define_winrt_interface!(
+                    IPathSegment,
+                    IPathSegment_Vtbl,
+                    0xfcfa71cf_9ce3_474f_8157_10b6435a616b
+                );
+                #[repr(C)]
+                pub struct IPathSegment_Vtbl {
                     pub base__: windows_core::IInspectable_Vtbl,
                 }
                 windows_core::imp::define_winrt_interface!(
@@ -4983,6 +5395,247 @@ pub mod Windows {
                 }
                 unsafe impl Send for ImageSource {}
                 unsafe impl Sync for ImageSource {}
+                #[repr(transparent)]
+                #[derive(Clone, Debug, Eq, PartialEq)]
+                pub struct LineSegment(windows_core::IUnknown);
+                windows_core::imp::interface_hierarchy!(
+                    LineSegment,
+                    windows_core::IUnknown,
+                    windows_core::IInspectable
+                );
+                windows_core::imp::required_hierarchy!(
+                    LineSegment,
+                    PathSegment,
+                    super::DependencyObject
+                );
+                impl LineSegment {
+                    pub fn new() -> windows_core::Result<Self> {
+                        Self::IActivationFactory(|f| f.ActivateInstance::<Self>())
+                    }
+                    fn IActivationFactory<
+                        R,
+                        F: FnOnce(&windows_core::imp::IGenericFactory) -> windows_core::Result<R>,
+                    >(
+                        callback: F,
+                    ) -> windows_core::Result<R> {
+                        static SHARED: windows_core::imp::FactoryCache<
+                            LineSegment,
+                            windows_core::imp::IGenericFactory,
+                        > = windows_core::imp::FactoryCache::new();
+                        SHARED.call(callback)
+                    }
+                }
+                impl windows_core::RuntimeType for LineSegment {
+                    const SIGNATURE: windows_core::imp::ConstBuffer =
+                        windows_core::imp::ConstBuffer::for_class::<Self, ILineSegment>();
+                }
+                unsafe impl windows_core::Interface for LineSegment {
+                    type Vtable = <ILineSegment as windows_core::Interface>::Vtable;
+                    const IID: windows_core::GUID = <ILineSegment as windows_core::Interface>::IID;
+                    const INSPECTABLE: bool = true;
+                }
+                impl core::ops::Deref for LineSegment {
+                    type Target = ILineSegment;
+                    fn deref(&self) -> &Self::Target {
+                        unsafe { core::mem::transmute(self) }
+                    }
+                }
+                impl windows_core::RuntimeName for LineSegment {
+                    const NAME: &'static str = "Windows.UI.Xaml.Media.LineSegment";
+                }
+                unsafe impl Send for LineSegment {}
+                unsafe impl Sync for LineSegment {}
+                #[repr(transparent)]
+                #[derive(Clone, Debug, Eq, PartialEq)]
+                pub struct PathFigure(windows_core::IUnknown);
+                windows_core::imp::interface_hierarchy!(
+                    PathFigure,
+                    windows_core::IUnknown,
+                    windows_core::IInspectable
+                );
+                windows_core::imp::required_hierarchy!(PathFigure, super::DependencyObject);
+                impl PathFigure {
+                    pub fn new() -> windows_core::Result<Self> {
+                        Self::IActivationFactory(|f| f.ActivateInstance::<Self>())
+                    }
+                    fn IActivationFactory<
+                        R,
+                        F: FnOnce(&windows_core::imp::IGenericFactory) -> windows_core::Result<R>,
+                    >(
+                        callback: F,
+                    ) -> windows_core::Result<R> {
+                        static SHARED: windows_core::imp::FactoryCache<
+                            PathFigure,
+                            windows_core::imp::IGenericFactory,
+                        > = windows_core::imp::FactoryCache::new();
+                        SHARED.call(callback)
+                    }
+                }
+                impl windows_core::RuntimeType for PathFigure {
+                    const SIGNATURE: windows_core::imp::ConstBuffer =
+                        windows_core::imp::ConstBuffer::for_class::<Self, IPathFigure>();
+                }
+                unsafe impl windows_core::Interface for PathFigure {
+                    type Vtable = <IPathFigure as windows_core::Interface>::Vtable;
+                    const IID: windows_core::GUID = <IPathFigure as windows_core::Interface>::IID;
+                    const INSPECTABLE: bool = true;
+                }
+                impl core::ops::Deref for PathFigure {
+                    type Target = IPathFigure;
+                    fn deref(&self) -> &Self::Target {
+                        unsafe { core::mem::transmute(self) }
+                    }
+                }
+                impl windows_core::RuntimeName for PathFigure {
+                    const NAME: &'static str = "Windows.UI.Xaml.Media.PathFigure";
+                }
+                unsafe impl Send for PathFigure {}
+                unsafe impl Sync for PathFigure {}
+                #[repr(transparent)]
+                #[derive(Clone, Debug, Eq, PartialEq)]
+                pub struct PathFigureCollection(windows_core::IUnknown);
+                windows_core::imp::interface_hierarchy!(
+                    PathFigureCollection,
+                    windows_core::IUnknown,
+                    windows_core::IInspectable,
+                    windows_collections::IVector<PathFigure>
+                );
+                impl windows_core::RuntimeType for PathFigureCollection {
+                    const SIGNATURE: windows_core::imp::ConstBuffer =
+                        windows_core::imp::ConstBuffer::for_class::<
+                            Self,
+                            windows_collections::IVector<PathFigure>,
+                        >();
+                }
+                unsafe impl windows_core::Interface for PathFigureCollection {
+                    type Vtable = < windows_collections::IVector < PathFigure > as windows_core::Interface >::Vtable ;
+                    const IID: windows_core::GUID =
+                        <windows_collections::IVector<PathFigure> as windows_core::Interface>::IID;
+                    const INSPECTABLE: bool = true;
+                }
+                impl core::ops::Deref for PathFigureCollection {
+                    type Target = windows_collections::IVector<PathFigure>;
+                    fn deref(&self) -> &Self::Target {
+                        unsafe { core::mem::transmute(self) }
+                    }
+                }
+                impl windows_core::RuntimeName for PathFigureCollection {
+                    const NAME: &'static str = "Windows.UI.Xaml.Media.PathFigureCollection";
+                }
+                unsafe impl Send for PathFigureCollection {}
+                unsafe impl Sync for PathFigureCollection {}
+                #[repr(transparent)]
+                #[derive(Clone, Debug, Eq, PartialEq)]
+                pub struct PathGeometry(windows_core::IUnknown);
+                windows_core::imp::interface_hierarchy!(
+                    PathGeometry,
+                    windows_core::IUnknown,
+                    windows_core::IInspectable
+                );
+                windows_core::imp::required_hierarchy!(
+                    PathGeometry,
+                    Geometry,
+                    super::DependencyObject
+                );
+                impl PathGeometry {
+                    pub fn new() -> windows_core::Result<Self> {
+                        Self::IActivationFactory(|f| f.ActivateInstance::<Self>())
+                    }
+                    fn IActivationFactory<
+                        R,
+                        F: FnOnce(&windows_core::imp::IGenericFactory) -> windows_core::Result<R>,
+                    >(
+                        callback: F,
+                    ) -> windows_core::Result<R> {
+                        static SHARED: windows_core::imp::FactoryCache<
+                            PathGeometry,
+                            windows_core::imp::IGenericFactory,
+                        > = windows_core::imp::FactoryCache::new();
+                        SHARED.call(callback)
+                    }
+                }
+                impl windows_core::RuntimeType for PathGeometry {
+                    const SIGNATURE: windows_core::imp::ConstBuffer =
+                        windows_core::imp::ConstBuffer::for_class::<Self, IPathGeometry>();
+                }
+                unsafe impl windows_core::Interface for PathGeometry {
+                    type Vtable = <IPathGeometry as windows_core::Interface>::Vtable;
+                    const IID: windows_core::GUID = <IPathGeometry as windows_core::Interface>::IID;
+                    const INSPECTABLE: bool = true;
+                }
+                impl core::ops::Deref for PathGeometry {
+                    type Target = IPathGeometry;
+                    fn deref(&self) -> &Self::Target {
+                        unsafe { core::mem::transmute(self) }
+                    }
+                }
+                impl windows_core::RuntimeName for PathGeometry {
+                    const NAME: &'static str = "Windows.UI.Xaml.Media.PathGeometry";
+                }
+                unsafe impl Send for PathGeometry {}
+                unsafe impl Sync for PathGeometry {}
+                #[repr(transparent)]
+                #[derive(Clone, Debug, Eq, PartialEq)]
+                pub struct PathSegment(windows_core::IUnknown);
+                windows_core::imp::interface_hierarchy!(
+                    PathSegment,
+                    windows_core::IUnknown,
+                    windows_core::IInspectable
+                );
+                windows_core::imp::required_hierarchy!(PathSegment, super::DependencyObject);
+                impl windows_core::RuntimeType for PathSegment {
+                    const SIGNATURE: windows_core::imp::ConstBuffer =
+                        windows_core::imp::ConstBuffer::for_class::<Self, IPathSegment>();
+                }
+                unsafe impl windows_core::Interface for PathSegment {
+                    type Vtable = <IPathSegment as windows_core::Interface>::Vtable;
+                    const IID: windows_core::GUID = <IPathSegment as windows_core::Interface>::IID;
+                    const INSPECTABLE: bool = true;
+                }
+                impl core::ops::Deref for PathSegment {
+                    type Target = IPathSegment;
+                    fn deref(&self) -> &Self::Target {
+                        unsafe { core::mem::transmute(self) }
+                    }
+                }
+                impl windows_core::RuntimeName for PathSegment {
+                    const NAME: &'static str = "Windows.UI.Xaml.Media.PathSegment";
+                }
+                unsafe impl Send for PathSegment {}
+                unsafe impl Sync for PathSegment {}
+                #[repr(transparent)]
+                #[derive(Clone, Debug, Eq, PartialEq)]
+                pub struct PathSegmentCollection(windows_core::IUnknown);
+                windows_core::imp::interface_hierarchy!(
+                    PathSegmentCollection,
+                    windows_core::IUnknown,
+                    windows_core::IInspectable,
+                    windows_collections::IVector<PathSegment>
+                );
+                impl windows_core::RuntimeType for PathSegmentCollection {
+                    const SIGNATURE: windows_core::imp::ConstBuffer =
+                        windows_core::imp::ConstBuffer::for_class::<
+                            Self,
+                            windows_collections::IVector<PathSegment>,
+                        >();
+                }
+                unsafe impl windows_core::Interface for PathSegmentCollection {
+                    type Vtable = < windows_collections::IVector < PathSegment > as windows_core::Interface >::Vtable ;
+                    const IID: windows_core::GUID =
+                        <windows_collections::IVector<PathSegment> as windows_core::Interface>::IID;
+                    const INSPECTABLE: bool = true;
+                }
+                impl core::ops::Deref for PathSegmentCollection {
+                    type Target = windows_collections::IVector<PathSegment>;
+                    fn deref(&self) -> &Self::Target {
+                        unsafe { core::mem::transmute(self) }
+                    }
+                }
+                impl windows_core::RuntimeName for PathSegmentCollection {
+                    const NAME: &'static str = "Windows.UI.Xaml.Media.PathSegmentCollection";
+                }
+                unsafe impl Send for PathSegmentCollection {}
+                unsafe impl Sync for PathSegmentCollection {}
                 #[repr(transparent)]
                 #[derive(Clone, Debug, Eq, PartialEq)]
                 pub struct SolidColorBrush(windows_core::IUnknown);
@@ -5325,6 +5978,65 @@ pub mod Windows {
             }
             pub mod Shapes {
                 windows_core::imp::define_winrt_interface!(
+                    IPath,
+                    IPath_Vtbl,
+                    0x78883609_3d57_4f3c_b8a5_6cabcac9711f
+                );
+                impl IPath {
+                    pub fn Data(&self) -> windows_core::Result<super::Media::Geometry> {
+                        unsafe {
+                            let mut result__ = core::mem::zeroed();
+                            (windows_core::Interface::vtable(self).Data)(
+                                windows_core::Interface::as_raw(self),
+                                &mut result__,
+                            )
+                            .and_then(|| windows_core::imp::from_abi(result__))
+                        }
+                    }
+                    pub fn SetData<P0>(&self, value: P0) -> windows_core::Result<()>
+                    where
+                        P0: windows_core::Param<super::Media::Geometry>,
+                    {
+                        unsafe {
+                            (windows_core::Interface::vtable(self).SetData)(
+                                windows_core::Interface::as_raw(self),
+                                value.param().abi(),
+                            )
+                            .ok()
+                        }
+                    }
+                }
+                #[repr(C)]
+                pub struct IPath_Vtbl {
+                    pub base__: windows_core::IInspectable_Vtbl,
+                    pub Data: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut *mut core::ffi::c_void,
+                    )
+                        -> windows_core::HRESULT,
+                    pub SetData: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut core::ffi::c_void,
+                    )
+                        -> windows_core::HRESULT,
+                }
+                windows_core::imp::define_winrt_interface!(
+                    IPathFactory,
+                    IPathFactory_Vtbl,
+                    0x2340a4e3_5a86_4fc6_9a50_cbb93b828766
+                );
+                #[repr(C)]
+                pub struct IPathFactory_Vtbl {
+                    pub base__: windows_core::IInspectable_Vtbl,
+                    pub CreateInstance: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut core::ffi::c_void,
+                        *mut *mut core::ffi::c_void,
+                        *mut *mut core::ffi::c_void,
+                    )
+                        -> windows_core::HRESULT,
+                }
+                windows_core::imp::define_winrt_interface!(
                     IRectangle,
                     IRectangle_Vtbl,
                     0x855bc230_8a11_4e18_a136_4bc21c7827b0
@@ -5390,6 +6102,62 @@ pub mod Windows {
                     )
                         -> windows_core::HRESULT,
                 }
+                #[repr(transparent)]
+                #[derive(Clone, Debug, Eq, PartialEq)]
+                pub struct Path(windows_core::IUnknown);
+                windows_core::imp::interface_hierarchy!(
+                    Path,
+                    windows_core::IUnknown,
+                    windows_core::IInspectable
+                );
+                windows_core::imp::required_hierarchy!(
+                    Path,
+                    Shape,
+                    super::FrameworkElement,
+                    super::UIElement,
+                    super::DependencyObject
+                );
+                impl Path {
+                    pub fn new() -> windows_core::Result<Self> {
+                        Self::IPathFactory(|this| unsafe {
+                            let mut result__ = core::mem::zeroed();
+                            (windows_core::Interface::vtable(this).CreateInstance)(
+                                windows_core::Interface::as_raw(this),
+                                core::ptr::null_mut(),
+                                &mut None::<windows_core::IInspectable> as *mut _ as _,
+                                &mut result__,
+                            )
+                            .and_then(|| windows_core::imp::from_abi(result__))
+                        })
+                    }
+                    fn IPathFactory<R, F: FnOnce(&IPathFactory) -> windows_core::Result<R>>(
+                        callback: F,
+                    ) -> windows_core::Result<R> {
+                        static SHARED: windows_core::imp::FactoryCache<Path, IPathFactory> =
+                            windows_core::imp::FactoryCache::new();
+                        SHARED.call(callback)
+                    }
+                }
+                impl windows_core::RuntimeType for Path {
+                    const SIGNATURE: windows_core::imp::ConstBuffer =
+                        windows_core::imp::ConstBuffer::for_class::<Self, IPath>();
+                }
+                unsafe impl windows_core::Interface for Path {
+                    type Vtable = <IPath as windows_core::Interface>::Vtable;
+                    const IID: windows_core::GUID = <IPath as windows_core::Interface>::IID;
+                    const INSPECTABLE: bool = true;
+                }
+                impl core::ops::Deref for Path {
+                    type Target = IPath;
+                    fn deref(&self) -> &Self::Target {
+                        unsafe { core::mem::transmute(self) }
+                    }
+                }
+                impl windows_core::RuntimeName for Path {
+                    const NAME: &'static str = "Windows.UI.Xaml.Shapes.Path";
+                }
+                unsafe impl Send for Path {}
+                unsafe impl Sync for Path {}
                 #[repr(transparent)]
                 #[derive(Clone, Debug, Eq, PartialEq)]
                 pub struct Rectangle(windows_core::IUnknown);

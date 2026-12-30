@@ -5,21 +5,22 @@
 //! held across a XAML call, because XAML fires property callbacks synchronously.
 //! Per-element state uses `try_lock`: a failed lock means we re-entered from our own change.
 
-use crate::bindings::Windows::Foundation::Rect;
+use crate::bindings::Windows::Foundation::{Point, Rect};
 use crate::bindings::Windows::System::{DispatcherQueue, DispatcherQueueHandler};
 use crate::bindings::Windows::UI::Color;
 use crate::bindings::Windows::UI::Xaml::Automation::Peers::FrameworkElementAutomationPeer;
 use crate::bindings::Windows::UI::Xaml::Controls::{Border, Canvas, Grid, Panel};
 use crate::bindings::Windows::UI::Xaml::Input::{PointerEventHandler, PointerRoutedEventArgs};
 use crate::bindings::Windows::UI::Xaml::Media::{
-    AcrylicBackgroundSource, AcrylicBrush, Brush, GeneralTransform, IAcrylicBrushFactory,
-    SolidColorBrush, VisualTreeHelper, XamlCompositionBrushBase,
+    AcrylicBackgroundSource, AcrylicBrush, BezierSegment, Brush, GeneralTransform,
+    IAcrylicBrushFactory, LineSegment, PathFigure, PathGeometry, PathSegment, SolidColorBrush,
+    VisualTreeHelper, XamlCompositionBrushBase,
 };
-use crate::bindings::Windows::UI::Xaml::Shapes::Shape;
+use crate::bindings::Windows::UI::Xaml::Shapes::{Path, Shape};
 use crate::bindings::Windows::UI::Xaml::{
-    CornerRadius, DependencyObject, DependencyPropertyChangedCallback, FrameworkElement,
-    HorizontalAlignment, IDependencyObject2, IUIElement10, RoutedEvent, UIElement,
-    VerticalAlignment, Visibility, VisualStateGroup, VisualStateManager,
+    DependencyObject, DependencyPropertyChangedCallback, FrameworkElement, HorizontalAlignment,
+    IDependencyObject2, IUIElement10, RoutedEvent, UIElement, VerticalAlignment, Visibility,
+    VisualStateGroup, VisualStateManager,
 };
 use crate::bindings::Windows::Win32::{
     FindWindowExW, FindWindowW, GetClassNameW, GetCursorPos, GetTickCount64, GetWindowRect, HWND,
@@ -45,13 +46,13 @@ const LIVE_TARGET_LIMIT: usize = 3;
 const DRAG_SAMPLE_INTERVAL_MS: u64 = 32;
 const MAX_DRAG_ROOT_WATCHES: usize = 16;
 const STACK_DROP_DWELL_MS: u64 = 180;
-const HOLM_SHOULDER: f64 = 10.0;
-const HOLM_MIN_GAP: f64 = HOLM_SHOULDER * 2.0 + 8.0;
+const HOLM_SHOULDER: f64 = 6.0;
+const HOLM_MIN_GAP: f64 = HOLM_SHOULDER * 2.0 + 20.0;
 const HOLM_INNER_PAD: f64 = 4.0;
 const HOLM_CORE_HEIGHT: f64 = 52.0;
 const HOLM_CORE_RADIUS: f64 = 20.0;
-const HOLM_TRAY_HEIGHT: f64 = 44.0;
-const HOLM_TRAY_RADIUS: f64 = 18.0;
+const HOLM_TRAY_HEIGHT: f64 = HOLM_CORE_HEIGHT;
+const HOLM_TRAY_RADIUS: f64 = 20.0;
 const HOLM_TRAY_PARTS: u32 =
     proto::TRAY_CLOCK | proto::TRAY_QUICK_SETTINGS | proto::TRAY_ICONS | proto::TRAY_LANGUAGE;
 
@@ -316,12 +317,8 @@ struct ItemUi {
 /// native buttons; none of these elements can receive pointer input.
 struct HolmUi {
     canvas: UiWeak<Canvas>,
-    core: UiWeak<Border>,
-    left: UiWeak<Border>,
-    right: UiWeak<Border>,
-    tray: UiWeak<Border>,
-    tray_left: UiWeak<Border>,
-    tray_right: UiWeak<Border>,
+    core: UiWeak<Path>,
+    tray: UiWeak<Path>,
     last: Option<HolmLayout>,
 }
 
@@ -701,15 +698,6 @@ fn holm_error() -> windows_core::Error {
     crate::E_FAIL.into()
 }
 
-fn rounded(top_left: f64, top_right: f64) -> CornerRadius {
-    CornerRadius {
-        top_left,
-        top_right,
-        bottom_right: 0.0,
-        bottom_left: 0.0,
-    }
-}
-
 /// Local XAML coordinates, so a change in DPI or Explorer's own layout cannot shift the island.
 fn span_in_background(element: &UIElement, surface: &UIElement) -> Option<Span> {
     if element.Visibility().ok()? != VISIBLE {
@@ -929,8 +917,8 @@ fn holm_islands(
     let mut core = padded_span(app_content, 16.0, 150.0, width)?;
     let mut tray = tray_content.and_then(|span| padded_span(span, 12.0, 44.0, width));
     if let (Some(raw_tray), Some(right)) = (tray_content, tray.as_mut()) {
-        // The black shoulders extend ten DIPs into the gap on each side. If the controls
-        // themselves have room, trim only decorative padding before merging the islands.
+        // Keep a clear gap between the curved shoulder tips. Trim decorative padding first;
+        // only genuinely crowded native controls need one backing surface.
         if raw_tray.left - app_content.right >= HOLM_MIN_GAP + HOLM_INNER_PAD * 2.0 {
             let middle = (app_content.right + raw_tray.left) / 2.0;
             core.right = core.right.min(middle - HOLM_MIN_GAP / 2.0);
@@ -1118,31 +1106,22 @@ fn create_holm(background: &UIElement) -> windows_core::Result<HolmUi> {
         .cast::<FrameworkElement>()?
         .SetVerticalAlignment(VerticalAlignment(0))?;
     let black = black_brush()?;
-    let make = |corners: CornerRadius| -> windows_core::Result<Border> {
-        let border = Border::new()?;
-        border.SetBackground(&black)?;
-        border.SetCornerRadius(corners)?;
-        border.cast::<UIElement>()?.SetIsHitTestVisible(false)?;
-        Ok(border)
+    let make = || -> windows_core::Result<Path> {
+        let path = Path::new()?;
+        path.cast::<Shape>()?.SetFill(&black)?;
+        path.cast::<UIElement>()?.SetIsHitTestVisible(false)?;
+        Ok(path)
     };
-    let core = make(rounded(HOLM_CORE_RADIUS, HOLM_CORE_RADIUS))?;
-    let left = make(rounded(HOLM_SHOULDER, 0.0))?;
-    let right = make(rounded(0.0, HOLM_SHOULDER))?;
-    let tray = make(rounded(HOLM_TRAY_RADIUS, HOLM_TRAY_RADIUS))?;
-    let tray_left = make(rounded(HOLM_SHOULDER, 0.0))?;
-    let tray_right = make(rounded(0.0, HOLM_SHOULDER))?;
+    let core = make()?;
+    let tray = make()?;
     let children = canvas.cast::<Panel>()?.Children()?;
-    for border in [&left, &right, &core, &tray_left, &tray_right, &tray] {
-        children.Append(&border.cast::<UIElement>()?)?;
+    for path in [&core, &tray] {
+        children.Append(&path.cast::<UIElement>()?)?;
     }
     let holm = HolmUi {
         canvas: UiWeak::new(&canvas).ok_or_else(holm_error)?,
         core: UiWeak::new(&core).ok_or_else(holm_error)?,
-        left: UiWeak::new(&left).ok_or_else(holm_error)?,
-        right: UiWeak::new(&right).ok_or_else(holm_error)?,
         tray: UiWeak::new(&tray).ok_or_else(holm_error)?,
-        tray_left: UiWeak::new(&tray_left).ok_or_else(holm_error)?,
-        tray_right: UiWeak::new(&tray_right).ok_or_else(holm_error)?,
         last: None,
     };
     // Insert only after every object was created: a failed setup leaves Explorer's original fill.
@@ -1154,47 +1133,109 @@ fn create_holm(background: &UIElement) -> windows_core::Result<HolmUi> {
     Ok(holm)
 }
 
-fn place(border: &Border, x: f64, y: f64, width: f64, height: f64) -> windows_core::Result<()> {
-    let frame = border.cast::<FrameworkElement>()?;
-    frame.SetWidth(width)?;
+fn holm_point(x: f64, y: f64) -> Point {
+    Point {
+        x: x as f32,
+        y: y as f32,
+    }
+}
+
+fn holm_line(
+    segments: &windows_collections::IVector<PathSegment>,
+    x: f64,
+    y: f64,
+) -> windows_core::Result<()> {
+    let segment = LineSegment::new()?;
+    segment.SetPoint(holm_point(x, y))?;
+    segments.Append(&segment.cast::<PathSegment>()?)
+}
+
+fn holm_curve(
+    segments: &windows_collections::IVector<PathSegment>,
+    control1: Point,
+    control2: Point,
+    end: Point,
+) -> windows_core::Result<()> {
+    let segment = BezierSegment::new()?;
+    segment.SetPoint1(control1)?;
+    segment.SetPoint2(control2)?;
+    segment.SetPoint3(end)?;
+    segments.Append(&segment.cast::<PathSegment>()?)
+}
+
+/// Mirrored Holm outline: one fill per island keeps the top corners and bottom concave
+/// shoulders continuous, without the seams and square feet of overlapping Borders.
+fn holm_outline(body_width: f64, height: f64, radius: f64) -> windows_core::Result<PathGeometry> {
+    let e = HOLM_SHOULDER.min(height / 4.0);
+    let r = radius.min(body_width / 2.0).min(height - e);
+    let left = e;
+    let right = e + body_width;
+    let k = 0.552_284_75;
+    let geometry = PathGeometry::new()?;
+    let figure = PathFigure::new()?;
+    figure.SetStartPoint(holm_point(left + r, 0.0))?;
+    figure.SetIsClosed(true)?;
+    let segments = figure.Segments()?;
+    holm_line(&segments, right - r, 0.0)?;
+    holm_curve(
+        &segments,
+        holm_point(right - r + k * r, 0.0),
+        holm_point(right, r - k * r),
+        holm_point(right, r),
+    )?;
+    holm_line(&segments, right, height - e)?;
+    holm_curve(
+        &segments,
+        holm_point(right, height - e + k * e),
+        holm_point(right + e - k * e, height),
+        holm_point(right + e, height),
+    )?;
+    holm_line(&segments, 0.0, height)?;
+    holm_curve(
+        &segments,
+        holm_point(k * e, height),
+        holm_point(left, height - e + k * e),
+        holm_point(left, height - e),
+    )?;
+    holm_line(&segments, left, r)?;
+    holm_curve(
+        &segments,
+        holm_point(left, r - k * r),
+        holm_point(left + r - k * r, 0.0),
+        holm_point(left + r, 0.0),
+    )?;
+    geometry.Figures()?.Append(&figure)?;
+    Ok(geometry)
+}
+
+fn place_holm(
+    path: &Path,
+    body: Span,
+    bottom: f64,
+    height: f64,
+    radius: f64,
+) -> windows_core::Result<()> {
+    let geometry = holm_outline(body.width(), height, radius)?;
+    let frame = path.cast::<FrameworkElement>()?;
+    frame.SetWidth(body.width() + HOLM_SHOULDER * 2.0)?;
     frame.SetHeight(height)?;
-    Canvas::SetLeft(border, x)?;
-    Canvas::SetTop(border, y)
+    path.SetData(&geometry)?;
+    Canvas::SetLeft(path, body.left - HOLM_SHOULDER)?;
+    Canvas::SetTop(path, bottom - height)
 }
 
 fn show_tray(ui: &HolmUi, tray: Option<Span>, height: f64) -> windows_core::Result<()> {
-    let (Some(panel), Some(left), Some(right)) =
-        (ui.tray.get(), ui.tray_left.get(), ui.tray_right.get())
-    else {
-        return Err(holm_error());
-    };
-    for border in [&panel, &left, &right] {
-        border
-            .cast::<UIElement>()?
-            .SetVisibility(if tray.is_some() { VISIBLE } else { COLLAPSED })?;
-    }
+    let panel = ui.tray.get().ok_or_else(holm_error)?;
+    panel
+        .cast::<UIElement>()?
+        .SetVisibility(if tray.is_some() { VISIBLE } else { COLLAPSED })?;
     if let Some(tray) = tray {
-        let panel_height = height.min(HOLM_TRAY_HEIGHT);
-        place(
+        place_holm(
             &panel,
-            tray.left,
-            height - panel_height,
-            tray.width(),
-            panel_height,
-        )?;
-        place(
-            &left,
-            tray.left - HOLM_SHOULDER,
-            height - HOLM_SHOULDER,
-            HOLM_SHOULDER,
-            HOLM_SHOULDER,
-        )?;
-        place(
-            &right,
-            tray.right,
-            height - HOLM_SHOULDER,
-            HOLM_SHOULDER,
-            HOLM_SHOULDER,
+            tray,
+            height,
+            height.min(HOLM_TRAY_HEIGHT),
+            HOLM_TRAY_RADIUS,
         )?;
     }
     Ok(())
@@ -1204,38 +1245,19 @@ fn update_holm(ui: &mut HolmUi, layout: HolmLayout) -> windows_core::Result<()> 
     if ui.last == Some(layout) {
         return Ok(());
     }
-    let (Some(canvas), Some(core), Some(left), Some(right)) = (
-        ui.canvas.get(),
-        ui.core.get(),
-        ui.left.get(),
-        ui.right.get(),
-    ) else {
+    let (Some(canvas), Some(core)) = (ui.canvas.get(), ui.core.get()) else {
         return Err(holm_error());
     };
     let frame = canvas.cast::<FrameworkElement>()?;
     frame.SetWidth(layout.width)?;
     frame.SetHeight(layout.height)?;
     let core_height = layout.height.min(HOLM_CORE_HEIGHT);
-    place(
+    place_holm(
         &core,
-        layout.core.left,
-        layout.height - core_height,
-        layout.core.width(),
+        layout.core,
+        layout.height,
         core_height,
-    )?;
-    place(
-        &left,
-        layout.core.left - HOLM_SHOULDER,
-        layout.height - HOLM_SHOULDER,
-        HOLM_SHOULDER,
-        HOLM_SHOULDER,
-    )?;
-    place(
-        &right,
-        layout.core.right,
-        layout.height - HOLM_SHOULDER,
-        HOLM_SHOULDER,
-        HOLM_SHOULDER,
+        HOLM_CORE_RADIUS,
     )?;
     show_tray(ui, layout.tray, layout.height)?;
     ui.last = Some(layout);
@@ -4023,10 +4045,10 @@ mod holm_tests {
             Some((
                 Span {
                     left: 475.0,
-                    right: 606.0
+                    right: 604.0
                 },
                 Span {
-                    left: 634.0,
+                    left: 636.0,
                     right: 862.0
                 },
             ))
