@@ -2581,11 +2581,14 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
         let State {
             items,
             pinned,
+            start_icons,
             owners,
             ..
         } = &mut *state;
         owners.retain(|(root, _)| {
-            items.iter().any(|i| i.root == *root) || pinned.iter().any(|p| p.root == *root)
+            items.iter().any(|i| i.root == *root)
+                || pinned.iter().any(|p| p.root == *root)
+                || start_icons.iter().any(|logo| logo.root == *root)
         });
     }
     if let Some(leave) = leave {
