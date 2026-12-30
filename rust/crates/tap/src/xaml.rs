@@ -697,7 +697,7 @@ fn rounded(top_left: f64, top_right: f64) -> CornerRadius {
 }
 
 /// Local XAML coordinates, so a change in DPI or Explorer's own layout cannot shift the island.
-fn span_in_background(element: &UIElement, background: &UIElement) -> Option<Span> {
+fn span_in_background(element: &UIElement, surface: &UIElement) -> Option<Span> {
     if element.Visibility().ok()? != VISIBLE {
         return None;
     }
@@ -708,7 +708,7 @@ fn span_in_background(element: &UIElement, background: &UIElement) -> Option<Spa
         return None;
     }
     let transformed = element
-        .TransformToVisual(background)
+        .TransformToVisual(surface)
         .and_then(|transform: GeneralTransform| {
             transform.TransformBounds(Rect {
                 x: 0.0,
@@ -774,7 +774,12 @@ fn padded_span(span: Span, padding: f64, minimum: f64, width: f64) -> Option<Spa
 }
 
 fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
-    let frame = background.cast::<FrameworkElement>().ok()?;
+    // Measure against the exact Grid that owns our Canvas, not BackgroundFill. Explorer may
+    // inset or transform the rectangle independently of its container.
+    let surface = parent(&background.cast::<DependencyObject>().ok()?)?
+        .cast::<UIElement>()
+        .ok()?;
+    let frame = surface.cast::<FrameworkElement>().ok()?;
     let width = (frame.ActualWidth().ok()? * 2.0).round() / 2.0;
     let height = (frame.ActualHeight().ok()? * 2.0).round() / 2.0;
     if !width.is_finite()
@@ -805,7 +810,7 @@ fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
         .iter()
         .filter_map(|part| {
             let element = part.element.get()?;
-            let span = span_in_background(&element, background)?;
+            let span = span_in_background(&element, &surface)?;
             (span.left >= -2.0 && span.right <= width + 2.0 && span.width() <= width * 0.8)
                 .then_some((span, part.app))
         })
@@ -816,7 +821,7 @@ fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
             .iter()
             .filter(|item| (item.bit == proto::TRAY_ALL) == full_frame)
             .filter_map(|item| item.element.get())
-            .filter_map(|element| span_in_background(&element, background))
+            .filter_map(|element| span_in_background(&element, &surface))
             .filter(|span| span.left > width * 0.45 && span.right <= width + 2.0)
             .reduce(Span::union)
     };
