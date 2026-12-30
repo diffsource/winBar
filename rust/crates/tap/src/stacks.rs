@@ -147,6 +147,14 @@ pub(crate) fn primary_button_down() -> bool {
     (unsafe { GetAsyncKeyState(key) } as u16) & 0x8000 != 0
 }
 
+/// Hover suppression must never take over a press that belongs to Explorer's native click,
+/// context menu, middle-click, or drag handling. These VK values are physical mouse buttons.
+pub(crate) fn any_mouse_button_down() -> bool {
+    [VK_LBUTTON, VK_RBUTTON, 4] // VK_MBUTTON
+        .into_iter()
+        .any(|key| (unsafe { GetAsyncKeyState(key) } as u16) & 0x8000 != 0)
+}
+
 fn activate<T: windows_core::RuntimeName + Interface>() -> Result<T> {
     // Filtered bindings have no constructors; activate the class directly.
     windows_core::factory::<T, windows_core::imp::IGenericFactory>()?.ActivateInstance::<T>()
