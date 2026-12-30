@@ -1,78 +1,5 @@
 pub mod Windows {
     pub mod Foundation {
-        #[repr(transparent)]
-        #[derive(Clone, Debug, Eq, PartialEq)]
-        pub struct EventHandler<T>(windows_core::IUnknown, core::marker::PhantomData<T>)
-        where
-            T: windows_core::RuntimeType + 'static;
-        unsafe impl<T: windows_core::RuntimeType + 'static> windows_core::Interface for EventHandler<T> {
-            type Vtable = EventHandler_Vtbl<T>;
-            const IID: windows_core::GUID =
-                windows_core::GUID::from_signature(<Self as windows_core::RuntimeType>::SIGNATURE);
-        }
-        impl<T: windows_core::RuntimeType + 'static> windows_core::RuntimeType for EventHandler<T> {
-            const SIGNATURE: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::new()
-                .push_slice(b"pinterface({9de1c535-6ae1-11e0-84e1-18a905bcc53f}")
-                .push_slice(b";")
-                .push_other(T::SIGNATURE)
-                .push_slice(b")");
-        }
-        #[repr(C)]
-        pub struct EventHandler_Vtbl<T>
-        where
-            T: windows_core::RuntimeType + 'static,
-        {
-            base__: windows_core::IUnknown_Vtbl,
-            Invoke: unsafe extern "system" fn(
-                this: *mut core::ffi::c_void,
-                sender: *mut core::ffi::c_void,
-                args: windows_core::imp::AbiType<T>,
-            ) -> windows_core::HRESULT,
-            T: core::marker::PhantomData<T>,
-        }
-        struct EventHandlerBox<
-            T,
-            F: Fn(windows_core::Ref<windows_core::IInspectable>, windows_core::Ref<T>)
-                + Send
-                + Sync
-                + 'static,
-        >(core::marker::PhantomData<(T, fn() -> F)>)
-        where
-            T: windows_core::RuntimeType + 'static;
-        impl<
-            T: windows_core::RuntimeType + 'static,
-            F: Fn(windows_core::Ref<windows_core::IInspectable>, windows_core::Ref<T>)
-                + Send
-                + Sync
-                + 'static,
-        > EventHandlerBox<T, F>
-        {
-            const VTABLE: EventHandler_Vtbl<T> = EventHandler_Vtbl::<T> {
-                base__: windows_core::IUnknown_Vtbl {
-                    QueryInterface:
-                        windows_core::imp::DelegateBox::<EventHandler<T>, F>::QueryInterface,
-                    AddRef: windows_core::imp::DelegateBox::<EventHandler<T>, F>::AddRef,
-                    Release: windows_core::imp::DelegateBox::<EventHandler<T>, F>::Release,
-                },
-                Invoke: Self::Invoke,
-                T: core::marker::PhantomData::<T>,
-            };
-            unsafe extern "system" fn Invoke(
-                this: *mut core::ffi::c_void,
-                sender: *mut core::ffi::c_void,
-                args: windows_core::imp::AbiType<T>,
-            ) -> windows_core::HRESULT {
-                unsafe {
-                    let this = &*(this as *mut *mut core::ffi::c_void
-                        as *mut windows_core::imp::DelegateBox<EventHandler<T>, F>);
-                    (this.invoke)(
-                        core::mem::transmute_copy(&sender),
-                        core::mem::transmute_copy(&args),
-                    );
-                    windows_core::HRESULT(0)
-                }
-            }
-        }
         #[repr(C)]
         #[derive(Clone, Copy, Debug, Default, PartialEq)]
         pub struct Point {
@@ -2005,33 +1932,28 @@ pub mod Windows {
                         .ok()
                     }
                 }
-                pub fn LayoutUpdated<F>(
+                pub fn SizeChanged<F>(
                     &self,
                     handler: F,
                 ) -> windows_core::Result<windows_core::EventRevoker>
                 where
                     F: Fn(
                             windows_core::Ref<windows_core::IInspectable>,
-                            windows_core::Ref<windows_core::IInspectable>,
+                            windows_core::Ref<SizeChangedEventArgs>,
                         ) + Send
                         + Sync
                         + 'static,
                 {
-                    let handler: super::super::Foundation::EventHandler<
-                        windows_core::IInspectable,
-                    > = {
-                        let com = windows_core::imp::DelegateBox::<
-                            super::super::Foundation::EventHandler<windows_core::IInspectable>,
-                            F,
-                        >::new(
-                            &EventHandlerBox::<windows_core::IInspectable, F>::VTABLE,
+                    let handler: SizeChangedEventHandler = {
+                        let com = windows_core::imp::DelegateBox::<SizeChangedEventHandler, F>::new(
+                            &SizeChangedEventHandlerBox::<F>::VTABLE,
                             handler,
                         );
                         unsafe { core::mem::transmute(windows_core::imp::box_new(com)) }
                     };
                     unsafe {
                         let mut result__ = core::mem::zeroed();
-                        let token__ = (windows_core::Interface::vtable(self).LayoutUpdated)(
+                        let token__ = (windows_core::Interface::vtable(self).SizeChanged)(
                             windows_core::Interface::as_raw(self),
                             windows_core::Interface::as_raw(&handler),
                             &mut result__,
@@ -2040,7 +1962,7 @@ pub mod Windows {
                         Ok(windows_core::EventRevoker::new(
                             self.clone(),
                             token__,
-                            windows_core::Interface::vtable(self).RemoveLayoutUpdated,
+                            windows_core::Interface::vtable(self).RemoveSizeChanged,
                         ))
                     }
                 }
@@ -2121,15 +2043,13 @@ pub mod Windows {
                 RemoveLoaded: usize,
                 Unloaded: usize,
                 RemoveUnloaded: usize,
-                SizeChanged: usize,
-                RemoveSizeChanged: usize,
-                pub LayoutUpdated: unsafe extern "system" fn(
+                pub SizeChanged: unsafe extern "system" fn(
                     *mut core::ffi::c_void,
                     *mut core::ffi::c_void,
                     *mut i64,
                 )
                     -> windows_core::HRESULT,
-                pub RemoveLayoutUpdated:
+                pub RemoveSizeChanged:
                     unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
             }
             windows_core::imp::define_winrt_interface!(
@@ -2148,6 +2068,15 @@ pub mod Windows {
             );
             #[repr(C)]
             pub struct IRoutedEventArgs_Vtbl {
+                pub base__: windows_core::IInspectable_Vtbl,
+            }
+            windows_core::imp::define_winrt_interface!(
+                ISizeChangedEventArgs,
+                ISizeChangedEventArgs_Vtbl,
+                0xd5312e60_5cc1_42a1_920c_1af46be2f986
+            );
+            #[repr(C)]
+            pub struct ISizeChangedEventArgs_Vtbl {
                 pub base__: windows_core::IInspectable_Vtbl,
             }
             windows_core::imp::define_winrt_interface!(
@@ -2727,6 +2656,88 @@ pub mod Windows {
             }
             unsafe impl Send for RoutedEventArgs {}
             unsafe impl Sync for RoutedEventArgs {}
+            #[repr(transparent)]
+            #[derive(Clone, Debug, Eq, PartialEq)]
+            pub struct SizeChangedEventArgs(windows_core::IUnknown);
+            windows_core::imp::interface_hierarchy!(
+                SizeChangedEventArgs,
+                windows_core::IUnknown,
+                windows_core::IInspectable
+            );
+            windows_core::imp::required_hierarchy!(SizeChangedEventArgs, RoutedEventArgs);
+            impl windows_core::RuntimeType for SizeChangedEventArgs {
+                const SIGNATURE: windows_core::imp::ConstBuffer =
+                    windows_core::imp::ConstBuffer::for_class::<Self, ISizeChangedEventArgs>();
+            }
+            unsafe impl windows_core::Interface for SizeChangedEventArgs {
+                type Vtable = <ISizeChangedEventArgs as windows_core::Interface>::Vtable;
+                const IID: windows_core::GUID =
+                    <ISizeChangedEventArgs as windows_core::Interface>::IID;
+                const INSPECTABLE: bool = true;
+            }
+            impl core::ops::Deref for SizeChangedEventArgs {
+                type Target = ISizeChangedEventArgs;
+                fn deref(&self) -> &Self::Target {
+                    unsafe { core::mem::transmute(self) }
+                }
+            }
+            impl windows_core::RuntimeName for SizeChangedEventArgs {
+                const NAME: &'static str = "Windows.UI.Xaml.SizeChangedEventArgs";
+            }
+            unsafe impl Send for SizeChangedEventArgs {}
+            unsafe impl Sync for SizeChangedEventArgs {}
+            windows_core::imp::define_interface!(
+                SizeChangedEventHandler,
+                SizeChangedEventHandler_Vtbl,
+                0x1115b13c_25d2_480b_89dc_eb3dcbd6b7fa
+            );
+            impl windows_core::RuntimeType for SizeChangedEventHandler {
+                const SIGNATURE: windows_core::imp::ConstBuffer =
+                    windows_core::imp::ConstBuffer::for_interface::<Self>();
+            }
+            #[repr(C)]
+            pub struct SizeChangedEventHandler_Vtbl {
+                base__: windows_core::IUnknown_Vtbl,
+                Invoke: unsafe extern "system" fn(
+                    this: *mut core::ffi::c_void,
+                    sender: *mut core::ffi::c_void,
+                    e: *mut core::ffi::c_void,
+                ) -> windows_core::HRESULT,
+            }
+            struct SizeChangedEventHandlerBox<
+                F: Fn(
+                        windows_core::Ref<windows_core::IInspectable>,
+                        windows_core::Ref<SizeChangedEventArgs>,
+                    ) + Send
+                    + Sync
+                    + 'static,
+            >(core::marker::PhantomData<(fn() -> F,)>);
+            impl<
+                F: Fn(
+                        windows_core::Ref<windows_core::IInspectable>,
+                        windows_core::Ref<SizeChangedEventArgs>,
+                    ) + Send
+                    + Sync
+                    + 'static,
+            > SizeChangedEventHandlerBox<F>
+            {
+                const VTABLE : SizeChangedEventHandler_Vtbl < > = SizeChangedEventHandler_Vtbl::< > { base__ : windows_core::IUnknown_Vtbl { QueryInterface : windows_core::imp::DelegateBox::< SizeChangedEventHandler , F >::QueryInterface , AddRef : windows_core::imp::DelegateBox::< SizeChangedEventHandler , F >::AddRef , Release : windows_core::imp::DelegateBox::< SizeChangedEventHandler , F >::Release , } , Invoke : Self::Invoke , } ;
+                unsafe extern "system" fn Invoke(
+                    this: *mut core::ffi::c_void,
+                    sender: *mut core::ffi::c_void,
+                    e: *mut core::ffi::c_void,
+                ) -> windows_core::HRESULT {
+                    unsafe {
+                        let this = &*(this as *mut *mut core::ffi::c_void
+                            as *mut windows_core::imp::DelegateBox<SizeChangedEventHandler, F>);
+                        (this.invoke)(
+                            core::mem::transmute_copy(&sender),
+                            core::mem::transmute_copy(&e),
+                        );
+                        windows_core::HRESULT(0)
+                    }
+                }
+            }
             #[repr(C)]
             #[derive(Clone, Copy, Debug, Default, PartialEq)]
             pub struct Thickness {
@@ -3382,6 +3393,23 @@ pub mod Windows {
                     super::UIElement,
                     super::DependencyObject
                 );
+                impl Border {
+                    pub fn new() -> windows_core::Result<Self> {
+                        Self::IActivationFactory(|f| f.ActivateInstance::<Self>())
+                    }
+                    fn IActivationFactory<
+                        R,
+                        F: FnOnce(&windows_core::imp::IGenericFactory) -> windows_core::Result<R>,
+                    >(
+                        callback: F,
+                    ) -> windows_core::Result<R> {
+                        static SHARED: windows_core::imp::FactoryCache<
+                            Border,
+                            windows_core::imp::IGenericFactory,
+                        > = windows_core::imp::FactoryCache::new();
+                        SHARED.call(callback)
+                    }
+                }
                 impl windows_core::RuntimeType for Border {
                     const SIGNATURE: windows_core::imp::ConstBuffer =
                         windows_core::imp::ConstBuffer::for_class::<Self, IBorder>();

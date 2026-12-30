@@ -687,6 +687,10 @@ fn black_brush() -> windows_core::Result<Brush> {
     brush.cast()
 }
 
+fn holm_error() -> windows_core::Error {
+    crate::E_FAIL.into()
+}
+
 fn rounded(top_left: f64, top_right: f64) -> CornerRadius {
     CornerRadius {
         top_left,
@@ -858,8 +862,7 @@ fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
 }
 
 fn create_holm(background: &UIElement) -> windows_core::Result<HolmUi> {
-    let container = parent(&background.cast::<DependencyObject>()?)
-        .ok_or_else(windows_core::Error::from_win32)?;
+    let container = parent(&background.cast::<DependencyObject>()?).ok_or_else(holm_error)?;
     let grid = container.cast::<Grid>()?;
     let canvas = Canvas::new()?;
     canvas.cast::<UIElement>()?.SetIsHitTestVisible(false)?;
@@ -888,13 +891,13 @@ fn create_holm(background: &UIElement) -> windows_core::Result<HolmUi> {
         children.Append(&border.cast::<UIElement>()?)?;
     }
     let holm = HolmUi {
-        canvas: UiWeak::new(&canvas).ok_or_else(windows_core::Error::from_win32)?,
-        core: UiWeak::new(&core).ok_or_else(windows_core::Error::from_win32)?,
-        left: UiWeak::new(&left).ok_or_else(windows_core::Error::from_win32)?,
-        right: UiWeak::new(&right).ok_or_else(windows_core::Error::from_win32)?,
-        tray: UiWeak::new(&tray).ok_or_else(windows_core::Error::from_win32)?,
-        tray_left: UiWeak::new(&tray_left).ok_or_else(windows_core::Error::from_win32)?,
-        tray_right: UiWeak::new(&tray_right).ok_or_else(windows_core::Error::from_win32)?,
+        canvas: UiWeak::new(&canvas).ok_or_else(holm_error)?,
+        core: UiWeak::new(&core).ok_or_else(holm_error)?,
+        left: UiWeak::new(&left).ok_or_else(holm_error)?,
+        right: UiWeak::new(&right).ok_or_else(holm_error)?,
+        tray: UiWeak::new(&tray).ok_or_else(holm_error)?,
+        tray_left: UiWeak::new(&tray_left).ok_or_else(holm_error)?,
+        tray_right: UiWeak::new(&tray_right).ok_or_else(holm_error)?,
         last: None,
     };
     // Append only after every object was created: a failed setup leaves Explorer's original fill.
@@ -916,7 +919,7 @@ fn show_tray(ui: &HolmUi, tray: Option<Span>, height: f64) -> windows_core::Resu
     let (Some(panel), Some(left), Some(right)) =
         (ui.tray.get(), ui.tray_left.get(), ui.tray_right.get())
     else {
-        return Err(windows_core::Error::from_win32());
+        return Err(holm_error());
     };
     for border in [&panel, &left, &right] {
         border
@@ -960,7 +963,7 @@ fn update_holm(ui: &mut HolmUi, layout: HolmLayout) -> windows_core::Result<()> 
         ui.left.get(),
         ui.right.get(),
     ) else {
-        return Err(windows_core::Error::from_win32());
+        return Err(holm_error());
     };
     let frame = canvas.cast::<FrameworkElement>()?;
     frame.SetWidth(layout.width)?;
@@ -1292,14 +1295,20 @@ fn apply_pinned(item: &Arc<Pinned>) {
         .cast::<UIElement>()
         .and_then(|e| e.Visibility())
         .is_ok_and(|v| v == VISIBLE);
+    let mut visibility_changed = false;
     if should_hide && visible {
         hover(item, Some(false));
         if set_visibility(&button, COLLAPSED).is_ok() {
             ui.hidden_by_us = true;
+            visibility_changed = true;
         }
     } else if !should_hide && ui.hidden_by_us {
         ui.hidden_by_us = false;
-        let _ = set_visibility(&button, VISIBLE);
+        visibility_changed = set_visibility(&button, VISIBLE).is_ok();
+    }
+    drop(ui);
+    if visibility_changed && HOLM_ACTIVE.load(Ordering::Relaxed) {
+        refresh_background(item.root);
     }
 }
 
@@ -1521,19 +1530,26 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
                     if hidden(&target) {
                         apply_item(&target);
                     }
+                    if target.bit == proto::TRAY_ALL && HOLM_ACTIVE.load(Ordering::Relaxed) {
+                        refresh_background(target.root);
+                    }
                 });
             }),
         );
     }
-    if item.background_fill {
+    if item.background_fill || item.bit == proto::TRAY_ALL {
         let target = Arc::downgrade(&item);
         if let Ok(revoker) = ui.cast::<FrameworkElement>().and_then(|frame| {
-            frame.LayoutUpdated(move |_, _| {
+            frame.SizeChanged(move |_, _| {
                 guard((), || {
                     if HOLM_ACTIVE.load(Ordering::Relaxed)
                         && let Some(item) = target.upgrade()
                     {
-                        apply_item(&item);
+                        if item.background_fill {
+                            apply_item(&item);
+                        } else {
+                            refresh_background(item.root);
+                        }
                     }
                 });
             })
@@ -1575,6 +1591,32 @@ fn track_dock_part(diag: &IXamlDiagnostics, element: &VisualElement, app: bool) 
             root,
             app,
         }));
+    }
+    if let Ok(revoker) = ui.cast::<FrameworkElement>().and_then(|frame| {
+        frame.SizeChanged(move |_, _| {
+            guard((), || {
+                if HOLM_ACTIVE.load(Ordering::Relaxed) {
+                    refresh_background(root);
+                }
+            });
+        })
+    }) {
+        core::mem::forget(revoker);
+    }
+    if let (Ok(callbacks), Ok(property)) = (
+        ui.cast::<IDependencyObject2>(),
+        UIElement::VisibilityProperty(),
+    ) {
+        let _ = callbacks.RegisterPropertyChangedCallback(
+            &property,
+            &DependencyPropertyChangedCallback::new(move |_, _| {
+                guard((), || {
+                    if HOLM_ACTIVE.load(Ordering::Relaxed) {
+                        refresh_background(root);
+                    }
+                });
+            }),
+        );
     }
     refresh_background(root);
 }
