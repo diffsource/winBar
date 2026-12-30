@@ -679,9 +679,9 @@ pub struct Popup {
 }
 
 const CLOSE_BUTTON: (f32, f32, f32, f32) = (431.0, 20.0, 28.0, 28.0);
-// Explorer has used both classes for its taskbar thumbnail flyout. Keep this list narrow so
-// opening Start or Quick Settings does not put the folder above unrelated system UI.
-const NATIVE_PREVIEW_CLASSES: [&str; 2] = ["TaskListThumbnailWnd", "Taskbar.FlyoutFrame"];
+// Keep this list narrow so opening Start or Quick Settings does not put the folder above
+// unrelated system UI. Modern Windows builds may use another host class.
+const NATIVE_PREVIEW_CLASSES: [&str; 1] = ["TaskListThumbnailWnd"];
 
 fn native_preview_overlaps(class: &str, window: Rect, popup: Rect) -> bool {
     let overlap = window.intersect(&popup);
@@ -2003,7 +2003,7 @@ mod tests {
             overlapping,
             popup
         ));
-        assert!(native_preview_overlaps(
+        assert!(!native_preview_overlaps(
             "Taskbar.FlyoutFrame",
             overlapping,
             popup
