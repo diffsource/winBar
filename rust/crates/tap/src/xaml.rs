@@ -811,13 +811,13 @@ fn button_span(
         .then(|| span_in_background(element, surface))
         .flatten();
     direct
-        .filter(&valid)
+        .filter(valid)
         .or_else(|| {
             let screen = surface_screen?;
             let bounds = screen_bounds(element)?;
-            span_from_screen(bounds, screen, width).filter(&valid)
+            span_from_screen(bounds, screen, width).filter(valid)
         })
-        .or_else(|| span_via_xaml_root(element, surface_screen?, width).filter(&valid))
+        .or_else(|| span_via_xaml_root(element, surface_screen?, width).filter(valid))
 }
 
 /// Windows UI Automation and HWND bounds use screen pixels; the background Grid uses DIPs.
@@ -1171,13 +1171,11 @@ fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
         if measured.iter().any(|(_, app)| *app)
             && let Some(start) = native_part_span(bar, "Start", screen, width)
             && start.width() <= 100.0
-        {
-            if !measured
+            && !measured
                 .iter()
                 .any(|(span, app)| !app && span.gap(start) < 4.0)
-            {
-                measured.push((start, false));
-            }
+        {
+            measured.push((start, false));
         }
         if tray_available && tray_content.is_none() {
             tray_content = native_part_span(bar, "TrayNotifyWnd", screen, width)
