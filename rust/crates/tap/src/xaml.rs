@@ -155,6 +155,10 @@ struct State {
     dock_parts: Vec<Arc<DockPart>>,
     /// Collapse the native Search button; Alt sends the visible state from the app.
     search_hidden: bool,
+    /// The native Start animated icon, styled only when the explicit option is on.
+    start_icons: Vec<Arc<StartLogo>>,
+    /// Bit 0 enables logo contrast, bit 1 is Windows light mode.
+    start_logo_mode: u32,
     /// 0 native/full-width styles, 1 Holm Classic. This is global across monitor snapshots.
     dock_shape: u32,
     /// Icon hover motion: 0 off, 1 magnify, 2 lift, 3 quick pop.
@@ -197,6 +201,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     pinned: Vec::new(),
     dock_parts: Vec::new(),
     search_hidden: false,
+    start_icons: Vec::new(),
+    start_logo_mode: 0,
     dock_shape: 0,
     hover_mode: 0,
     wheel_cycle: false,
@@ -337,6 +343,23 @@ struct DockPart {
     active: AtomicBool,
     /// -1 means winBar has not changed the native Visibility.
     original_search_visibility: AtomicI32,
+}
+
+struct StartLogo {
+    handle: InstanceHandle,
+    icon_identity: usize,
+    icon: UiWeak<UIElement>,
+    queue: DispatcherQueue,
+    root: usize,
+    ui: Mutex<StartLogoUi>,
+}
+
+#[derive(Default)]
+struct StartLogoUi {
+    original_opacity: Option<f64>,
+    overlay: Option<UiWeak<Path>>,
+    color: Option<u32>,
+    size: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -729,6 +752,165 @@ fn refresh_search() {
     for part in parts {
         let queue = part.queue.clone();
         enqueue(&queue, move || apply_search(&part));
+    }
+}
+
+/// Readable ink over the effective taskbar tint. The translucency estimate follows winBar's
+/// XAML brushes; a transparent style uses the Windows light/dark base instead.
+fn start_logo_color(config: Config, dock_shape: u32, mode: u32) -> Option<u32> {
+    if mode & 1 == 0 {
+        return None;
+    }
+    if dock_shape == 1 && config.hide_background {
+        return Some(0xFFFF_FFFF);
+    }
+    let light = mode & 2 != 0;
+    let base = if light { 244 } else { 31 };
+    let color = config.accent_color;
+    let alpha = (color >> 24) & 255;
+    let weight = if config.hide_background {
+        match config.accent_state {
+            2 => alpha,
+            3 => alpha * 12 / 100,
+            4 => alpha * 65 / 100,
+            _ => 0,
+        }
+    } else {
+        0
+    };
+    let r = color & 255;
+    let g = (color >> 8) & 255;
+    let b = (color >> 16) & 255;
+    let tint_luma = (2126 * r + 7152 * g + 722 * b) / 10_000;
+    let luma = (tint_luma * weight + base * (255 - weight)) / 255;
+    Some(if luma < 145 {
+        0xFFFF_FFFF
+    } else {
+        0xFF24_1C_18 // #181C24 in the helper's ABGR byte order
+    })
+}
+
+fn start_logo_geometry(size: f64) -> windows_core::Result<PathGeometry> {
+    let geometry = PathGeometry::new()?;
+    let gap = (size / 12.0).max(1.5);
+    let tile = (size - gap) / 2.0;
+    for (x, y) in [
+        (0.0, 0.0),
+        (tile + gap, 0.0),
+        (0.0, tile + gap),
+        (tile + gap, tile + gap),
+    ] {
+        let figure = PathFigure::new()?;
+        figure.SetStartPoint(holm_point(x, y))?;
+        figure.SetIsClosed(true)?;
+        let segments = figure.Segments()?;
+        holm_line(&segments, x + tile, y)?;
+        holm_line(&segments, x + tile, y + tile)?;
+        holm_line(&segments, x, y + tile)?;
+        geometry.Figures()?.Append(&figure)?;
+    }
+    Ok(geometry)
+}
+
+fn new_start_overlay(icon: &UIElement, size: f64) -> windows_core::Result<Path> {
+    // On Windows 11 the Start AnimatedVisualPlayer#Icon sits in a Grid. If that changes,
+    // leave the native logo alone instead of inserting a floating icon elsewhere.
+    let grid = parent(&icon.cast::<DependencyObject>()?)
+        .and_then(|parent| parent.cast::<Grid>().ok())
+        .ok_or_else(holm_error)?;
+    let path = Path::new()?;
+    path.cast::<UIElement>()?.SetIsHitTestVisible(false)?;
+    path.cast::<UIElement>()?.SetVisibility(COLLAPSED)?;
+    let frame = path.cast::<FrameworkElement>()?;
+    frame.SetWidth(size)?;
+    frame.SetHeight(size)?;
+    frame.SetHorizontalAlignment(HorizontalAlignment(1))?;
+    frame.SetVerticalAlignment(VerticalAlignment(1))?;
+    path.SetData(&start_logo_geometry(size)?)?;
+    grid.cast::<Panel>()?
+        .Children()?
+        .Append(&path.cast::<UIElement>()?)?;
+    Ok(path)
+}
+
+fn apply_start_logo_ui(
+    icon: Option<&UIElement>,
+    ui: &mut StartLogoUi,
+    color: Option<u32>,
+) -> windows_core::Result<()> {
+    let overlay = ui.overlay.as_ref().and_then(UiWeak::get);
+    let Some(color) = color else {
+        if let Some(path) = overlay {
+            let _ = path.cast::<UIElement>().and_then(|path| path.SetVisibility(COLLAPSED));
+        }
+        if let (Some(icon), Some(original)) = (icon, ui.original_opacity)
+            && icon.Opacity()? == 0.0
+        {
+            icon.SetOpacity(original)?;
+        }
+        ui.original_opacity = None;
+        ui.color = None;
+        return Ok(());
+    };
+    let Some(icon) = icon else {
+        return Ok(());
+    };
+    let frame = icon.cast::<FrameworkElement>()?;
+    let actual = frame.ActualWidth()?.min(frame.ActualHeight()?);
+    if !actual.is_finite() || actual < 16.0 {
+        return Ok(());
+    }
+    let size = actual.min(40.0);
+    let path = match overlay {
+        Some(path) => path,
+        None => {
+            let path = new_start_overlay(icon, size)?;
+            ui.overlay = UiWeak::new(&path);
+            path
+        }
+    };
+    if ui.size != Some(size) {
+        let frame = path.cast::<FrameworkElement>()?;
+        frame.SetWidth(size)?;
+        frame.SetHeight(size)?;
+        path.SetData(&start_logo_geometry(size)?)?;
+        ui.size = Some(size);
+    }
+    if ui.color != Some(color) {
+        let brush = SolidColorBrush::new()?;
+        brush.SetColor(tint(color))?;
+        path.cast::<Shape>()?.SetFill(&brush)?;
+        ui.color = Some(color);
+    }
+    if ui.original_opacity.is_none() {
+        ui.original_opacity = Some(icon.Opacity()?);
+    }
+    path.cast::<UIElement>()?.SetVisibility(VISIBLE)?;
+    icon.SetOpacity(0.0)
+}
+
+fn apply_start_logo(item: &StartLogo) {
+    let (mode, shape, config) = {
+        let state = lock(&STATE);
+        (
+            state.start_logo_mode,
+            state.dock_shape,
+            state.config(item.root),
+        )
+    };
+    let color = start_logo_color(config, shape, mode);
+    let Ok(mut ui) = item.ui.try_lock() else {
+        return;
+    };
+    let icon = item.icon.get();
+    let _ = apply_start_logo_ui(icon.as_ref(), &mut ui, color);
+}
+
+fn refresh_start_logos() {
+    let icons = lock(&STATE).start_icons.clone();
+    for item in icons {
+        let queue = item.queue.clone();
+        enqueue(&queue, move || apply_start_logo(&item));
     }
 }
 
@@ -1899,10 +2081,146 @@ fn element_from(diag: &IXamlDiagnostics, handle: InstanceHandle) -> Option<IInsp
     unsafe { diag.GetIInspectableFromHandle(handle) }.ok()
 }
 
+fn start_button_for_icon(icon: &UIElement) -> Option<UIElement> {
+    let mut current = icon.cast::<DependencyObject>().ok()?;
+    for _ in 0..7 {
+        current = parent(&current)?;
+        if class_name(&current) != "Taskbar.ExperienceToggleButton" {
+            continue;
+        }
+        let button = current.cast::<UIElement>().ok()?;
+        if is_start_button(&button) {
+            return Some(button);
+        }
+        return None;
+    }
+    None
+}
+
+fn is_start_button(button: &UIElement) -> bool {
+    if button
+        .cast::<FrameworkElement>()
+        .and_then(|frame| frame.Name())
+        .is_ok_and(|name| name == "LaunchListButton")
+    {
+        return true;
+    }
+    FrameworkElementAutomationPeer::CreatePeerForElement(button)
+        .and_then(|peer| peer.GetAutomationId())
+        .is_ok_and(|id| id == "StartButton")
+}
+
+fn start_icon_under(button: &UIElement) -> Option<UIElement> {
+    // The Start button may be reported before its icon, or vice versa. A bounded walk covers
+    // both add orders without polling Explorer or touching unrelated taskbar buttons.
+    let mut pending = vec![(button.cast::<DependencyObject>().ok()?, 0_u8)];
+    let mut seen = 0;
+    while let Some((node, depth)) = pending.pop() {
+        seen += 1;
+        if seen > 64 {
+            break;
+        }
+        if depth > 0
+            && class_name(&node) == "Microsoft.UI.Xaml.Controls.AnimatedVisualPlayer"
+            && node
+                .cast::<FrameworkElement>()
+                .and_then(|frame| frame.Name())
+                .is_ok_and(|name| name == "Icon")
+        {
+            return node.cast::<UIElement>().ok();
+        }
+        if depth >= 7 {
+            continue;
+        }
+        let count = VisualTreeHelper::GetChildrenCount(&node).unwrap_or(0).min(16);
+        for index in (0..count).rev() {
+            if let Ok(child) = VisualTreeHelper::GetChild(&node, index) {
+                pending.push((child, depth + 1));
+            }
+        }
+    }
+    None
+}
+
+fn track_start_logo(icon: UIElement, handle: InstanceHandle) {
+    let Some(button) = start_button_for_icon(&icon) else {
+        return;
+    };
+    let (Some(weak), Ok(queue)) = (UiWeak::new(&icon), DispatcherQueue::GetForCurrentThread())
+    else {
+        return;
+    };
+    let root = root_identity(&icon);
+    let icon_identity = identity(&icon);
+    let item = Arc::new(StartLogo {
+        handle,
+        icon_identity,
+        icon: weak,
+        queue,
+        root,
+        ui: Mutex::new(StartLogoUi::default()),
+    });
+    {
+        let mut state = lock(&STATE);
+        if state
+            .start_icons
+            .iter()
+            .any(|known| known.handle == item.handle || known.icon_identity == icon_identity)
+        {
+            return;
+        }
+        state.start_icons.push(item.clone());
+    }
+    let _ = remember_owner(root, owner_from_element(&button));
+    let target = Arc::downgrade(&item);
+    if let Ok(revoker) = icon.cast::<FrameworkElement>().and_then(|frame| {
+        frame.SizeChanged(move |_, _| {
+            guard((), || {
+                if let Some(item) = target.upgrade() {
+                    apply_start_logo(&item);
+                }
+            });
+        })
+    }) {
+        core::mem::forget(revoker);
+    }
+    if let (Ok(callbacks), Ok(property)) = (
+        icon.cast::<IDependencyObject2>(),
+        UIElement::OpacityProperty(),
+    ) {
+        let target = Arc::downgrade(&item);
+        let _ = callbacks.RegisterPropertyChangedCallback(
+            &property,
+            &DependencyPropertyChangedCallback::new(move |_, _| {
+                guard((), || {
+                    if let Some(item) = target.upgrade() {
+                        apply_start_logo(&item);
+                    }
+                });
+            }),
+        );
+    }
+    let queue = item.queue.clone();
+    enqueue(&queue, move || apply_start_logo(&item));
+}
+
 /// A XAML element was added somewhere in Explorer. Called for every element: keep the miss path cheap.
 pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
     if equals(&element.Name, "IconPanel") {
         track_pinned(diag, element.Handle);
+        return;
+    }
+    if equals(&element.Name, "Icon")
+        && equals(
+            &element.Type,
+            "Microsoft.UI.Xaml.Controls.AnimatedVisualPlayer",
+        )
+    {
+        if let Some(icon) =
+            element_from(diag, element.Handle).and_then(|o| o.cast::<UIElement>().ok())
+        {
+            track_start_logo(icon, element.Handle);
+        }
         return;
     }
     let app = equals(&element.Type, "Taskbar.TaskListButton")
@@ -1913,6 +2231,15 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
         || equals(&element.Type, "Taskbar.TaskbarExtensionElement")
         || search
     {
+        if equals(&element.Type, "Taskbar.ExperienceToggleButton")
+            && equals(&element.Name, "LaunchListButton")
+            && let Some(button) =
+                element_from(diag, element.Handle).and_then(|o| o.cast::<UIElement>().ok())
+            && is_start_button(&button)
+            && let Some(icon) = start_icon_under(&button)
+        {
+            track_start_logo(icon, element.Handle);
+        }
         track_dock_part(diag, element, app, search);
         return;
     }
@@ -2187,6 +2514,7 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
     let mut removed = Vec::new();
     let mut removed_items = Vec::new();
     let mut removed_search = Vec::new();
+    let mut removed_logos = Vec::new();
     let mut leave = None;
     {
         let mut state = lock(&STATE);
@@ -2224,6 +2552,13 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
             }
             keep
         });
+        state.start_icons.retain(|item| {
+            let keep = item.handle != handle;
+            if !keep {
+                removed_logos.push(item.clone());
+            }
+            keep
+        });
         let State {
             items,
             pinned,
@@ -2256,6 +2591,15 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
         let queue = part.queue.clone();
         enqueue(&queue, move || restore_search_part(&part));
     }
+    for item in removed_logos {
+        let queue = item.queue.clone();
+        enqueue(&queue, move || {
+            if let Ok(mut ui) = item.ui.try_lock() {
+                let icon = item.icon.get();
+                let _ = apply_start_logo_ui(icon.as_ref(), &mut ui, None);
+            }
+        });
+    }
     for root in roots {
         refresh(Some(root));
     }
@@ -2280,6 +2624,9 @@ pub(crate) fn on_message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> 
                     .count()
             };
             refresh(None);
+            if message == proto::MSG_BACKGROUND {
+                refresh_start_logos();
+            }
             Some(count as LRESULT)
         }
         proto::MSG_PINNED => {
@@ -2302,6 +2649,7 @@ pub(crate) fn on_message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> 
                 state.global.accent_color = l as u32;
             }
             refresh(None);
+            refresh_start_logos();
             Some(1)
         }
         proto::MSG_DOCK_SHAPE => {
@@ -2311,6 +2659,15 @@ pub(crate) fn on_message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> 
             lock(&STATE).dock_shape = w as u32;
             HOLM_ACTIVE.store(w == 1, Ordering::Relaxed);
             refresh(None);
+            refresh_start_logos();
+            Some(1)
+        }
+        proto::MSG_START_LOGO => {
+            if w > 3 {
+                return Some(0);
+            }
+            lock(&STATE).start_logo_mode = w as u32;
+            refresh_start_logos();
             Some(1)
         }
         proto::MSG_SEARCH => {
@@ -4093,6 +4450,7 @@ fn on_monitors(bytes: &[u8]) -> LRESULT {
         leave.post(false, false);
     }
     refresh(None);
+    refresh_start_logos();
     1
 }
 
@@ -4139,11 +4497,12 @@ fn on_stack_icons(bytes: &[u8]) -> LRESULT {
 
 /// After a caught panic: put Explorer's look back, then stay idle. Bypasses `guard` on purpose.
 pub(crate) fn restore_all() {
-    let (items, pinned, search_parts) = {
+    let (items, pinned, search_parts, start_icons) = {
         let mut state = lock(&STATE);
         state.global = Config::default();
         state.dock_shape = 0;
         state.search_hidden = false;
+        state.start_logo_mode = 0;
         HOLM_ACTIVE.store(false, Ordering::Relaxed);
         state.hover_mode = 0;
         state.wheel_cycle = false;
@@ -4161,6 +4520,7 @@ pub(crate) fn restore_all() {
                 .filter(|part| part.search)
                 .cloned()
                 .collect::<Vec<_>>(),
+            state.start_icons.clone(),
         )
     };
     for part in search_parts {
@@ -4209,6 +4569,54 @@ pub(crate) fn restore_all() {
                 }
             });
         }));
+    }
+    for item in start_icons {
+        let queue = item.queue.clone();
+        let _ = queue.TryEnqueue(&DispatcherQueueHandler::new(move || {
+            let _ = std::panic::catch_unwind(|| {
+                if let Ok(mut ui) = item.ui.try_lock() {
+                    let icon = item.icon.get();
+                    let _ = apply_start_logo_ui(icon.as_ref(), &mut ui, None);
+                }
+            });
+        }));
+    }
+}
+
+#[cfg(test)]
+mod start_logo_tests {
+    use super::*;
+
+    #[test]
+    fn start_logo_defaults_to_native_and_holm_uses_white() {
+        let config = Config {
+            hide_background: true,
+            accent_state: 2,
+            accent_color: 0xFFFF_FFFF,
+            ..Config::default()
+        };
+        assert_eq!(start_logo_color(config, 1, 0), None);
+        assert_eq!(start_logo_color(config, 1, 1), Some(0xFFFF_FFFF));
+    }
+
+    #[test]
+    fn start_logo_contrasts_with_dark_and_light_tints() {
+        let dark = Config {
+            hide_background: true,
+            accent_state: 2,
+            accent_color: 0xFF18_1410,
+            ..Config::default()
+        };
+        let light = Config {
+            accent_color: 0xFFF2_F4_F8,
+            ..dark
+        };
+        assert_eq!(start_logo_color(dark, 0, 3), Some(0xFFFF_FFFF));
+        assert_eq!(start_logo_color(light, 0, 1), Some(0xFF24_1C_18));
+        assert_eq!(
+            start_logo_color(Config::default(), 0, 3),
+            Some(0xFF24_1C_18)
+        );
     }
 }
 

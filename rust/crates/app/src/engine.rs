@@ -63,6 +63,7 @@ struct Sent {
     background: Option<bool>,
     dock_shape: Option<u32>,
     search_hidden: Option<bool>,
+    start_logo: Option<u32>,
     tray: Option<u32>,
     pinned: Option<usize>,
     accent: Option<(u32, u32)>,
@@ -135,6 +136,7 @@ pub struct Engine {
     /// Pointer over a bar, and over its right area, at the last pointer tick.
     pointer_state: Option<(bool, bool)>,
     last_system_light: Option<bool>,
+    start_logo_light: Option<bool>,
     // Injection
     injecting: Arc<AtomicBool>,
     injected_pid: Arc<AtomicU32>,
@@ -258,6 +260,7 @@ impl Engine {
             right_reveal_until: now,
             pointer_state: None,
             last_system_light: None,
+            start_logo_light: None,
             injecting: Arc::new(AtomicBool::new(false)),
             injected_pid: Arc::new(AtomicU32::new(0)),
             next_inject: now,
@@ -327,6 +330,7 @@ impl Engine {
     /// Theme or accent changed; Windows may also reset the window accent then.
     pub fn theme_changed(&mut self, wallpaper: bool) {
         self.colors.invalidate_system();
+        self.start_logo_light = None;
         if wallpaper {
             self.colors.invalidate_wallpaper();
         }
@@ -670,6 +674,20 @@ impl Engine {
             if self.sent.hover != Some(s.hover_animation) {
                 post(tap, proto::MSG_HOVER_MOTION, s.hover_animation as usize, 0);
                 self.sent.hover = Some(s.hover_animation);
+            }
+            if !legacy {
+                let logo_mode = if s.match_start_logo {
+                    let light = *self
+                        .start_logo_light
+                        .get_or_insert_with(win::system_uses_light_theme);
+                    1 | (u32::from(light) << 1)
+                } else {
+                    0
+                };
+                if self.sent.start_logo != Some(logo_mode) {
+                    post(tap, proto::MSG_START_LOGO, logo_mode as usize, 0);
+                    self.sent.start_logo = Some(logo_mode);
+                }
             }
             if self.sent.wheel != Some(s.wheel_cycle) {
                 post(tap, proto::MSG_WHEEL, s.wheel_cycle as usize, 0);
@@ -1551,6 +1569,7 @@ impl Engine {
             post(tap, proto::MSG_BACKGROUND, 0, 0);
             post(tap, proto::MSG_DOCK_SHAPE, 0, 0);
             post(tap, proto::MSG_SEARCH, 0, 0);
+            post(tap, proto::MSG_START_LOGO, 0, 0);
             post(tap, proto::MSG_TRAY, 0, 0);
             post(tap, proto::MSG_PINNED, 0, 0);
             // Otherwise Explorer keeps magnifying icons after winBar exits.

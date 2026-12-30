@@ -47,6 +47,9 @@ pub const MSG_DOCK_SHAPE: u32 = WM_APP + 10;
 /// wParam 1 collapses Windows Search until Alt is held; 0 restores its native visibility.
 /// Older helpers ignore this optional message.
 pub const MSG_SEARCH: u32 = WM_APP + 11;
+/// wParam: bit 0 enables a theme-matched Start logo, bit 1 is Windows light mode.
+/// Older helpers ignore this optional message.
+pub const MSG_START_LOGO: u32 = WM_APP + 12;
 /// `COPYDATASTRUCT::dwData` of a per-monitor snapshot.
 pub const WBM6: usize = 0x5742_4D36;
 /// `COPYDATASTRUCT::dwData` of a wheel notch over an app icon, DLL to app.

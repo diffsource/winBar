@@ -856,6 +856,15 @@ impl Page<'_> {
                     "Bruuch d Standardform vo de Taskleischte mit dim gwählte Design, dinere Farb und Deckchraft.",
                 )
             }),
+            check(
+                self.l(
+                    "Match Start logo to taskbar theme",
+                    "Windows-Logo an das Taskleisten-Design anpassen",
+                    "Windows-Logo a s Taskleischte-Design aapasse",
+                ),
+                s.match_start_logo,
+                set_flag("MatchStartLogo"),
+            ),
         ]);
         if standard {
             rows.extend([

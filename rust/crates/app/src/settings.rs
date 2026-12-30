@@ -1011,6 +1011,8 @@ pub struct Settings {
     pub style: u32,
     /// 0 native taskbar silhouette, 1 Holm Classic black islands.
     pub dock_shape: u32,
+    /// Draw a high-contrast Start logo that follows the effective taskbar appearance.
+    pub match_start_logo: bool,
     /// ARGB, stored in JSON as a signed 32-bit integer.
     pub color: u32,
     pub auto_contrast: bool,
@@ -1346,6 +1348,7 @@ impl Store {
         if s.dock_shape != 0 {
             put("DockShape", s.dock_shape.into());
         }
+        put("MatchStartLogo", s.match_start_logo.into());
         put("Color", (s.color as i32).into());
         put("AutoContrast", s.auto_contrast.into());
         put("WallpaperAccent", s.wallpaper_accent.into());
@@ -1464,6 +1467,9 @@ impl Store {
                 flag(scene, "SearchOnlyWithAlt").into(),
             );
         }
+        if let Some(value) = scene.get("MatchStartLogo").and_then(Value::as_bool) {
+            self.doc.insert("MatchStartLogo".to_string(), value.into());
+        }
         let stacks_enabled = scene.get("AppStacksEnabled").and_then(Value::as_bool);
         let visible: Option<Vec<String>> = scene
             .get("VisibleStackIds")
@@ -1575,6 +1581,9 @@ impl Store {
                 flag(&p, "SearchOnlyWithAlt").into(),
             );
         }
+        if let Some(value) = p.get("MatchStartLogo").and_then(Value::as_bool) {
+            self.doc.insert("MatchStartLogo".to_string(), value.into());
+        }
         // Legacy profiles have no style and should restore the original accent cue.
         if p.contains_key("EdgeHandleStyle") {
             self.doc.insert(
@@ -1621,6 +1630,7 @@ impl Store {
         if s.dock_shape != 0 {
             put("DockShape", s.dock_shape.into());
         }
+        put("MatchStartLogo", s.match_start_logo.into());
         put("Color", (s.color as i32).into());
         put("AutoContrast", s.auto_contrast.into());
         put("WallpaperAccent", s.wallpaper_accent.into());
@@ -1958,6 +1968,7 @@ impl Settings {
         Self {
             style: clamp(doc, "Style", 0, 0, 5),
             dock_shape: clamp(doc, "DockShape", 0, 0, 1),
+            match_start_logo: flag(doc, "MatchStartLogo"),
             color: argb(int(doc, "Color"), 0x4000_0000),
             auto_contrast: flag(doc, "AutoContrast"),
             context_style: flag(doc, "ContextStyle"),
@@ -2268,6 +2279,41 @@ mod tests {
         store.set("Profiles", serde_json::json!([{"Version": 1}, null]));
         store.apply_profile(0).unwrap();
         assert!(store.settings.search_only_with_alt);
+    }
+
+    #[test]
+    fn start_logo_theme_setting_round_trips_and_old_snapshots_preserve_it() {
+        assert!(!parse("{}").match_start_logo);
+        assert!(parse(r#"{"MatchStartLogo": true}"#).match_start_logo);
+        let mut store = Store {
+            path: PathBuf::new(),
+            doc: Map::new(),
+            invalid: false,
+            unreadable: false,
+            settings: parse("{}"),
+        };
+        store.set("MatchStartLogo", true.into());
+        let scene = store.capture_scene("Logo", false);
+        store.save_profile(0, &[], false);
+        store.set("MatchStartLogo", false.into());
+        store.apply_scene(&scene).unwrap();
+        assert!(store.settings.match_start_logo);
+        store.set("MatchStartLogo", false.into());
+        store.apply_profile(0).unwrap();
+        assert!(store.settings.match_start_logo);
+        store
+            .apply_scene(serde_json::json!({"Version": 1}).as_object().unwrap())
+            .unwrap();
+        assert!(store.settings.match_start_logo);
+        store.set("MatchStartLogo", true.into());
+        store.set("Profiles", serde_json::json!([{"Version": 1}, null]));
+        store.apply_profile(0).unwrap();
+        assert!(store.settings.match_start_logo);
+        store.set("MatchStartLogo", false.into());
+        let off = store.capture_scene("Off", false);
+        store.set("MatchStartLogo", true.into());
+        store.apply_scene(&off).unwrap();
+        assert!(!store.settings.match_start_logo);
     }
 
     #[test]

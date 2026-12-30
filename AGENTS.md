@@ -105,6 +105,7 @@ Integers unless noted. Defaults in brackets.
 | --- | --- |
 | `Style` [0] | Normal taskbar look: 0 Windows default, 1 fully transparent, 2 tinted color, 3 Blur, 4 Acrylic, 5 contrast-adaptive (Clarity) |
 | `DockShape` [0] | Taskbar silhouette: 0 standard, 1 Holm Classic opaque black app and right-area islands. Independent of `Style`; switching back restores the saved color and opacity settings. Profiles, scenes and full-config export include it. |
+| `MatchStartLogo` (bool) [false] | Use a taskbar-contrast Start logo; white on Holm Classic. The native Start button input and accessibility remain intact. Profiles and scenes include it. |
 | `Color` [0x40000000] | Tint as a signed 32-bit ARGB int; the alpha byte is the opacity. Used by styles 2, 3, 4. Example `0xA02A405A` is `-1607843750` |
 | `ContextStyle` (bool) [false] | Use `MaximizedStyle` while a window is maximized |
 | `MaximizedStyle` [2] | Same values as `Style` |
