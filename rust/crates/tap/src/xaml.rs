@@ -851,7 +851,9 @@ fn apply_start_logo_ui(
     let overlay = ui.overlay.as_ref().and_then(UiWeak::get);
     let Some(color) = color else {
         if let Some(path) = overlay {
-            let _ = path.cast::<UIElement>().and_then(|path| path.SetVisibility(COLLAPSED));
+            let _ = path
+                .cast::<UIElement>()
+                .and_then(|path| path.SetVisibility(COLLAPSED));
         }
         if let (Some(icon), Some(original)) = (icon, ui.original_opacity)
             && icon.Opacity()? == 0.0
@@ -2149,7 +2151,9 @@ fn start_icon_under(button: &UIElement) -> Option<UIElement> {
         if depth >= 7 {
             continue;
         }
-        let count = VisualTreeHelper::GetChildrenCount(&node).unwrap_or(0).min(16);
+        let count = VisualTreeHelper::GetChildrenCount(&node)
+            .unwrap_or(0)
+            .min(16);
         for index in (0..count).rev() {
             if let Ok(child) = VisualTreeHelper::GetChild(&node, index) {
                 pending.push((child, depth + 1));
