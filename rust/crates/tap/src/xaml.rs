@@ -1535,7 +1535,11 @@ fn islands_curve(
 
 /// Edge Islands outline: one fill per island keeps the top corners and bottom concave
 /// shoulders continuous, without the seams and square feet of overlapping Borders.
-fn islands_outline(body_width: f64, height: f64, radius: f64) -> windows_core::Result<PathGeometry> {
+fn islands_outline(
+    body_width: f64,
+    height: f64,
+    radius: f64,
+) -> windows_core::Result<PathGeometry> {
     let e = ISLANDS_SHOULDER.min(height / 4.0);
     let r = radius.min(body_width / 2.0).min(height - e);
     let left = e;

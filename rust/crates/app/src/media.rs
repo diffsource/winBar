@@ -314,7 +314,11 @@ impl Media {
                 Align::Left,
                 if islands { 0xA6A6A6 } else { 0xD0E0F5 },
             );
-            c.ellipse((303.0, 47.0), 20.0, if islands { 0x262626 } else { 0x395377 });
+            c.ellipse(
+                (303.0, 47.0),
+                20.0,
+                if islands { 0x262626 } else { 0x395377 },
+            );
             if snapshot.playing {
                 c.fill_rect((296.0, 39.0, 5.0, 16.0), 0xFFFFFF);
                 c.fill_rect((305.0, 39.0, 5.0, 16.0), 0xFFFFFF);

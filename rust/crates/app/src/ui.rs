@@ -200,8 +200,25 @@ const NAV_GROUP_TASKBAR: usize = NAV_GROUP_BASE + 1;
 const NAV_GROUP_LAYOUTS: usize = NAV_GROUP_BASE + 2;
 const NAV_GROUP_SYSTEM: usize = NAV_GROUP_BASE + 3;
 const NAV_LAYOUT: [usize; 19] = [
-    0, NAV_GROUP_BASE, 1, 3, 4, NAV_GROUP_TASKBAR, 2, 5, 6, 7, 8,
-    NAV_GROUP_LAYOUTS, 9, 10, 11, 12, NAV_GROUP_SYSTEM, 13, 14,
+    0,
+    NAV_GROUP_BASE,
+    1,
+    3,
+    4,
+    NAV_GROUP_TASKBAR,
+    2,
+    5,
+    6,
+    7,
+    8,
+    NAV_GROUP_LAYOUTS,
+    9,
+    10,
+    11,
+    12,
+    NAV_GROUP_SYSTEM,
+    13,
+    14,
 ];
 
 fn nav_name(entry: usize, names: &[String], lang: crate::Language) -> Option<String> {
@@ -984,7 +1001,11 @@ impl Ui {
         self.generation = self.generation.wrapping_add(1);
         // Titles and the description sit above the compact section rows.
         let mut lead = false;
+        let mut previous_choice_label = String::new();
         for (row_index, row) in rows.into_iter().enumerate() {
+            if let Row::Choice { label, .. } = &row {
+                previous_choice_label.clone_from(label);
+            }
             let card = match &row {
                 Row::Header(_) => {
                     lead = true;
@@ -1033,12 +1054,23 @@ impl Ui {
                     let label = self.label(&text, 0);
                     self.hints.push(label);
                     let lang = crate::current_language();
-                    let accessible = pages::text(
-                        lang,
-                        "More information",
-                        "Weitere Informationen",
-                        "Meh Informatione",
-                    );
+                    let expanded = self.expanded_help == Some((self.page, row_index));
+                    let verb = if expanded {
+                        pages::text(
+                            lang,
+                            "Hide explanation for",
+                            "Erklärung ausblenden für",
+                            "Erklärig usblände für",
+                        )
+                    } else {
+                        pages::text(
+                            lang,
+                            "Show explanation for",
+                            "Erklärung anzeigen für",
+                            "Erklärig aazeige für",
+                        )
+                    };
+                    let accessible = format!("{verb} {previous_choice_label}");
                     let id = FIRST_ID + self.controls.len();
                     let button = self.create("BUTTON", &accessible, WS_TABSTOP | 0x4000, 0, id);
                     let _ = unsafe { SetWindowLongPtrW(button, -21, 2) }; // an accessible icon button
@@ -1053,7 +1085,7 @@ impl Ui {
                     Placed {
                         shape: Shape::ChoiceHint(row_index),
                         label,
-                        controls: vec![(index, self.px(24))],
+                        controls: vec![(index, self.px(32))],
                         card,
                     }
                 }
@@ -1345,7 +1377,10 @@ impl Ui {
                 };
                 if !row.card {
                     divider_ready = false;
-                } else if matches!(row.shape, Shape::Check | Shape::Choice | Shape::Slider | Shape::Buttons | Shape::Item) {
+                } else if matches!(
+                    row.shape,
+                    Shape::Check | Shape::Choice | Shape::Slider | Shape::Buttons | Shape::Item
+                ) {
                     if divider_ready {
                         dividers.push((margin, y + self.px(2), width));
                         y += self.px(10);
@@ -1373,18 +1408,22 @@ impl Ui {
                         y += h + after;
                     }
                     Shape::ChoiceHint(row_index) => {
+                        let mut info_button = None;
                         if let Some(&(index, _)) = row.controls.first() {
-                            let (top, height, x) = choice_help_anchor
-                                .unwrap_or((y, self.px(24), margin + width - self.px(24)));
-                            let button_y = top + (height - self.px(24)).max(0) / 2;
+                            let (top, height, x) = choice_help_anchor.unwrap_or((
+                                y,
+                                self.px(32),
+                                margin + width - self.px(32),
+                            ));
+                            let button_y = top + (height - self.px(32)).max(0) / 2;
                             self.place(
                                 self.controls[index].window,
                                 x,
                                 button_y - self.scroll,
-                                self.px(24),
-                                self.px(24),
+                                self.px(32),
+                                self.px(32),
                             );
-                            spots.push((index, button_y, self.px(24)));
+                            info_button = Some((index, button_y));
                         }
                         let expanded = self.expanded_help == Some((self.page, row_index));
                         let _ = unsafe { ShowWindow(row.label, if expanded { 5 } else { 0 }) };
@@ -1399,6 +1438,9 @@ impl Ui {
                                 h,
                             );
                             y += h + self.px(12);
+                        }
+                        if let Some((index, button_y)) = info_button {
+                            spots.push((index, button_y, (y - button_y).max(self.px(32))));
                         }
                     }
                     Shape::Check => {
@@ -1422,9 +1464,17 @@ impl Ui {
                         let field = self.px(32);
                         if width < self.px(520) || lh > self.px(40) {
                             // At narrow widths, put the label above full-width controls.
-                            let narrow_label_width = (width - self.px(30)).max(1);
-                            let label_height = self.text_height(row.label, narrow_label_width, 0);
-                            self.place(row.label, margin, y - self.scroll, narrow_label_width, label_height);
+                            let narrow_label_width = (width - self.px(38)).max(1);
+                            let label_height = self
+                                .text_height(row.label, narrow_label_width, 0)
+                                .max(self.px(32));
+                            self.place(
+                                row.label,
+                                margin,
+                                y - self.scroll,
+                                narrow_label_width,
+                                label_height,
+                            );
                             let control_y = y + label_height + self.px(6);
                             let each = (width - gap * (count - 1)) / count;
                             let mut x = margin;
@@ -1445,7 +1495,8 @@ impl Ui {
                                 spots.push((index, y, label_height + self.px(6) + field));
                                 x += each + gap;
                             }
-                            choice_help_anchor = Some((row_top, label_height, margin + width - self.px(24)));
+                            choice_help_anchor =
+                                Some((row_top, label_height, margin + width - self.px(32)));
                             y = control_y + field + self.px(8);
                             continue;
                         }
@@ -2124,7 +2175,12 @@ fn host_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRES
                     Kind::Check if code == 0 || code == 5 => {
                         (unsafe { SendMessageW(window, 0x00F0, 0, 0) }) as i64 // BM_GETCHECK
                     }
-                    Kind::Button if code == 0 => 0,
+                    Kind::Button
+                        if code == 0
+                            || (code == 5 && unsafe { GetWindowLongPtrW(window, -21) } == 2) =>
+                    {
+                        0
+                    }
                     // CBN_SELCHANGE while closed (arrow keys), or CBN_CLOSEUP
                     Kind::Combo
                         if code == 8
@@ -2214,8 +2270,8 @@ fn draw_nav(item: &DRAWITEMSTRUCT) {
     let r = item.rcItem;
     let (w, h) = ((r.right - r.left) as f32 / s, (r.bottom - r.top) as f32 / s);
     let index = item.itemID as usize;
-    let (page, active_page) = with_ui(|ui| (ui.nav_pages.get(index).copied(), ui.page))
-        .unwrap_or((None, usize::MAX));
+    let (page, active_page) =
+        with_ui(|ui| (ui.nav_pages.get(index).copied(), ui.page)).unwrap_or((None, usize::MAX));
     let lang = crate::current_language();
     let name = page.and_then(|entry| nav_name(entry, &pages::names(lang), lang));
     let selected = item.itemState & 0x1 != 0; // ODS_SELECTED
@@ -2341,9 +2397,15 @@ fn paint_page(window: HWND) {
     let mut client = RECT::default();
     let _ = unsafe { GetClientRect(window, &mut client) };
     let s = scale_of(window);
-    let (cards, dividers, previews, scroll) =
-        with_ui(|ui| (ui.cards.clone(), ui.dividers.clone(), ui.previews.clone(), ui.scroll))
-            .unwrap_or_default();
+    let (cards, dividers, previews, scroll) = with_ui(|ui| {
+        (
+            ui.cards.clone(),
+            ui.dividers.clone(),
+            ui.previews.clone(),
+            ui.scroll,
+        )
+    })
+    .unwrap_or_default();
     let px = |v: i32| v as f32 / s;
     let (w, h) = (px(client.right), px(client.bottom));
     gfx::paint_dc(dc, client, s, |c| {
@@ -2364,7 +2426,10 @@ fn paint_page(window: HWND) {
         for (left, top, width) in dividers {
             let y = px(top - scroll);
             if y >= 0.0 && y <= h {
-                c.fill_rect((px(left), y, px(width), 1.0 / s), blend(CARD, CARD_BORDER, 0.65));
+                c.fill_rect(
+                    (px(left), y, px(width), 1.0 / s),
+                    blend(CARD, CARD_BORDER, 0.65),
+                );
             }
         }
         for (left, top, width, height, shape) in previews {
@@ -2399,8 +2464,18 @@ fn draw_control(draw: &NMCUSTOMDRAW) -> LRESULT {
         gfx::paint_dc(draw.hdc, r, s, |c| {
             c.fill_rect((0.0, 0.0, w, h), CARD);
             let tint = if hot { ACCENT } else { MUTED };
-            c.outline_round((1.5, 1.5, w - 3.0, h - 3.0), (h - 3.0) / 2.0, 1.2, tint);
-            c.glyph('\u{E946}', (0.0, 0.0, w, h), 13.0, tint);
+            let size = 20.0;
+            let x = (w - size) / 2.0;
+            let y = (h - size) / 2.0;
+            c.outline_round((x, y, size, size), size / 2.0, 1.2, tint);
+            c.text_variable_ellipsis(
+                "i",
+                (x, y - 0.5, size, size + 1.0),
+                12.0,
+                700,
+                Align::Center,
+                tint,
+            );
             if focus {
                 c.outline_round((0.5, 0.5, w - 1.0, h - 1.0), (h - 1.0) / 2.0, 2.0, ACCENT);
             }

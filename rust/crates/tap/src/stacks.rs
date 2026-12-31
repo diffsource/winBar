@@ -770,7 +770,13 @@ mod tests {
                 ..base
             },
         );
-        let islands = folder_treatment(0x0A84FF, FolderLook { islands: true, ..base });
+        let islands = folder_treatment(
+            0x0A84FF,
+            FolderLook {
+                islands: true,
+                ..base
+            },
+        );
         assert!(opaque.surface.a > blur.surface.a && blur.surface.a > acrylic.surface.a);
         assert_eq!(islands.surface.a, 255);
         assert_eq!(islands.outline_width, 0.0);

@@ -1021,7 +1021,9 @@ impl View {
             }
             Owner::Stack { .. } if self.palette.islands => (
                 232.0,
-                ISLANDS_GRID_Y + n.div_ceil(2).min(self.visible_rows) as f32 * ISLANDS_ROW_HEIGHT + 14.0,
+                ISLANDS_GRID_Y
+                    + n.div_ceil(2).min(self.visible_rows) as f32 * ISLANDS_ROW_HEIGHT
+                    + 14.0,
             ),
             Owner::Stack { .. } if self.compact() => match n {
                 0 | 1 => (180.0, 120.0),
@@ -1233,10 +1235,16 @@ impl View {
         }
     }
 
-    /// Islands's black notch language: a small icon-first pill for a few apps, growing into a
+    /// Black island style: a small icon-first pill for a few apps, growing into a
     /// scrollable rectangle only when a folder needs the space. The tail stays outside the hit
     /// area, and the same tile geometry is used for painting and pointer input.
-    fn paint_islands_stack(&self, c: &Canvas, pressed: Option<usize>, tail_x: f32, tail_bottom: bool) {
+    fn paint_islands_stack(
+        &self,
+        c: &Canvas,
+        pressed: Option<usize>,
+        tail_x: f32,
+        tail_bottom: bool,
+    ) {
         let p = self.palette;
         let (w, h) = self.size;
         let compact = self.compact();
