@@ -339,7 +339,7 @@ struct DockPart {
     queue: DispatcherQueue,
     root: usize,
     app: bool,
-    search: bool,
+    search: AtomicBool,
     active: AtomicBool,
     /// -1 means winBar has not changed the native Visibility.
     original_search_visibility: AtomicI32,
@@ -698,7 +698,7 @@ fn refresh_holm_backgrounds() {
 /// Search lives in Explorer's XAML tree. Set Visibility, not Opacity, so Windows can reclaim
 /// its width and center the remaining native taskbar buttons. Each button runs on its UI queue.
 fn apply_search(part: &DockPart) {
-    if !part.search || !part.active.load(Ordering::Acquire) {
+    if !part.search.load(Ordering::Acquire) || !part.active.load(Ordering::Acquire) {
         return;
     }
     let hide = lock(&STATE).search_hidden;
@@ -748,7 +748,7 @@ fn refresh_search() {
     let parts = lock(&STATE)
         .dock_parts
         .iter()
-        .filter(|part| part.search)
+        .filter(|part| part.search.load(Ordering::Acquire))
         .cloned()
         .collect::<Vec<_>>();
     for part in parts {
@@ -2220,6 +2220,51 @@ fn track_start_logo(
     enqueue(&queue, move || apply_start_logo(&item));
 }
 
+/// Recent Windows builds put Search inside a TaskbarExtensionElement rather than using the
+/// older SearchBoxButton. The extension also hosts unrelated controls, including the tray, so
+/// only a descendant with this exact type identifies the Search host.
+const MODERN_SEARCH_TYPE: &str = "SearchUx.SearchUI.SearchButtonControl";
+
+fn search_extension_ancestor(element: &UIElement) -> Option<UIElement> {
+    let mut node = element.cast::<DependencyObject>().ok()?;
+    for _ in 0..8 {
+        node = parent(&node)?;
+        if class_name(&node) == "Taskbar.TaskbarExtensionElement" {
+            return node.cast::<UIElement>().ok();
+        }
+    }
+    None
+}
+
+fn extension_contains_search(element: &UIElement) -> bool {
+    let Ok(root) = element.cast::<DependencyObject>() else {
+        return false;
+    };
+    let mut pending = vec![(root, 0_u8)];
+    let mut seen = 0;
+    while let Some((node, depth)) = pending.pop() {
+        seen += 1;
+        if seen > 64 {
+            break;
+        }
+        if depth > 0 && class_name(&node) == MODERN_SEARCH_TYPE {
+            return true;
+        }
+        if depth >= 6 {
+            continue;
+        }
+        let count = VisualTreeHelper::GetChildrenCount(&node)
+            .unwrap_or(0)
+            .min(16);
+        for index in (0..count).rev() {
+            if let Ok(child) = VisualTreeHelper::GetChild(&node, index) {
+                pending.push((child, depth + 1));
+            }
+        }
+    }
+    false
+}
+
 /// A XAML element was added somewhere in Explorer. Called for every element: keep the miss path cheap.
 pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
     if equals(&element.Name, "IconPanel") {
@@ -2239,12 +2284,27 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
         }
         return;
     }
+    if equals(&element.Type, MODERN_SEARCH_TYPE) {
+        if let Some(host) = element_from(diag, element.Handle)
+            .and_then(|object| object.cast::<UIElement>().ok())
+            .and_then(|content| search_extension_ancestor(&content))
+            && let Some(handle) = handle_from(diag, &host)
+        {
+            track_dock_part(diag, handle, false, true);
+        }
+        return;
+    }
     let app = equals(&element.Type, "Taskbar.TaskListButton")
         || equals(&element.Type, "Taskbar.TaskListLabeledButton");
-    let search = equals(&element.Type, "Taskbar.SearchBoxButton");
+    let extension = equals(&element.Type, "Taskbar.TaskbarExtensionElement");
+    let search = equals(&element.Type, "Taskbar.SearchBoxButton")
+        || (extension
+            && element_from(diag, element.Handle)
+                .and_then(|object| object.cast::<UIElement>().ok())
+                .is_some_and(|host| extension_contains_search(&host)));
     if app
         || equals(&element.Type, "Taskbar.ExperienceToggleButton")
-        || equals(&element.Type, "Taskbar.TaskbarExtensionElement")
+        || extension
         || search
     {
         if equals(&element.Type, "Taskbar.ExperienceToggleButton")
@@ -2259,7 +2319,7 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
         {
             track_start_logo(diag, icon, icon_handle, Some(button));
         }
-        track_dock_part(diag, element, app, search);
+        track_dock_part(diag, element.Handle, app, search);
         return;
     }
     let bit =
@@ -2365,8 +2425,8 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
     }
 }
 
-fn track_dock_part(diag: &IXamlDiagnostics, element: &VisualElement, app: bool, search: bool) {
-    let Some(ui) = element_from(diag, element.Handle).and_then(|o| o.cast::<UIElement>().ok())
+fn track_dock_part(diag: &IXamlDiagnostics, handle: InstanceHandle, app: bool, search: bool) {
+    let Some(ui) = element_from(diag, handle).and_then(|o| o.cast::<UIElement>().ok())
     else {
         return;
     };
@@ -2375,25 +2435,37 @@ fn track_dock_part(diag: &IXamlDiagnostics, element: &VisualElement, app: bool, 
     };
     let root = root_identity(&ui);
     let part = Arc::new(DockPart {
-        handle: element.Handle,
+        handle,
         element: weak,
         queue,
         root,
         app,
-        search,
+        search: AtomicBool::new(search),
         active: AtomicBool::new(true),
         original_search_visibility: AtomicI32::new(-1),
     });
-    {
+    let existing = {
         let mut state = lock(&STATE);
-        if state
+        if let Some(existing) = state
             .dock_parts
             .iter()
-            .any(|part| part.handle == element.Handle)
+            .find(|part| part.handle == handle)
+            .cloned()
         {
-            return;
+            Some(existing)
+        } else {
+            state.dock_parts.push(part.clone());
+            None
         }
-        state.dock_parts.push(part.clone());
+    };
+    if let Some(existing) = existing {
+        // The extension is commonly reported before its Search content. Keep its original
+        // Visibility snapshot and callbacks while promoting the same host to a Search part.
+        if search && !existing.search.swap(true, Ordering::AcqRel) {
+            let queue = existing.queue.clone();
+            enqueue(&queue, move || apply_search(&existing));
+        }
+        return;
     }
     if let Ok(revoker) = ui.cast::<FrameworkElement>().and_then(|frame| {
         frame.SizeChanged(move |_, _| {
@@ -2413,7 +2485,7 @@ fn track_dock_part(diag: &IXamlDiagnostics, element: &VisualElement, app: bool, 
             &property,
             &DependencyPropertyChangedCallback::new(move |_, _| {
                 guard((), || {
-                    if target.search {
+                    if target.search.load(Ordering::Acquire) {
                         apply_search(&target);
                     }
                     refresh_holm_backgrounds();
@@ -2564,7 +2636,7 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
             let keep = part.handle != handle;
             if !keep {
                 roots.push(part.root);
-                if part.search {
+                if part.search.load(Ordering::Acquire) {
                     part.active.store(false, Ordering::Release);
                     removed_search.push(part.clone());
                 }
@@ -2699,7 +2771,11 @@ pub(crate) fn on_message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> 
             let count = {
                 let mut state = lock(&STATE);
                 state.search_hidden = w != 0;
-                state.dock_parts.iter().filter(|part| part.search).count()
+                state
+                    .dock_parts
+                    .iter()
+                    .filter(|part| part.search.load(Ordering::Acquire))
+                    .count()
             };
             refresh_search();
             Some(count as LRESULT)
@@ -4539,7 +4615,7 @@ pub(crate) fn restore_all() {
             state
                 .dock_parts
                 .iter()
-                .filter(|part| part.search)
+                .filter(|part| part.search.load(Ordering::Acquire))
                 .cloned()
                 .collect::<Vec<_>>(),
             state.start_icons.clone(),
