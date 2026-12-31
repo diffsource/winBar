@@ -69,6 +69,7 @@ static FOLDER_CLICK_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
 static FOLDER_CLICK_POSTED: AtomicU64 = AtomicU64::new(0);
 static FOLDER_CLICK_FAILED: AtomicU64 = AtomicU64::new(0);
 static STALE_POINTER_TARGETS: AtomicU64 = AtomicU64::new(0);
+static FOLDER_LAST_TASKBAR: AtomicU64 = AtomicU64::new(0);
 
 /// Tray parts by XAML type and name (Windows 11 24H2+ tree). `bit` is the `proto::MSG_TRAY` mask bit.
 const PARTS: [(&str, &str, u32); 6] = [
@@ -274,6 +275,7 @@ impl StackHover {
     fn post(&self, entered: bool, clicked: bool) {
         if clicked {
             FOLDER_CLICK_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+            FOLDER_LAST_TASKBAR.store(self.taskbar as u64, Ordering::Relaxed);
         }
         if self.receiver != 0 && self.slot < 4 {
             let posted = unsafe {
@@ -2812,6 +2814,7 @@ pub(crate) fn on_message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> 
                     .filter(|item| item.owns_folder_button_hover())
                     .count() as isize,
                 11 => STALE_POINTER_TARGETS.load(Ordering::Relaxed) as isize,
+                12 => FOLDER_LAST_TASKBAR.load(Ordering::Relaxed) as isize,
                 _ => -1,
             };
             Some(value)
