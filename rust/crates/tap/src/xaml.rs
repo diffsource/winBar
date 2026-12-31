@@ -1944,7 +1944,8 @@ fn apply_pinned(item: &Arc<Pinned>) {
             .and_then(|badge| badge.cast::<UIElement>().ok())
             .and_then(|badge| badge.Visibility().ok())
             .is_some_and(|visibility| visibility == VISIBLE);
-    item.folder_hover_active.store(folder_visible, Ordering::Relaxed);
+    item.folder_hover_active
+        .store(folder_visible, Ordering::Relaxed);
     if !folder_visible {
         item.tile_pressed.store(false, Ordering::Relaxed);
     }
@@ -3099,7 +3100,9 @@ fn finish_drag_from_root(root: usize) {
         // A release can be routed to the XAML root after the magnified tile moves away from
         // the cursor. Open only if the release is still over the source button, never after a
         // drag to a different app or a release on empty taskbar space.
-        if pressed && !dragged && item.owns_folder_button_hover()
+        if pressed
+            && !dragged
+            && item.owns_folder_button_hover()
             && let (Some(point), Some(button)) = (cursor(), item.button.get())
             && bounds(&button).is_some_and(|rect| near_bounds(point, &rect, 8, 8))
             && let Some(notice) = item.stack_hover()
@@ -3166,7 +3169,11 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
         |item, args| {
             let pressed = item.tile_pressed.swap(false, Ordering::Relaxed);
             let dragged = finish_drag(item);
-            if pressed && !dragged && item.owns_folder_button_hover()
+            if pressed
+                && !dragged
+                && item.owns_folder_button_hover()
+                && let (Some(point), Some(button)) = (cursor(), item.button.get())
+                && bounds(&button).is_some_and(|rect| near_bounds(point, &rect, 8, 8))
                 && let Some(notice) = item.stack_hover()
             {
                 let _ = args.SetHandled(true);
@@ -5116,6 +5123,15 @@ mod drag_tests {
             right: left + 48,
             bottom: 548,
         }
+    }
+
+    #[test]
+    fn captured_folder_release_must_remain_near_its_source_button() {
+        let source = icon(100);
+        assert!(near_bounds(POINT { x: 120, y: 524 }, &source, 8, 8));
+        assert!(near_bounds(POINT { x: 153, y: 524 }, &source, 8, 8));
+        assert!(!near_bounds(POINT { x: 156, y: 524 }, &source, 8, 8));
+        assert!(!near_bounds(POINT { x: 120, y: 557 }, &source, 8, 8));
     }
 
     fn drag_with_snapshot() -> Drag {

@@ -416,7 +416,12 @@ fn apply_needs(shell: HWND, needs: Needs) {
         100,
     );
     timer(needs.inject, old.inject, TIMER_INJECT, 1000);
-    timer(needs.explorer_watch, old.explorer_watch, TIMER_EXPLORER, 5000);
+    timer(
+        needs.explorer_watch,
+        old.explorer_watch,
+        TIMER_EXPLORER,
+        5000,
+    );
     timer(needs.clarity, old.clarity, TIMER_CLARITY, 2000);
     timer(
         needs.legacy_pinned,
@@ -1709,7 +1714,13 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
                     refresh(shell, false);
                 }
                 TIMER_EXPLORER => {
-                    if ENGINE.with_borrow_mut(|e| e.as_mut().is_some_and(Engine::explorer_restarted)) {
+                    if ENGINE.with_borrow_mut(|engine| {
+                        engine.as_mut().is_some_and(|engine| {
+                            let recovered = engine.resume_injection_after_cooldown();
+                            let restarted = engine.explorer_restarted();
+                            recovered || restarted
+                        })
+                    }) {
                         refresh(shell, false);
                     }
                 }

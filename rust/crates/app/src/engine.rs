@@ -148,7 +148,7 @@ pub struct Engine {
     fast_inject_until: Instant,
     last_inject: Option<Instant>,
     explorer_crashes: u32,
-    inject_disabled: bool,
+    inject_resume_at: Option<Instant>,
     pub needs: Needs,
 }
 
@@ -226,6 +226,10 @@ fn recent_injected_explorer_exit(
         && last_inject.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(60))
 }
 
+fn cooldown_elapsed(resume_at: Option<Instant>, now: Instant) -> bool {
+    resume_at.is_some_and(|at| now >= at)
+}
+
 /// The helper window in Explorer: the Rust DLL first, then the C++ one.
 pub fn tap_window() -> (HWND, bool) {
     let rust = win::find_message_window(proto::TAP_CLASS);
@@ -286,7 +290,7 @@ impl Engine {
             fast_inject_until: now + Duration::from_secs(30),
             last_inject: None,
             explorer_crashes: 0,
-            inject_disabled: false,
+            inject_resume_at: None,
             needs: Needs::default(),
         }
     }
@@ -310,7 +314,9 @@ impl Engine {
         ) {
             self.explorer_crashes += 1;
             if self.explorer_crashes >= 2 {
-                self.inject_disabled = true;
+                // A repeatedly crashing helper must not restart Explorer in a tight loop.
+                // Keep the low-frequency PID watch alive so a stable shell can recover later.
+                self.inject_resume_at = Some(now + Duration::from_secs(300));
             }
         } else {
             self.explorer_crashes = 0;
@@ -321,6 +327,19 @@ impl Engine {
         self.sent = Sent::default();
         self.stack_icon_generation.fetch_add(1, Ordering::AcqRel);
         self.hider.explorer_restarted();
+        true
+    }
+
+    /// Retry after a bounded safety pause. The Explorer watchdog stays active during it.
+    pub fn resume_injection_after_cooldown(&mut self) -> bool {
+        let now = Instant::now();
+        if !cooldown_elapsed(self.inject_resume_at, now) {
+            return false;
+        }
+        self.inject_resume_at = None;
+        self.explorer_crashes = 0;
+        self.next_inject = now;
+        self.fast_inject_until = now + Duration::from_secs(30);
         true
     }
 
@@ -557,6 +576,7 @@ impl Engine {
 
     /// Recomputes and sends the look. `clarity_reread` re-samples Clarity's pixels.
     pub fn refresh(&mut self, shell: HWND, clarity_reread: bool) {
+        self.resume_injection_after_cooldown();
         self.explorer_restarted();
         let s = self.store.settings.clone();
         if clarity_reread {
@@ -888,8 +908,8 @@ impl Engine {
                 || s.has_native_overrides(),
             foreground_location: context,
             clarity,
-            inject: tap.is_null() && wants_helper && !self.inject_disabled,
-            explorer_watch: wants_helper && !self.inject_disabled,
+            inject: tap.is_null() && wants_helper && self.inject_resume_at.is_none(),
+            explorer_watch: wants_helper,
             legacy_pinned: legacy && pinned_hidden,
             fullscreen: watch_fullscreen,
             taskbar_moves: !s.hide_taskbar && (s.entrance_animation != 0 || s.edge_handle),
@@ -1256,8 +1276,7 @@ impl Engine {
             target_bar.screen.bounds,
             pointer,
             clicked,
-        )
-        else {
+        ) else {
             return;
         };
         let s = &self.store.settings;
@@ -1628,7 +1647,7 @@ impl Engine {
     /// Loads TaskbarTap.dll into Explorer on a worker thread; it posts `WM_INJECTED` when done.
     fn inject(&mut self, shell: HWND) {
         let now = Instant::now();
-        if self.inject_disabled
+        if self.inject_resume_at.is_some()
             || now < self.next_inject
             || self.injecting.swap(true, Ordering::AcqRel)
         {
@@ -1974,6 +1993,19 @@ mod tests {
     }
 
     #[test]
+    fn injection_safety_pause_ends_only_after_its_deadline() {
+        let now = Instant::now();
+        let resume_at = now + Duration::from_secs(300);
+        assert!(!cooldown_elapsed(Some(resume_at), now));
+        assert!(!cooldown_elapsed(
+            Some(resume_at),
+            resume_at - Duration::from_millis(1)
+        ));
+        assert!(cooldown_elapsed(Some(resume_at), resume_at));
+        assert!(!cooldown_elapsed(None, resume_at));
+    }
+
+    #[test]
     fn stack_drop_keeps_captured_ids_after_explorer_reorders_buttons() {
         let app = |id: &str, left: i32| crate::cycle::TaskbarApp {
             app_id: id.into(),
@@ -2115,7 +2147,10 @@ mod tests {
             bottom: 1080,
         };
         assert_eq!(stack_pointer_bar(visible, screen, (960, 1026), false), None);
-        assert_eq!(stack_pointer_bar(visible, screen, (960, 1026), true), Some(visible));
+        assert_eq!(
+            stack_pointer_bar(visible, screen, (960, 1026), true),
+            Some(visible)
+        );
     }
 
     #[test]
