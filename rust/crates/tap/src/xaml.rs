@@ -794,7 +794,9 @@ fn apply_task_view(part: &DockPart) {
             refresh_islands_backgrounds();
         }
     } else {
-        let original = part.original_task_view_visibility.swap(-1, Ordering::AcqRel);
+        let original = part
+            .original_task_view_visibility
+            .swap(-1, Ordering::AcqRel);
         if original >= 0
             && current.0 != original
             && element.SetVisibility(Visibility(original)).is_ok()
@@ -805,7 +807,9 @@ fn apply_task_view(part: &DockPart) {
 }
 
 fn restore_task_view_part(part: &DockPart) {
-    let original = part.original_task_view_visibility.swap(-1, Ordering::AcqRel);
+    let original = part
+        .original_task_view_visibility
+        .swap(-1, Ordering::AcqRel);
     if original < 0 {
         return;
     }
@@ -2763,9 +2767,7 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
             let keep = part.handle != handle;
             if !keep {
                 roots.push(part.root);
-                if part.search.load(Ordering::Acquire)
-                    || part.task_view.load(Ordering::Acquire)
-                {
+                if part.search.load(Ordering::Acquire) || part.task_view.load(Ordering::Acquire) {
                     part.active.store(false, Ordering::Release);
                     removed_controls.push(part.clone());
                 }
@@ -4903,8 +4905,7 @@ pub(crate) fn restore_all() {
                 .dock_parts
                 .iter()
                 .filter(|part| {
-                    part.search.load(Ordering::Acquire)
-                        || part.task_view.load(Ordering::Acquire)
+                    part.search.load(Ordering::Acquire) || part.task_view.load(Ordering::Acquire)
                 })
                 .cloned()
                 .collect::<Vec<_>>(),

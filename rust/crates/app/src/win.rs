@@ -323,8 +323,14 @@ fn shell_shortcut(key: u16) -> bool {
     if left_alt {
         events.push(event(VK_LMENU, false));
     }
-    unsafe { SendInput(events.len() as u32, events.as_mut_ptr(), size_of::<INPUT>() as i32) }
-        == events.len() as u32
+    let inserted = unsafe {
+        SendInput(
+            events.len() as u32,
+            events.as_mut_ptr(),
+            size_of::<INPUT>() as i32,
+        )
+    };
+    inserted == events.len() as u32
 }
 
 /// Open the real Windows Search surface. The popup itself has no fake text input.
