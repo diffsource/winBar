@@ -19,7 +19,9 @@ Settings open in **English** on new installations. In **Settings → Behavior �
 
 ### Settings you can scan
 
-The native settings window groups its pages by purpose. Search the sidebar for a feature or setting name, then open the matching page. App folders have their own page, separate from app visibility. Changes apply immediately. Use the slider or arrow keys to adjust opacity.
+The native settings window groups pages under **Look and feel**, **Taskbar**, **Layouts**, and **System**. Search the sidebar for a feature or setting name, then open the matching page. Select the small **i** beside a complex choice for an explanation. Changes apply immediately; sliders also work with the arrow keys.
+
+![winBar Settings with grouped navigation, Edge Islands preview, and dark controls](docs/settings.png)
 
 ### If winBar does not start
 
@@ -32,7 +34,7 @@ The native settings window groups its pages by purpose. Search the sidebar for a
 | Feature | What it does |
 | --- | --- |
 | **Glass themes** | Choose Pearl, Glass, Glacier, Ink, Adaptive, or Clarity. Follow Windows light/dark mode, fine-tune color and opacity, sample a tint from each display's wallpaper or the active app icon, or share a visual-only theme as JSON. |
-| **Edge Islands shape** | Choose **Settings → Appearance → Taskbar silhouette → Edge Islands** for opaque black islands shaped to meet the screen edge. A detached Start button gets its own compact island. Switch back to **Standard taskbar** to use your saved theme colors again. |
+| **Edge Islands shape** | Choose **Settings → Appearance → Taskbar shape → Edge Islands** for opaque black islands shaped to meet the screen edge. A detached Start button gets its own compact island. Switch back to **Standard taskbar** to use your saved theme colors again. |
 | **Search and Start on your terms** | Hide the native Search box until Alt is held under **Settings → Taskbar items**. Under **Appearance**, optionally match the Start logo to the taskbar: white on Edge Islands, contrast-aware on tinted styles, and Windows' original icon when the backdrop is fully transparent. |
 | **App folders** | Drag one taskbar app onto another to create a folder. Search and scroll inside larger folders, drag an app back onto the taskbar, and optionally open live window previews. Drop one folder tile onto another to merge them. Alt reveals the original taskbar buttons. Choose Favorites, Running only, or Mixed, plus a running-app mark and optional keyboard shortcut. Up to four folders are supported. |
 | **Icon hover motion** | Open **Settings → Animations** and pick Off, Magnify, Lift, or Quick pop. The compositor animates only while you hover an app icon, and follows Windows reduced-motion settings. |
@@ -80,7 +82,7 @@ Change the default winBar shortcuts under **Settings → Actions → Keyboard sh
 ## A few practical details
 
 - **Windows 11 x64** is the target. The Explorer helper uses Windows 11 XAML internals, so a Windows update may temporarily break some effects. If a new version changes the helper, restart Explorer when convenient to load the new DLL.
-- **Acrylic and blur:** Choose **Glass** or select **Acrylic** under Appearance for the normal taskbar. **Blur** uses a lightly tinted backdrop; **Acrylic** uses a stronger frosted tint. Both respond to the opacity slider on Windows 11 through the Explorer helper. The separate maximized-window style applies only while an app is maximized. Switching from a fully transparent color to Acrylic starts with a visible tint; dragging opacity to 0% keeps the effect nearly transparent. The Settings window requests Windows 11 Desktop Acrylic for its frame; the controls use a matching lightweight painted surface.
+- **Acrylic and blur:** Choose **Glass** or select **Acrylic** under Appearance for the normal taskbar. **Blur** uses a lightly tinted backdrop; **Acrylic** uses a stronger frosted tint. Both respond to the opacity slider on Windows 11 through the Explorer helper. The separate maximized-window style applies only while an app is maximized. Switching from a fully transparent color to Acrylic starts with a visible tint; dragging opacity to 0% keeps the effect nearly transparent. Settings use a native matte dark surface with no web runtime.
 - **Edge Islands shape:** This optional silhouette keeps the native app buttons and their click targets. Its black surface is separate from the color and opacity controls for the standard shape. Saved profiles, scenes, full configuration backups, and shared design files can carry the selection.
 - **Clarity theme:** Its contrast decision samples five screen pixels just above each taskbar at most once every two seconds. It does not scan the whole screen, and it needs no background service. The automatic tint is intentional; select another theme for manual color and opacity.
 - **Automatic light/dark themes:** winBar reads the Windows system theme when it changes. Pearl and Glass are the initial light and dark choices; you can choose other built-in themes for either mode. Selecting a theme or changing its color manually turns off automatic switching. App-icon tint sampling runs only when the foreground app changes.
