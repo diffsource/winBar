@@ -1252,19 +1252,14 @@ impl Engine {
     /// `OnStackPreviewHover`: the helper reports the pointer on or off a folder tile.
     pub fn stack_hover(&mut self, bar: HWND, slot: u32, entered: bool, clicked: bool) {
         let slot = slot as usize;
-        let same = |p: &Popup| {
-            p.owner()
-                == Owner::Stack {
-                    bar: bar as isize,
-                    slot,
-                    keyboard: false,
-                }
-        };
         if !entered {
             // A drag needs the folder out of the pointer path at once.
             if clicked {
                 self.popup = None;
-            } else if let Some(popup) = self.popup.as_mut().filter(|p| same(p)) {
+            } else if let Some(popup) = self.popup.as_mut().filter(|p| {
+                matches!(p.owner(), Owner::Stack { bar: open_bar, slot: open_slot, keyboard: false }
+                    if open_slot == slot && (bar.is_null() || open_bar == bar as isize))
+            }) {
                 popup.schedule_close();
             }
             return;
@@ -1280,16 +1275,31 @@ impl Engine {
         // Explorer can deliver a queued move after the pointer left the taskbar.
         let pointer = win::cursor();
         let bars = win::taskbars();
-        let Some(target_bar) = bars.iter().find(|b| b.handle == bar) else {
+        // A task button can live in an XAML root without a taskbar owner. Resolve the visible
+        // bar under the pointer when the helper sends zero or a stale handle.
+        let target = bars
+            .iter()
+            .filter(|b| b.handle == bar)
+            .find_map(|b| {
+                stack_pointer_bar(b.bounds, b.screen.bounds, pointer, clicked).map(|visible| (b, visible))
+            })
+            .or_else(|| {
+                bars.iter().find_map(|b| {
+                    stack_pointer_bar(b.bounds, b.screen.bounds, pointer, clicked)
+                        .map(|visible| (b, visible))
+                })
+            });
+        let Some((target_bar, visible)) = target else {
             return;
         };
-        let Some(visible) = stack_pointer_bar(
-            target_bar.bounds,
-            target_bar.screen.bounds,
-            pointer,
-            clicked,
-        ) else {
-            return;
+        let bar = target_bar.handle;
+        let same = |p: &Popup| {
+            p.owner()
+                == Owner::Stack {
+                    bar: bar as isize,
+                    slot,
+                    keyboard: false,
+                }
         };
         let s = &self.store.settings;
         let layout = self
