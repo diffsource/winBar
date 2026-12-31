@@ -1224,7 +1224,7 @@ impl View {
         let p = self.palette;
         let (w, h) = self.size;
         let compact = self.compact();
-        let body_height = if tail_bottom { h - 10.0 } else { h };
+        let body_height = if tail_bottom && !compact { h - 10.0 } else { h };
         c.fill_round(
             (0.0, 0.0, w, body_height),
             if compact { 28.0 } else { 24.0 },
