@@ -148,6 +148,7 @@ impl AltShelf {
 
     /// `bars` contains only visible taskbars, so Alt in another app never flashes this surface.
     /// Keep a shown island reachable while the pointer crosses the small gap above the bar.
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         enabled: bool,
@@ -377,12 +378,9 @@ impl AltShelf {
                 None
             }
             0x0202 => {
-                let clicked = self.pressed.take().filter(|pressed| Some(*pressed) == hit);
-                if clicked.is_none() {
-                    return None;
-                }
+                let clicked = self.pressed.take().filter(|pressed| Some(*pressed) == hit)?;
                 self.hide();
-                clicked
+                Some(clicked)
             }
             _ => None,
         }

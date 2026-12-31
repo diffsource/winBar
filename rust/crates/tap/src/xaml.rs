@@ -2583,7 +2583,8 @@ fn track_dock_part(
         // Visibility snapshot and callbacks while promoting the same host to a Search part.
         if search && !existing.search.swap(true, Ordering::AcqRel) {
             let queue = existing.queue.clone();
-            enqueue(&queue, move || apply_search(&existing));
+            let target = existing.clone();
+            enqueue(&queue, move || apply_search(&target));
         }
         if task_view && !existing.task_view.swap(true, Ordering::AcqRel) {
             let queue = existing.queue.clone();

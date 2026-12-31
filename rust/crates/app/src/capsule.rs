@@ -85,6 +85,7 @@ impl Capsule {
     }
 
     /// `bars` are the visible taskbar rectangles; `enabled` is false while the taskbar is hidden.
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         enabled: bool,
