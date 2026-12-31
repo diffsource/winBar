@@ -2515,6 +2515,7 @@ mod tests {
                 receiver,
                 cancel: Arc::new(AtomicBool::new(false)),
             }),
+            prefetched: None,
         };
         sender.send(vec![(key, icon.clone())]).unwrap();
         assert!(cache.complete());
