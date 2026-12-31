@@ -431,6 +431,25 @@ pub fn process_path(pid: u32) -> Option<String> {
     }
 }
 
+/// A packaged process's exact AppUserModelId. Resolve this only for an opened app folder:
+/// ordinary taskbar refreshes and window discovery continue to use the cheap path scan.
+pub fn process_app_id(pid: u32) -> Option<String> {
+    unsafe {
+        let process = OpenProcess(0x1000, false.into(), pid); // PROCESS_QUERY_LIMITED_INFORMATION
+        if process.is_null() {
+            return None;
+        }
+        let mut buffer = [0u16; 512];
+        let mut length = buffer.len() as u32;
+        let status = GetApplicationUserModelId(process, &mut length, PWSTR(buffer.as_mut_ptr()));
+        let _ = CloseHandle(process);
+        if status != 0 || length <= 1 || length as usize > buffer.len() {
+            return None;
+        }
+        String::from_utf16(&buffer[..length as usize - 1]).ok()
+    }
+}
+
 pub fn exe_dir() -> std::path::PathBuf {
     std::env::current_exe()
         .ok()

@@ -49,6 +49,7 @@ windows_core::link!("shell32.dll" "system" fn ExtractAssociatedIconW(hinst : HIN
 windows_core::link!("user32.dll" "system" fn FillRect(hdc : HDC, lprc : *const RECT, hbr : HBRUSH) -> i32);
 windows_core::link!("user32.dll" "system" fn FindWindowExW(hwndparent : HWND, hwndchildafter : HWND, lpszclass : windows_core::PCWSTR, lpszwindow : windows_core::PCWSTR) -> HWND);
 windows_core::link!("user32.dll" "system" fn FindWindowW(lpclassname : windows_core::PCWSTR, lpwindowname : windows_core::PCWSTR) -> HWND);
+windows_core::link!("kernel32.dll" "system" fn GetApplicationUserModelId(hprocess : HANDLE, applicationusermodelidlength : *mut UINT32, applicationusermodelid : windows_core::PWSTR) -> LONG);
 windows_core::link!("user32.dll" "system" fn GetAsyncKeyState(vkey : i32) -> SHORT);
 windows_core::link!("user32.dll" "system" fn GetCapture() -> HWND);
 windows_core::link!("user32.dll" "system" fn GetClassNameW(hwnd : HWND, lpclassname : windows_core::PWSTR, nmaxcount : i32) -> i32);

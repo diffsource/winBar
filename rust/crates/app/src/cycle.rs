@@ -12,6 +12,8 @@ pub struct AppWindow {
     pub handle: HWND,
     pub path: String,
     pub title: String,
+    /// Queried only by `app_windows_with_ids`, for an opened app folder.
+    pub app_id: Option<String>,
 }
 
 /// AppId to EXE path, resolved once through UI Automation.
@@ -110,9 +112,21 @@ pub fn bring(window: HWND) {
 
 /// AppWindows.List: visible top-level app windows of other processes, with EXE path and title.
 pub fn app_windows() -> Vec<AppWindow> {
+    app_windows_impl(false)
+}
+
+/// A folder needs packaged app identities, which cannot safely be inferred from EXE paths.
+/// Query each visible process once when the folder opens; regular window scans remain unchanged.
+pub fn app_windows_with_ids() -> Vec<AppWindow> {
+    app_windows_impl(true)
+}
+
+fn app_windows_impl(include_ids: bool) -> Vec<AppWindow> {
     struct Scan {
         windows: Vec<AppWindow>,
         paths: HashMap<u32, Option<String>>,
+        ids: HashMap<u32, Option<String>>,
+        include_ids: bool,
     }
     unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> windows_core::BOOL {
         let scan = unsafe { &mut *(data as *mut Scan) };
@@ -148,10 +162,19 @@ pub fn app_windows() -> Vec<AppWindow> {
         let length =
             unsafe { GetWindowTextW(window, PWSTR(title.as_mut_ptr()), title.len() as i32) };
         if length > 0 {
+            let app_id = if scan.include_ids {
+                scan.ids
+                    .entry(pid)
+                    .or_insert_with(|| win::process_app_id(pid))
+                    .clone()
+            } else {
+                None
+            };
             scan.windows.push(AppWindow {
                 handle: window,
                 path,
                 title: String::from_utf16_lossy(&title[..(length as usize).min(title.len())]),
+                app_id,
             });
         }
         true.into()
@@ -159,6 +182,8 @@ pub fn app_windows() -> Vec<AppWindow> {
     let mut scan = Scan {
         windows: Vec::new(),
         paths: HashMap::new(),
+        ids: HashMap::new(),
+        include_ids,
     };
     let _ = unsafe { EnumWindows(Some(visit), &mut scan as *mut Scan as LPARAM) };
     scan.windows
@@ -362,6 +387,7 @@ mod tests {
             handle: core::ptr::null_mut(),
             path: path.into(),
             title: title.into(),
+            app_id: None,
         };
         let windows = [
             window(

@@ -643,12 +643,18 @@ pub fn open_app(member: &StackMember) -> bool {
 
 /// The visible windows of a member, most recently active first (Z order).
 pub fn member_windows<'a>(member: &StackMember, windows: &'a [AppWindow]) -> Vec<&'a AppWindow> {
-    member.launch_path.as_deref().map_or_else(Vec::new, |path| {
-        windows
-            .iter()
-            .filter(|w| w.path.eq_ignore_ascii_case(path))
-            .collect()
-    })
+    windows
+        .iter()
+        .filter(|window| match &window.app_id {
+            // A packaged process has an exact identity. Two apps can share a host EXE, so a
+            // mismatched AppId must never fall back to a path match.
+            Some(id) => id.eq_ignore_ascii_case(&member.app_id),
+            None => member
+                .launch_path
+                .as_deref()
+                .is_some_and(|path| window.path.eq_ignore_ascii_case(path)),
+        })
+        .collect()
 }
 
 /// Opens a folder of the shelf.
@@ -1534,10 +1540,10 @@ impl Popup {
         } else {
             group.members.clone()
         };
-        let windows = if members.iter().any(|m| m.launch_path.is_some()) {
-            cycle::app_windows()
-        } else {
+        let windows = if members.is_empty() {
             Vec::new()
+        } else {
+            cycle::app_windows_with_ids()
         };
         let mut entries: Vec<(StackMember, bool)> = members
             .into_iter()
@@ -2277,6 +2283,42 @@ pub fn center_anchor(bar: Rect) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packaged_members_match_exact_running_app_id_without_a_launch_path() {
+        let notepad = StackMember {
+            app_id: "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App".into(),
+            name: "Notepad".into(),
+            launch_path: None,
+        };
+        let app = |app_id: Option<&str>, path: &str| AppWindow {
+            handle: core::ptr::null_mut(),
+            path: path.into(),
+            title: "Window".into(),
+            app_id: app_id.map(str::to_string),
+        };
+        let windows = [
+            app(
+                Some("microsoft.windowsnotepad_8WEKYB3D8BBWE!app"),
+                r"C:\WindowsApps\Notepad.exe",
+            ),
+            app(Some("Other.Package!App"), r"C:\WindowsApps\Notepad.exe"),
+            app(None, r"C:\Apps\plain.exe"),
+        ];
+        assert_eq!(member_windows(&notepad, &windows).len(), 1);
+        let plain = StackMember {
+            app_id: "Plain.App".into(),
+            name: "Plain".into(),
+            launch_path: Some(r"C:\Apps\plain.exe".into()),
+        };
+        assert_eq!(member_windows(&plain, &windows).len(), 1);
+        let wrong_package = StackMember {
+            app_id: "Other.Package!App".into(),
+            name: "Other".into(),
+            launch_path: Some(r"C:\WindowsApps\Notepad.exe".into()),
+        };
+        assert_eq!(member_windows(&wrong_package, &windows).len(), 1);
+    }
 
     #[test]
     fn holm_icon_grid_keeps_each_app_inside_the_pill_and_clickable_after_scroll() {
