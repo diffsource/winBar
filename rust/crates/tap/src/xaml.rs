@@ -1920,7 +1920,7 @@ fn apply_pinned(item: &Arc<Pinned>) {
     let on_demand = config.hide_pinned && pinned_only && pinned_before >= config.keep_pinned;
     let should_hide = stacks::should_hide(on_demand, pinned_only, stack, expanded);
     // The badge is part of the native icon panel, so it needs no separate window or timer.
-    let updated = update_badge(
+    let _ = update_badge(
         item,
         &mut ui,
         stack,
@@ -1936,10 +1936,15 @@ fn apply_pinned(item: &Arc<Pinned>) {
         },
     );
     item.folder_hover_active.store(
-        updated.is_ok()
-            && stack.is_some_and(|s| s.identity && s.anchor)
+        stack.is_some_and(|s| s.identity && s.anchor)
             && ui.folder_tile
-            && ui.badge.as_ref().and_then(UiWeak::get).is_some(),
+            && ui
+                .badge
+                .as_ref()
+                .and_then(UiWeak::get)
+                .and_then(|badge| badge.cast::<UIElement>().ok())
+                .and_then(|badge| badge.Visibility().ok())
+                .is_some_and(|visibility| visibility == VISIBLE),
         Ordering::Relaxed,
     );
     // By the button's real visibility, as C++: Explorer may collapse a button itself (then it is not
@@ -3073,22 +3078,46 @@ fn watch_drag_root(button: &UIElement, root: usize) {
 fn finish_drag_from_root(root: usize) {
     let item = {
         let state = lock(&STATE);
-        let Some(drag) = state.drag.as_ref().filter(|drag| drag.root == root) else {
-            return;
-        };
         state
             .pinned
             .iter()
-            .find(|item| item.root == root && proto::same_id(&item.app_id, &drag.source))
-            .or_else(|| state.pinned.iter().find(|item| item.root == root))
+            .find(|item| item.root == root && item.tile_pressed.load(Ordering::Relaxed))
+            .or_else(|| {
+                let drag = state.drag.as_ref().filter(|drag| drag.root == root)?;
+                state
+                    .pinned
+                    .iter()
+                    .find(|item| item.root == root && proto::same_id(&item.app_id, &drag.source))
+                    .or_else(|| state.pinned.iter().find(|item| item.root == root))
+            })
             .cloned()
     };
     if let Some(item) = item {
-        finish_drag(&item);
+        let pressed = item.tile_pressed.swap(false, Ordering::Relaxed);
+        let dragged = finish_drag(&item);
+        // A release can be routed to the XAML root after the magnified tile moves away from
+        // the cursor. Open only if the release is still over the source button, never after a
+        // drag to a different app or a release on empty taskbar space.
+        if pressed && !dragged && item.owns_folder_button_hover()
+            && let (Some(point), Some(button)) = (cursor(), item.button.get())
+            && bounds(&button).is_some_and(|rect| near_bounds(point, &rect, 8, 8))
+            && let Some(notice) = item.stack_hover()
+        {
+            notice.post(true, true);
+        }
     }
 }
 
-fn clear_released_drag_from_root(_: usize) {
+fn clear_released_drag_from_root(root: usize) {
+    let pressed = lock(&STATE)
+        .pinned
+        .iter()
+        .filter(|item| item.root == root && item.tile_pressed.load(Ordering::Relaxed))
+        .cloned()
+        .collect::<Vec<_>>();
+    for item in pressed {
+        item.tile_pressed.store(false, Ordering::Relaxed);
+    }
     clear_released_drag();
 }
 
@@ -3117,6 +3146,14 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
             if item.tile_pressed.load(Ordering::Relaxed) {
                 return;
             }
+            // The folder art covers IconPanel, but Explorer's task button can have a wider hit
+            // area. Treat a press on that remaining area as the same folder gesture.
+            if item.owns_folder_button_hover() && stacks::primary_button_down() {
+                let _ = args.SetHandled(true);
+                item.tile_pressed.store(true, Ordering::Relaxed);
+                begin_drag(item, true, None);
+                return;
+            }
             begin_drag(item, false, Some(args));
         },
     );
@@ -3125,8 +3162,15 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
         UIElement::PointerReleasedEvent(),
         true,
         item,
-        |item, _| {
-            finish_drag(item);
+        |item, args| {
+            let pressed = item.tile_pressed.swap(false, Ordering::Relaxed);
+            let dragged = finish_drag(item);
+            if pressed && !dragged && item.owns_folder_button_hover()
+                && let Some(notice) = item.stack_hover()
+            {
+                let _ = args.SetHandled(true);
+                notice.post(true, true);
+            }
         },
     );
     on_pointer(
@@ -3313,7 +3357,11 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
         item,
         |item, args| {
             let _ = args.SetHandled(true);
-            item.tile_pressed.store(false, Ordering::Relaxed);
+            // A magnify/lift animation can move the art out from under a stationary pressed
+            // pointer. Preserve the click until release; a real drag is filtered there.
+            if !stacks::primary_button_down() {
+                item.tile_pressed.store(false, Ordering::Relaxed);
+            }
             clear_released_drag();
             leave(item);
             if item.stack_slot().is_none() {

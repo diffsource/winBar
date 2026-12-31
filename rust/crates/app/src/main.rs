@@ -75,6 +75,8 @@ const TIMER_MEDIA: usize = 11;
 const TIMER_SCENE: usize = 12;
 /// Release check every 12 hours while `AutoUpdates` is on.
 const TIMER_UPDATE: usize = 13;
+/// Low-frequency recovery if Explorer restarts without a TaskbarCreated broadcast reaching us.
+const TIMER_EXPLORER: usize = 14;
 
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
 const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
@@ -414,6 +416,7 @@ fn apply_needs(shell: HWND, needs: Needs) {
         100,
     );
     timer(needs.inject, old.inject, TIMER_INJECT, 1000);
+    timer(needs.explorer_watch, old.explorer_watch, TIMER_EXPLORER, 5000);
     timer(needs.clarity, old.clarity, TIMER_CLARITY, 2000);
     timer(
         needs.legacy_pinned,
@@ -1704,6 +1707,13 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
                 TIMER_LEGACY_PINNED => {
                     ENGINE.with_borrow_mut(|e| e.as_mut().map(Engine::resend_pinned));
                     refresh(shell, false);
+                }
+                TIMER_EXPLORER => {
+                    if ENGINE.with_borrow_mut(|e| {
+                        e.as_mut().is_some_and(Engine::explorer_restarted)
+                    }) {
+                        refresh(shell, false);
+                    }
                 }
                 _ => refresh(shell, false),
             }

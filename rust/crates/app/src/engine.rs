@@ -42,6 +42,9 @@ pub struct Needs {
     pub clarity: bool,
     /// Injection retry while the helper is missing.
     pub inject: bool,
+    /// A cheap 5 s Explorer PID check while native helper features are in use. TaskbarCreated
+    /// broadcasts can be missed when the shell dies and comes back before winBar receives it.
+    pub explorer_watch: bool,
     /// Re-send pinned hiding every 5 s to the older C++ helper.
     pub legacy_pinned: bool,
     /// Location events of Explorer's taskbar windows: entrance motion and edge handle.
@@ -140,6 +143,7 @@ pub struct Engine {
     // Injection
     injecting: Arc<AtomicBool>,
     injected_pid: Arc<AtomicU32>,
+    explorer_pid: u32,
     next_inject: Instant,
     fast_inject_until: Instant,
     last_inject: Option<Instant>,
@@ -208,6 +212,20 @@ fn same_screen(a: Option<&Screen>, b: &Screen) -> bool {
     a.is_some_and(|a| a.device.eq_ignore_ascii_case(&b.device))
 }
 
+fn recent_injected_explorer_exit(
+    previous_pid: u32,
+    current_pid: u32,
+    injected_pid: u32,
+    last_inject: Option<Instant>,
+    now: Instant,
+) -> bool {
+    previous_pid != 0
+        && current_pid != 0
+        && previous_pid != current_pid
+        && injected_pid == previous_pid
+        && last_inject.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(60))
+}
+
 /// The helper window in Explorer: the Rust DLL first, then the C++ one.
 pub fn tap_window() -> (HWND, bool) {
     let rust = win::find_message_window(proto::TAP_CLASS);
@@ -263,6 +281,7 @@ impl Engine {
             start_logo_light: None,
             injecting: Arc::new(AtomicBool::new(false)),
             injected_pid: Arc::new(AtomicU32::new(0)),
+            explorer_pid: win::window_process(win::find_window("Shell_TrayWnd")),
             next_inject: now,
             fast_inject_until: now + Duration::from_secs(30),
             last_inject: None,
@@ -273,17 +292,28 @@ impl Engine {
     }
 
     /// Explorer restarted: new taskbar windows, no helper yet.
-    pub fn explorer_restarted(&mut self) {
+    pub fn explorer_restarted(&mut self) -> bool {
+        let pid = win::window_process(win::find_window("Shell_TrayWnd"));
+        if pid == 0 || pid == self.explorer_pid {
+            return false;
+        }
+        let previous_pid = std::mem::replace(&mut self.explorer_pid, pid);
         let now = Instant::now();
-        // A helper that crashes Explorer would otherwise be injected again on every restart.
-        if self
-            .last_inject
-            .is_some_and(|at| now - at < Duration::from_secs(60))
-        {
+        // Count only a changed Explorer PID after a *successful* recent injection. Duplicate
+        // TaskbarCreated broadcasts or an unsuccessful attempt must not disable folders.
+        if recent_injected_explorer_exit(
+            previous_pid,
+            pid,
+            self.injected_pid.load(Ordering::Acquire),
+            self.last_inject,
+            now,
+        ) {
             self.explorer_crashes += 1;
             if self.explorer_crashes >= 2 {
                 self.inject_disabled = true;
             }
+        } else {
+            self.explorer_crashes = 0;
         }
         self.next_inject = now;
         self.fast_inject_until = now + Duration::from_secs(30);
@@ -291,6 +321,7 @@ impl Engine {
         self.sent = Sent::default();
         self.stack_icon_generation.fetch_add(1, Ordering::AcqRel);
         self.hider.explorer_restarted();
+        true
     }
 
     /// Presentation or a focus session: the whole right area is hidden.
@@ -526,6 +557,7 @@ impl Engine {
 
     /// Recomputes and sends the look. `clarity_reread` re-samples Clarity's pixels.
     pub fn refresh(&mut self, shell: HWND, clarity_reread: bool) {
+        self.explorer_restarted();
         let s = self.store.settings.clone();
         if clarity_reread {
             self.colors.new_clarity_round();
@@ -857,6 +889,7 @@ impl Engine {
             foreground_location: context,
             clarity,
             inject: tap.is_null() && wants_helper && !self.inject_disabled,
+            explorer_watch: wants_helper && !self.inject_disabled,
             legacy_pinned: legacy && pinned_hidden,
             fullscreen: watch_fullscreen,
             taskbar_moves: !s.hide_taskbar && (s.entrance_animation != 0 || s.edge_handle),
@@ -1202,25 +1235,34 @@ impl Engine {
             }
             return;
         }
+        // A click on a folder replaces an app window preview. A preview left open from the
+        // previous pointer target must not swallow the folder's explicit click.
         if self.preview.is_some() {
-            return;
+            if !clicked {
+                return;
+            }
+            self.preview = None;
         }
         // Explorer can deliver a queued move after the pointer left the taskbar.
         let pointer = win::cursor();
         let bars = win::taskbars();
-        let Some(visible) = bars
-            .iter()
-            .filter_map(|b| crate::clock::visible_bar(b.bounds, b.screen.bounds))
-            .find(|r| r.contains(pointer.0, pointer.1))
+        let Some(target_bar) = bars.iter().find(|b| b.handle == bar) else {
+            return;
+        };
+        let Some(visible) = stack_pointer_bar(
+            target_bar.bounds,
+            target_bar.screen.bounds,
+            pointer,
+            clicked,
+        )
         else {
             return;
         };
         let s = &self.store.settings;
-        let layout = bars
-            .iter()
-            .find(|b| b.handle == bar)
-            .filter(|_| self.native_ready)
-            .and_then(|b| s.layout_for(&b.screen.device));
+        let layout = self
+            .native_ready
+            .then(|| s.layout_for(&target_bar.screen.device))
+            .flatten();
         let config = s.app_stacks.for_layout(layout);
         let group = config
             .groups
@@ -1246,9 +1288,6 @@ impl Engine {
         let anchor = stacks::hover_anchor(visible, pointer.0);
         let empty = empty_folder_text(s);
         let group = group.clone();
-        let Some(target_bar) = bars.iter().find(|b| b.handle == bar) else {
-            return;
-        };
         let look = self.stack_popup_look(target_bar);
         let s = &self.store.settings;
         self.popup = Popup::open_stack(
@@ -1761,6 +1800,59 @@ fn folder_extract_drop_zone(bar: Rect, screen: Rect, point: (i32, i32)) -> bool 
     }
 }
 
+/// A helper click comes from the actual folder tile. Keep hover strict, but allow a clicked tile
+/// to open when Explorer has left its auto-hide HWND just outside the display. Hover animation
+/// can also lift the tile a few pixels above the reported taskbar rectangle.
+fn stack_pointer_bar(bar: Rect, screen: Rect, point: (i32, i32), clicked: bool) -> Option<Rect> {
+    if let Some(visible) = clock::visible_bar(bar, screen) {
+        if visible.contains(point.0, point.1) {
+            return Some(visible);
+        }
+        if clicked {
+            let hit = Rect {
+                left: visible.left,
+                top: visible.top.saturating_sub(12).max(screen.top),
+                right: visible.right,
+                bottom: visible.bottom.saturating_add(12).min(screen.bottom),
+            };
+            if hit.contains(point.0, point.1) {
+                return Some(visible);
+            }
+        }
+        return None;
+    }
+    if !clicked || !folder_extract_drop_zone(bar, screen, point) {
+        return None;
+    }
+    if bar.width() >= bar.height() {
+        let depth = bar.height().clamp(24, 72);
+        let (top, bottom) = if bar.top >= screen.bottom - depth {
+            (screen.bottom - depth, screen.bottom)
+        } else {
+            (screen.top, screen.top + depth)
+        };
+        Some(Rect {
+            left: bar.left.max(screen.left),
+            top,
+            right: bar.right.min(screen.right),
+            bottom,
+        })
+    } else {
+        let depth = bar.width().clamp(24, 72);
+        let (left, right) = if bar.left >= screen.right - depth {
+            (screen.right - depth, screen.right)
+        } else {
+            (screen.left, screen.left + depth)
+        };
+        Some(Rect {
+            left,
+            top: bar.top.max(screen.top),
+            right,
+            bottom: bar.bottom.min(screen.bottom),
+        })
+    }
+}
+
 fn empty_folder_text(s: &Settings) -> &'static str {
     crate::t(
         crate::language(&s.language),
@@ -1861,6 +1953,23 @@ fn inject_into(pid: u32, dll: &std::path::Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explorer_restart_guard_counts_only_a_recent_loaded_helper_in_a_new_process() {
+        let now = Instant::now();
+        let recent = Some(now - Duration::from_secs(10));
+        assert!(recent_injected_explorer_exit(10, 11, 10, recent, now));
+        assert!(!recent_injected_explorer_exit(10, 10, 10, recent, now));
+        assert!(!recent_injected_explorer_exit(10, 11, 0, recent, now));
+        assert!(!recent_injected_explorer_exit(10, 11, 9, recent, now));
+        assert!(!recent_injected_explorer_exit(
+            10,
+            11,
+            10,
+            Some(now - Duration::from_secs(61)),
+            now,
+        ));
+    }
 
     #[test]
     fn stack_drop_keeps_captured_ids_after_explorer_reorders_buttons() {
@@ -1968,6 +2077,43 @@ mod tests {
             screen,
             (960, 1020)
         ));
+    }
+
+    #[test]
+    fn folder_click_reaches_a_visible_tile_when_explorer_parks_its_bar_offscreen() {
+        let screen = Rect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let hidden = Rect {
+            left: 0,
+            top: 1079,
+            right: 1920,
+            bottom: 1127,
+        };
+        assert_eq!(stack_pointer_bar(hidden, screen, (960, 1079), false), None);
+        assert_eq!(
+            stack_pointer_bar(hidden, screen, (960, 1079), true),
+            Some(Rect {
+                left: 0,
+                top: 1032,
+                right: 1920,
+                bottom: 1080,
+            })
+        );
+        assert_eq!(stack_pointer_bar(hidden, screen, (960, 1000), true), None);
+        assert_eq!(stack_pointer_bar(hidden, screen, (2000, 1079), true), None);
+
+        let visible = Rect {
+            left: 0,
+            top: 1032,
+            right: 1920,
+            bottom: 1080,
+        };
+        assert_eq!(stack_pointer_bar(visible, screen, (960, 1026), false), None);
+        assert_eq!(stack_pointer_bar(visible, screen, (960, 1026), true), Some(visible));
     }
 
     #[test]
