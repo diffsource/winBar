@@ -1709,9 +1709,7 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
                     refresh(shell, false);
                 }
                 TIMER_EXPLORER => {
-                    if ENGINE.with_borrow_mut(|e| {
-                        e.as_mut().is_some_and(Engine::explorer_restarted)
-                    }) {
+                    if ENGINE.with_borrow_mut(|e| e.as_mut().is_some_and(Engine::explorer_restarted)) {
                         refresh(shell, false);
                     }
                 }
