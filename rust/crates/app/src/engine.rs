@@ -579,6 +579,11 @@ impl Engine {
         self.resume_injection_after_cooldown();
         self.explorer_restarted();
         let s = self.store.settings.clone();
+        if self.stack_icons_popup.prefetch(&s.app_stacks)
+            && let Some(popup) = self.popup.as_mut()
+        {
+            popup.update_icons(&self.stack_icons_popup);
+        }
         if clarity_reread {
             self.colors.new_clarity_round();
         }

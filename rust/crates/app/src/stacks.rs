@@ -11,7 +11,7 @@
 use crate::bindings::*;
 use crate::cycle::{self, AppWindow};
 use crate::gfx::{Align, Canvas, Surface};
-use crate::settings::{Settings, StackGroup, StackMember};
+use crate::settings::{AppStacks, Settings, StackGroup, StackMember};
 use crate::win::{self, Rect};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -105,6 +105,7 @@ struct PendingIcons {
 pub struct IconCache {
     icons: HashMap<IconKey, Arc<Icon>>,
     pending: Option<PendingIcons>,
+    prefetched: Option<AppStacks>,
 }
 
 impl IconCache {
@@ -112,19 +113,53 @@ impl IconCache {
         self.icons.get(&IconKey::from(member)).cloned()
     }
 
+    /// Begin the first icon lookup when folders become available, instead of after the first
+    /// popup is already painted. A settings refresh normally does no work beyond a comparison.
+    pub fn prefetch(&mut self, stacks: &AppStacks) -> bool {
+        if self.prefetched.as_ref() == Some(stacks) {
+            return false;
+        }
+        if !stacks.enabled {
+            self.prefetched = Some(stacks.clone());
+            return true;
+        }
+        let members: Vec<StackMember> = stacks
+            .groups
+            .iter()
+            .take(4)
+            .filter(|group| group.enabled)
+            .flat_map(stack_members)
+            .collect();
+        self.ensure(&members);
+        // If both bounded shell workers are busy, let the next normal refresh retry.
+        if self.pending.is_some()
+            || members
+                .iter()
+                .all(|member| self.icons.contains_key(&IconKey::from(member)))
+        {
+            self.prefetched = Some(stacks.clone());
+        }
+        true
+    }
+
     fn ensure(&mut self, members: &[StackMember]) {
         // A failed COM initialization disconnects the channel without posting a message.
         // Reap it now so a later opening can retry the same folder.
         let _ = self.complete();
-        let missing: Vec<(IconKey, StackMember)> = members
-            .iter()
-            .filter_map(|member| {
-                let key = IconKey::from(member);
-                (!self.icons.contains_key(&key)).then(|| (key, member.clone()))
-            })
-            .collect();
+        let mut missing: Vec<(IconKey, StackMember)> = Vec::new();
+        for member in members {
+            let key = IconKey::from(member);
+            if !self.icons.contains_key(&key) && !missing.iter().any(|(known, _)| known == &key) {
+                missing.push((key, member.clone()));
+            }
+        }
         let keys: Vec<IconKey> = missing.iter().map(|(key, _)| key.clone()).collect();
-        if self.pending.as_ref().is_some_and(|p| p.keys == keys) {
+        // Opening one folder must not cancel an in-flight prefetch for all folders.
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| keys.iter().all(|key| p.keys.contains(key)))
+        {
             return;
         }
         if let Some(old) = self.pending.take() {
@@ -196,6 +231,23 @@ impl IconCache {
         }
         true
     }
+}
+
+fn stack_members(group: &StackGroup) -> Vec<StackMember> {
+    if !group.members.is_empty() {
+        return group.members.clone();
+    }
+    group
+        .launch_paths
+        .iter()
+        .map(|path| StackMember {
+            app_id: path.clone(),
+            name: std::path::Path::new(path)
+                .file_stem()
+                .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned()),
+            launch_path: Some(path.clone()),
+        })
+        .collect()
 }
 
 /// Folder colors, RGB.
@@ -1543,21 +1595,7 @@ impl Popup {
         // even if its posted message has not been dispatched yet.
         let _ = icons.complete();
         // Legacy positional groups have no members: show their launch files instead.
-        let members: Vec<StackMember> = if group.members.is_empty() {
-            group
-                .launch_paths
-                .iter()
-                .map(|path| StackMember {
-                    app_id: path.clone(),
-                    name: std::path::Path::new(path)
-                        .file_stem()
-                        .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned()),
-                    launch_path: Some(path.clone()),
-                })
-                .collect()
-        } else {
-            group.members.clone()
-        };
+        let members = stack_members(group);
         let windows = if members.is_empty() {
             Vec::new()
         } else if members.iter().any(needs_identity_scan) {
