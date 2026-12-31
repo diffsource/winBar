@@ -808,8 +808,9 @@ const CLOSE_BUTTON: (f32, f32, f32, f32) = (431.0, 20.0, 28.0, 28.0);
 const STACK_SEARCH: (f32, f32, f32, f32) = (18.0, 56.0, 368.0, 34.0);
 const STACK_GRID_Y: f32 = 101.0;
 const STACK_ROW_HEIGHT: f32 = 90.0;
-const HOLM_SEARCH: (f32, f32, f32, f32) = (16.0, 52.0, 288.0, 34.0);
-const HOLM_ROW_HEIGHT: f32 = 56.0;
+const HOLM_SEARCH: (f32, f32, f32, f32) = (18.0, 55.0, 196.0, 34.0);
+const HOLM_GRID_Y: f32 = 101.0;
+const HOLM_ROW_HEIGHT: f32 = 76.0;
 
 impl View {
     fn compact(&self) -> bool {
@@ -880,12 +881,24 @@ impl View {
                 99.0,
                 92.0,
             ),
-            Owner::Stack { .. } if self.palette.holm => (
-                16.0 + (i % 2) as f32 * 148.0,
-                if self.compact() { 48.0 } else { 98.0 } + (i / 2) as f32 * HOLM_ROW_HEIGHT,
-                140.0,
-                52.0,
-            ),
+            Owner::Stack { .. } if self.palette.holm => {
+                let width = 94.0;
+                let left = if self.compact() && self.tiles.len() <= 1 {
+                    (self.size.0 - width) / 2.0
+                } else {
+                    18.0 + (i % 2) as f32 * 102.0
+                };
+                let top = if self.compact() {
+                    if self.tiles.len() <= 2 {
+                        39.0
+                    } else {
+                        38.0 + (i / 2) as f32 * 77.0
+                    }
+                } else {
+                    HOLM_GRID_Y + (i / 2) as f32 * HOLM_ROW_HEIGHT
+                };
+                (left, top, width, 70.0)
+            }
             Owner::Stack { .. } if self.compact() => {
                 let width = 94.0;
                 let left = if self.tiles.len() <= 1 {
@@ -916,12 +929,15 @@ impl View {
                 478.0,
                 (85 + n.div_ceil(4).min(self.visible_rows) * 98 + 18).max(204) as f32,
             ),
+            Owner::Stack { .. } if self.palette.holm && self.compact() => (
+                232.0,
+                if n <= 2 { 128.0 } else { 205.0 },
+            ),
             Owner::Stack { .. } if self.palette.holm => (
-                320.0,
-                ((if self.compact() { 48.0 } else { 98.0 })
+                232.0,
+                HOLM_GRID_Y
                     + n.div_ceil(2).min(self.visible_rows) as f32 * HOLM_ROW_HEIGHT
-                    + 26.0)
-                    .max(110.0),
+                    + 14.0,
             ),
             Owner::Stack { .. } if self.compact() => match n {
                 0 | 1 => (180.0, 120.0),
@@ -981,7 +997,7 @@ impl View {
             glass.mark,
         );
         let compact = self.compact();
-        let shell_radius = if compact { 20.0 } else { 22.0 };
+        let shell_radius = if compact { 28.0 } else { 24.0 };
         // A single translucent shell preserves legibility over either a light or dark window.
         c.fill_round_alpha((0.0, 0.0, w, h), shell_radius, painted, alpha as f32);
         c.outline_round_alpha(
@@ -989,26 +1005,17 @@ impl View {
             shell_radius - 0.7,
             1.0,
             p.edge,
-            if light { 0.26 } else { 0.24 },
+            if light { 0.18 } else { 0.16 },
         );
-        // The small color marker connects the open folder to its taskbar tile without turning
-        // the whole popup into a saturated card.
-        let marker = if compact {
-            (13.0, 13.0, 3.0, 14.0)
-        } else {
-            (20.0, 19.0, 3.0, 14.0)
-        };
-        c.fill_round(marker, 1.5, mark);
+        // A single small dot carries the chosen folder pigment. The title and app artwork
+        // remain the first things to read, even when the folder uses a vivid custom color.
+        c.ellipse((21.0, 22.0), 2.5, mark);
         c.text_ellipsis(
             &self.title,
-            if compact {
-                (16.0, 10.0, w - 32.0, 22.0)
-            } else {
-                (32.0, 15.0, w - 53.0, 25.0)
-            },
-            14.0,
+            (32.0, 11.0, w - 51.0, 23.0),
+            13.0,
             600,
-            if compact { Align::Center } else { Align::Left },
+            Align::Left,
             text,
         );
         if self.tiles.is_empty() {
@@ -1026,15 +1033,11 @@ impl View {
                 STACK_SEARCH,
                 17.0,
                 if light { 0xFFFFFF } else { 0xE8F4FF },
-                if light { 0.22 } else { 0.06 },
+                if light { 0.20 } else { 0.07 },
             );
-            c.outline_round_alpha(
-                STACK_SEARCH,
-                17.0,
-                1.0,
-                if self.search_focused { mark } else { p.edge },
-                if self.search_focused { 0.8 } else { 0.24 },
-            );
+            if self.search_focused {
+                c.outline_round_alpha(STACK_SEARCH, 17.0, 1.0, mark, 0.8);
+            }
             c.glyph('\u{E721}', (27.0, 63.0, 16.0, 18.0), 13.0, muted);
             c.text(
                 if self.query.is_empty() {
@@ -1146,13 +1149,19 @@ impl View {
         }
     }
 
-    /// Holm's black notch language, mirrored into a quiet, compact folder surface.
-    /// The small tail uses transparent pixels around it so it never widens the hit region.
+    /// Holm's black notch language: a small icon-first pill for a few apps, growing into a
+    /// scrollable rectangle only when a folder needs the space. The tail stays outside the hit
+    /// area, and the same tile geometry is used for painting and pointer input.
     fn paint_holm_stack(&self, c: &Canvas, pressed: Option<usize>, tail_x: f32, tail_bottom: bool) {
         let p = self.palette;
         let (w, h) = self.size;
+        let compact = self.compact();
         let body_height = if tail_bottom { h - 10.0 } else { h };
-        c.fill_round((0.0, 0.0, w, body_height), 24.0, 0x000000);
+        c.fill_round(
+            (0.0, 0.0, w, body_height),
+            if compact { 28.0 } else { 24.0 },
+            0x000000,
+        );
         if tail_bottom {
             c.triangle(
                 [
@@ -1164,11 +1173,11 @@ impl View {
             );
         }
         let folder_mark = holm_folder_mark(p.folder);
-        c.fill_round((18.0, 18.0, 3.0, 14.0), 1.5, folder_mark);
+        c.ellipse((21.0, 22.0), 2.5, folder_mark);
         c.text_ellipsis(
             &self.title,
-            (30.0, 13.0, w - 48.0, 25.0),
-            14.0,
+            (32.0, 11.0, w - 51.0, 23.0),
+            13.0,
             600,
             Align::Left,
             0xFFFFFF,
@@ -1176,26 +1185,26 @@ impl View {
         if self.tiles.is_empty() {
             c.text(
                 self.empty,
-                (18.0, 49.0, w - 36.0, 30.0),
+                (18.0, 49.0, w - 36.0, 48.0),
                 12.0,
                 400,
-                Align::Left,
+                Align::Center,
                 0xA6A6A6,
             );
         }
-        if !self.compact() {
-            c.fill_round_alpha(HOLM_SEARCH, 13.0, 0xFFFFFF, 0.08);
+        if !compact {
+            c.fill_round_alpha(HOLM_SEARCH, 17.0, 0xFFFFFF, 0.07);
             if self.search_focused {
-                c.outline_round(HOLM_SEARCH, 13.0, 1.0, 0x0A84FF);
+                c.outline_round(HOLM_SEARCH, 17.0, 1.0, 0x0A84FF);
             }
-            c.glyph('\u{E721}', (25.0, 59.0, 16.0, 18.0), 13.0, 0xA6A6A6);
+            c.glyph('\u{E721}', (27.0, 62.0, 16.0, 18.0), 13.0, 0xA6A6A6);
             c.text_ellipsis(
                 if self.query.is_empty() {
                     self.search_hint
                 } else {
                     &self.query
                 },
-                (49.0, 56.0, 246.0, 26.0),
+                (50.0, 59.0, 160.0, 27.0),
                 12.0,
                 400,
                 Align::Left,
@@ -1208,10 +1217,10 @@ impl View {
             if self.matches.is_empty() {
                 c.text(
                     self.search_empty,
-                    (18.0, 100.0, w - 36.0, 31.0),
+                    (18.0, HOLM_GRID_Y, w - 36.0, 40.0),
                     12.0,
                     400,
-                    Align::Left,
+                    Align::Center,
                     0xA6A6A6,
                 );
             }
@@ -1224,16 +1233,17 @@ impl View {
             if hovered || held {
                 c.fill_round_alpha(
                     (x, y, tw, th),
-                    12.0,
+                    15.0,
                     0xFFFFFF,
-                    if held { 0.14 } else { 0.08 },
+                    if held { 0.14 } else { 0.075 },
                 );
             }
-            let icon_area = (x + 8.0, y + 10.0, 32.0, 32.0);
-            // DrawIconEx also handles older opaque icons correctly over this solid base.
-            c.fill_round(icon_area, 8.0, 0x18181A);
+            let icon_area = (x + (tw - 40.0) / 2.0, y + 5.0, 40.0, 40.0);
+            // DrawIconEx needs an opaque base for older icons. Keep it close to the black shell
+            // so app artwork reads as the content rather than a row of decorative cards.
+            c.fill_round(icon_area, 10.0, 0x121214);
             if tile.running && self.mark == 2 {
-                c.outline_round_alpha(icon_area, 8.0, 1.0, 0x30D158, 0.9);
+                c.outline_round_alpha(icon_area, 10.0, 1.0, 0x30D158, 0.88);
             }
             let icon = tile
                 .icon
@@ -1244,40 +1254,45 @@ impl View {
                 c.text(
                     &initial.to_uppercase(),
                     icon_area,
-                    16.0,
+                    17.0,
                     600,
                     Align::Center,
                     0xFFFFFF,
                 );
             } else {
-                c.icon(icon, (x + 10.0, y + 12.0), 28.0);
+                c.icon(icon, (icon_area.0 + 2.0, icon_area.1 + 2.0), 36.0);
             }
             c.text_ellipsis(
                 &tile.label,
-                (x + 48.0, y + 11.0, tw - 61.0, 30.0),
-                12.0,
+                (x + 4.0, y + 49.0, tw - 8.0, 17.0),
+                11.5,
                 if hovered { 600 } else { 500 },
-                Align::Left,
+                Align::Center,
                 0xFFFFFF,
             );
             if tile.running {
                 match self.mark {
-                    0 => c.ellipse((x + tw - 10.0, y + 17.0), 2.5, 0x30D158),
-                    1 => c.fill_round((x + tw - 20.0, y + 15.0, 10.0, 3.0), 1.5, 0x30D158),
+                    0 => c.ellipse((x + tw - 14.0, y + 10.0), 2.5, 0x30D158),
+                    1 => c.fill_round((x + tw - 23.0, y + 8.5, 10.0, 3.0), 1.5, 0x30D158),
                     _ => {}
                 }
             }
             if tile.recent {
-                c.fill_round((x + 48.0, y + 40.0, 14.0, 2.0), 1.0, 0xA6A6A6);
+                c.fill_round((x + (tw - 12.0) / 2.0, y + 67.0, 12.0, 1.5), 0.75, 0x77777B);
             }
         }
-        if !self.compact() && self.matches.len() > self.visible_rows * 2 {
+        if !compact && self.matches.len() > self.visible_rows * 2 {
             let rows = self.matches.len().div_ceil(2);
             let track = self.visible_rows as f32 * HOLM_ROW_HEIGHT;
             let handle = track * (self.visible_rows as f32 / rows as f32);
             let offset =
                 (track - handle) * (self.scroll_row as f32 / (rows - self.visible_rows) as f32);
-            c.fill_round_alpha((w - 7.0, 98.0 + offset, 2.5, handle), 1.25, 0xFFFFFF, 0.40);
+            c.fill_round_alpha(
+                (w - 7.0, HOLM_GRID_Y + offset, 2.5, handle),
+                1.25,
+                0xFFFFFF,
+                0.40,
+            );
         }
     }
 
@@ -1583,7 +1598,7 @@ impl Popup {
             search_empty,
             search_focused: false,
             scroll_row: 0,
-            visible_rows: if colors.holm { 4 } else { 3 },
+            visible_rows: 3,
             palette: colors,
             glass: (!colors.holm).then(|| Glass::for_style(colors, look.style)),
             mark: group.running_mark,
@@ -2265,6 +2280,70 @@ pub fn center_anchor(bar: Rect) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn holm_icon_grid_keeps_each_app_inside_the_pill_and_clickable_after_scroll() {
+        for count in [1, 2, 4, 5, 8] {
+            let tiles: Vec<Tile> = (0..count)
+                .map(|index| Tile {
+                    target: Target::App(StackMember {
+                        app_id: format!("app-{index}"),
+                        name: format!("App {index}"),
+                        launch_path: None,
+                    }),
+                    label: format!("App {index}"),
+                    icon: None,
+                    running: false,
+                    recent: false,
+                })
+                .collect();
+            let mut view = View {
+                owner: Owner::Stack {
+                    bar: 0,
+                    slot: 0,
+                    keyboard: false,
+                },
+                title: "Folder".into(),
+                subtitle: "",
+                empty: "Empty",
+                matches: (0..count).collect(),
+                tiles,
+                query: String::new(),
+                input: Vec::new(),
+                search_hint: "Search",
+                search_empty: "No matches",
+                search_focused: false,
+                scroll_row: 0,
+                visible_rows: 3,
+                palette: Palette {
+                    surface: 0,
+                    folder: 0x0A84FF,
+                    text: 0xFFFFFF,
+                    muted: 0xA6A6A6,
+                    edge: 0,
+                    holm: true,
+                },
+                glass: None,
+                mark: 0,
+                hover: None,
+                size: (0.0, 0.0),
+            };
+            view.measure();
+            let check = |view: &View| {
+                for (position, index) in view.visible() {
+                    let (x, y, width, height) = view.tile_rect(position);
+                    assert!(x >= 0.0 && x + width <= view.size.0);
+                    assert!(y >= 0.0 && y + height <= view.size.1 - 10.0);
+                    assert_eq!(view.hit(x + width / 2.0, y + height / 2.0), Some(Hit::Tile(index)));
+                }
+            };
+            check(&view);
+            if count == 8 {
+                assert!(view.scroll(1));
+                check(&view);
+            }
+        }
+    }
 
     #[test]
     fn neighbor_taskbar_pointer_closes_mouse_folder_but_not_its_popup_or_drag() {
