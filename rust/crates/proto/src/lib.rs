@@ -44,7 +44,8 @@ pub const MSG_WHEEL: u32 = WM_APP + 9;
 /// wParam 1 enables the Edge Islands taskbar silhouette, 0 restores the regular background.
 /// Older helpers ignore this optional message.
 pub const MSG_DOCK_SHAPE: u32 = WM_APP + 10;
-/// wParam 1 collapses Windows Search until Alt is held; 0 restores its native visibility.
+/// wParam 1 collapses native Windows Search; 0 restores its original visibility. The app keeps
+/// it collapsed in Edge Islands while its own elevated Alt search launcher is available.
 /// Older helpers ignore this optional message.
 pub const MSG_SEARCH: u32 = WM_APP + 11;
 /// wParam: bit 0 enables a theme-matched Start logo, bit 1 is Windows light mode.

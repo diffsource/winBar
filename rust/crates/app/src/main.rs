@@ -5,6 +5,7 @@
 //! needs them (see `engine::Needs`).
 #![windows_subsystem = "windows"]
 
+mod alt_shelf;
 mod autohide;
 #[allow(
     non_snake_case,
@@ -77,6 +78,8 @@ const TIMER_SCENE: usize = 12;
 const TIMER_UPDATE: usize = 13;
 /// Low-frequency recovery if Explorer restarts without a TaskbarCreated broadcast reaching us.
 const TIMER_EXPLORER: usize = 14;
+/// A 16 ms timer only while the elevated Alt search island is moving.
+const TIMER_SHELF: usize = 15;
 
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
 const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
@@ -430,6 +433,7 @@ fn apply_needs(shell: HWND, needs: Needs) {
         5000,
     );
     timer(needs.hover_poll, old.hover_poll, TIMER_HOVER, 150);
+    timer(needs.shelf_motion, old.shelf_motion, TIMER_SHELF, 16);
     timer(needs.media_tick, old.media_tick, TIMER_MEDIA, 1000);
     if needs.clock_tick && !old.clock_tick {
         unsafe { SetTimer(shell, TIMER_CLOCK, clock::ms_to_next_minute(), None) };
@@ -1576,6 +1580,12 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
                 ENGINE.with_borrow_mut(|e| e.as_mut().and_then(|e| e.surface_mouse(w as HWND, l)));
             match followup {
                 Some(engine::Followup::Capsule(action)) => capsule_action(shell, action),
+                Some(engine::Followup::AltShelf(action)) => {
+                    let _ = match action {
+                        alt_shelf::Action::Search => win::open_windows_search(),
+                        alt_shelf::Action::TaskView => win::open_task_view(),
+                    };
+                }
                 Some(engine::Followup::Refresh) => {
                     refresh(shell, false);
                     ui::sync();
@@ -1691,7 +1701,7 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
                     }
                 }
                 TIMER_CLARITY => refresh(shell, true),
-                TIMER_HOVER | TIMER_MEDIA => poll_overlays(shell),
+                TIMER_HOVER | TIMER_MEDIA | TIMER_SHELF => poll_overlays(shell),
                 TIMER_CLOCK => {
                     ENGINE.with_borrow_mut(|e| e.as_mut().map(|e| e.clock.tick()));
                     unsafe { SetTimer(shell, TIMER_CLOCK, clock::ms_to_next_minute(), None) };

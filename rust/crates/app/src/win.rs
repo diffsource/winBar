@@ -253,6 +253,90 @@ pub fn alt_down() -> bool {
     state < 0
 }
 
+/// Honor Windows' accessibility setting for interface motion. Call when a popup opens, not on
+/// every animation frame, so the one Win32 query adds no idle work.
+pub fn reduced_motion() -> bool {
+    let mut enabled = windows_core::BOOL(1);
+    unsafe {
+        SystemParametersInfoW(
+            0x1042, // SPI_GETCLIENTAREAANIMATION
+            0,
+            (&mut enabled as *mut windows_core::BOOL).cast(),
+            0,
+        )
+    }
+    .as_bool()
+        && !enabled.as_bool()
+}
+
+/// A shortcut key for the shell. Using its public keyboard shortcut keeps Search and Task View
+/// bound to the Windows implementation on this machine rather than a hard-coded shell window.
+/// The button is clicked while Alt is often held, so send a temporary Alt release around the
+/// chord; otherwise Windows sees Alt+Win+S/Tab and may choose a different command.
+fn shell_shortcut(key: u16) -> bool {
+    const VK_LMENU: u16 = 0xA4;
+    const VK_RMENU: u16 = 0xA5;
+    const VK_LWIN: u16 = 0x5B;
+    const KEYUP: u32 = 0x0002;
+    const EXTENDED: u32 = 0x0001;
+
+    // Do not turn a user's Ctrl/Shift/Win chord into some other global command.
+    if [0x10, 0x11, 0x5B, 0x5C]
+        .iter()
+        .any(|&vk| unsafe { GetAsyncKeyState(vk) } < 0)
+    {
+        return false;
+    }
+    let left_alt = unsafe { GetAsyncKeyState(i32::from(VK_LMENU)) } < 0;
+    let right_alt = unsafe { GetAsyncKeyState(i32::from(VK_RMENU)) } < 0;
+    let event = |vk: u16, up: bool| {
+        let flags = (if up { KEYUP } else { 0 }) | (if vk == VK_RMENU { EXTENDED } else { 0 });
+        INPUT {
+            r#type: 1, // INPUT_KEYBOARD
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    };
+    let mut events = Vec::with_capacity(8);
+    if left_alt {
+        events.push(event(VK_LMENU, true));
+    }
+    if right_alt {
+        events.push(event(VK_RMENU, true));
+    }
+    events.extend([
+        event(VK_LWIN, false),
+        event(key, false),
+        event(key, true),
+        event(VK_LWIN, true),
+    ]);
+    if right_alt {
+        events.push(event(VK_RMENU, false));
+    }
+    if left_alt {
+        events.push(event(VK_LMENU, false));
+    }
+    unsafe { SendInput(events.len() as u32, events.as_ptr(), size_of::<INPUT>() as i32) }
+        == events.len() as u32
+}
+
+/// Open the real Windows Search surface. The popup itself has no fake text input.
+pub fn open_windows_search() -> bool {
+    shell_shortcut(0x53) // Win+S
+}
+
+/// Open the real Windows Task View.
+pub fn open_task_view() -> bool {
+    shell_shortcut(0x09) // Win+Tab
+}
+
 /// A DWORD under HKEY_CURRENT_USER.
 pub fn user_dword(key: &str, value: &str) -> Option<u32> {
     let (key, value) = (wide(key), wide(value));

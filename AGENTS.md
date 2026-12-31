@@ -122,7 +122,7 @@ Integers unless noted. Defaults in brackets.
 | `ShowMediaRail` (bool) | Slim media progress line with controls on hover |
 | `RightModes` (int[4]) | Clock, Quick Settings, tray icons, language indicator. Each: 0 always, 1 Alt or nearby pointer, 2 off, 3 only with Alt |
 | `HidePinnedUntilAlt` (bool) | Hide pinned apps until Alt is held |
-| `SearchOnlyWithAlt` (bool) [false] | Collapse the native Search control until Alt is held; Explorer reclaims its width. Profiles, scenes and full-config export include it. |
+| `SearchOnlyWithAlt` (bool) [false] | Collapse native Search until Alt is held in Standard shape. Edge Islands keeps it and native Task View collapsed and opens a separate Search/Task View launcher above the taskbar while Alt is held, so Explorer never crowds Start and the app row. Profiles, scenes and full-config export include it. |
 | `EdgeHandle` (bool) [false] | Click-through cue at the screen edge while Windows auto-hide hides a horizontal taskbar |
 | `EdgeHandleStyle` [0] | Edge cue style: 0 accent line, 1 centered home indicator; requires `EdgeHandle` and Windows auto-hide |
 | `KeepPinnedCount` [0] | 0-5 pinned favorites that stay visible when the above is on |

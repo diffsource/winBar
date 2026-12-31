@@ -153,7 +153,7 @@ struct State {
     pinned: Vec<Arc<Pinned>>,
     /// Buttons in the central taskbar cluster, including Start and optional Search/Task View.
     dock_parts: Vec<Arc<DockPart>>,
-    /// Collapse the native Search button; Alt sends the visible state from the app.
+    /// Collapse native Search; Edge Islands retains this state while its Alt launcher is shown.
     search_hidden: bool,
     /// The native Start animated icon, styled only when the explicit option is on.
     start_icons: Vec<Arc<StartLogo>>,
@@ -340,9 +340,11 @@ struct DockPart {
     root: usize,
     app: bool,
     search: AtomicBool,
+    task_view: AtomicBool,
     active: AtomicBool,
     /// -1 means winBar has not changed the native Visibility.
     original_search_visibility: AtomicI32,
+    original_task_view_visibility: AtomicI32,
 }
 
 struct StartLogo {
@@ -759,6 +761,73 @@ fn refresh_search() {
     for part in parts {
         let queue = part.queue.clone();
         enqueue(&queue, move || apply_search(&part));
+    }
+}
+
+/// In the elevated Alt island mode, Task View lives beside Search above the taskbar. Keep the
+/// native button collapsed for the whole mode, so pressing Alt cannot make the app row jump.
+fn apply_task_view(part: &DockPart) {
+    if !part.task_view.load(Ordering::Acquire) || !part.active.load(Ordering::Acquire) {
+        return;
+    }
+    let hide = {
+        let state = lock(&STATE);
+        state.dock_shape == 1 && state.search_hidden
+    };
+    let Some(element) = part.element.get() else {
+        return;
+    };
+    let Ok(current) = element.Visibility() else {
+        return;
+    };
+    if hide {
+        if current == COLLAPSED {
+            return;
+        }
+        let _ = part.original_task_view_visibility.compare_exchange(
+            -1,
+            current.0,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        if element.SetVisibility(COLLAPSED).is_ok() {
+            refresh_islands_backgrounds();
+        }
+    } else {
+        let original = part.original_task_view_visibility.swap(-1, Ordering::AcqRel);
+        if original >= 0
+            && current.0 != original
+            && element.SetVisibility(Visibility(original)).is_ok()
+        {
+            refresh_islands_backgrounds();
+        }
+    }
+}
+
+fn restore_task_view_part(part: &DockPart) {
+    let original = part.original_task_view_visibility.swap(-1, Ordering::AcqRel);
+    if original < 0 {
+        return;
+    }
+    if let Some(element) = part.element.get()
+        && element
+            .Visibility()
+            .is_ok_and(|current| current.0 != original)
+    {
+        let _ = element.SetVisibility(Visibility(original));
+    }
+}
+
+fn refresh_task_view() {
+    let parts = lock(&STATE)
+        .dock_parts
+        .iter()
+        .filter(|part| part.task_view.load(Ordering::Acquire))
+        .cloned()
+        .collect::<Vec<_>>();
+    for part in parts {
+        let queue = part.queue.clone();
+        enqueue(&queue, move || apply_task_view(&part));
     }
 }
 
@@ -2156,6 +2225,12 @@ fn is_start_button(button: &UIElement) -> bool {
         .is_ok_and(|id| id == "StartButton")
 }
 
+fn is_task_view_button(button: &UIElement) -> bool {
+    FrameworkElementAutomationPeer::CreatePeerForElement(button)
+        .and_then(|peer| peer.GetAutomationId())
+        .is_ok_and(|id| id == "TaskViewButton")
+}
+
 fn start_icon_under(button: &UIElement) -> Option<UIElement> {
     // The Start button may be reported before its icon, or vice versa. A bounded walk covers
     // both add orders without polling Explorer or touching unrelated taskbar buttons.
@@ -2324,7 +2399,7 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
             .and_then(|content| search_extension_ancestor(&content))
             && let Some(handle) = handle_from(diag, &host)
         {
-            track_dock_part(diag, handle, false, true);
+            track_dock_part(diag, handle, false, true, false);
         }
         return;
     }
@@ -2336,6 +2411,10 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
             && element_from(diag, element.Handle)
                 .and_then(|object| object.cast::<UIElement>().ok())
                 .is_some_and(|host| extension_contains_search(&host)));
+    let task_view = equals(&element.Type, "Taskbar.ExperienceToggleButton")
+        && element_from(diag, element.Handle)
+            .and_then(|object| object.cast::<UIElement>().ok())
+            .is_some_and(|button| is_task_view_button(&button));
     if app || equals(&element.Type, "Taskbar.ExperienceToggleButton") || extension || search {
         if equals(&element.Type, "Taskbar.ExperienceToggleButton")
             && equals(&element.Name, "LaunchListButton")
@@ -2349,7 +2428,7 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
         {
             track_start_logo(diag, icon, icon_handle, Some(button));
         }
-        track_dock_part(diag, element.Handle, app, search);
+        track_dock_part(diag, element.Handle, app, search, task_view);
         return;
     }
     let bit =
@@ -2455,7 +2534,13 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
     }
 }
 
-fn track_dock_part(diag: &IXamlDiagnostics, handle: InstanceHandle, app: bool, search: bool) {
+fn track_dock_part(
+    diag: &IXamlDiagnostics,
+    handle: InstanceHandle,
+    app: bool,
+    search: bool,
+    task_view: bool,
+) {
     let Some(ui) = element_from(diag, handle).and_then(|o| o.cast::<UIElement>().ok()) else {
         return;
     };
@@ -2470,8 +2555,10 @@ fn track_dock_part(diag: &IXamlDiagnostics, handle: InstanceHandle, app: bool, s
         root,
         app,
         search: AtomicBool::new(search),
+        task_view: AtomicBool::new(task_view),
         active: AtomicBool::new(true),
         original_search_visibility: AtomicI32::new(-1),
+        original_task_view_visibility: AtomicI32::new(-1),
     });
     let existing = {
         let mut state = lock(&STATE);
@@ -2493,6 +2580,10 @@ fn track_dock_part(diag: &IXamlDiagnostics, handle: InstanceHandle, app: bool, s
         if search && !existing.search.swap(true, Ordering::AcqRel) {
             let queue = existing.queue.clone();
             enqueue(&queue, move || apply_search(&existing));
+        }
+        if task_view && !existing.task_view.swap(true, Ordering::AcqRel) {
+            let queue = existing.queue.clone();
+            enqueue(&queue, move || apply_task_view(&existing));
         }
         return;
     }
@@ -2517,6 +2608,9 @@ fn track_dock_part(diag: &IXamlDiagnostics, handle: InstanceHandle, app: bool, s
                     if target.search.load(Ordering::Acquire) {
                         apply_search(&target);
                     }
+                    if target.task_view.load(Ordering::Acquire) {
+                        apply_task_view(&target);
+                    }
                     refresh_islands_backgrounds();
                 });
             }),
@@ -2524,6 +2618,9 @@ fn track_dock_part(diag: &IXamlDiagnostics, handle: InstanceHandle, app: bool, s
     }
     if search {
         apply_search(&part);
+    }
+    if task_view {
+        apply_task_view(&part);
     }
     refresh_islands_backgrounds();
 }
@@ -2634,7 +2731,7 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
     let mut roots = Vec::new();
     let mut removed = Vec::new();
     let mut removed_items = Vec::new();
-    let mut removed_search = Vec::new();
+    let mut removed_controls = Vec::new();
     let mut removed_logos = Vec::new();
     let mut leave = None;
     {
@@ -2666,9 +2763,11 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
             let keep = part.handle != handle;
             if !keep {
                 roots.push(part.root);
-                if part.search.load(Ordering::Acquire) {
+                if part.search.load(Ordering::Acquire)
+                    || part.task_view.load(Ordering::Acquire)
+                {
                     part.active.store(false, Ordering::Release);
-                    removed_search.push(part.clone());
+                    removed_controls.push(part.clone());
                 }
             }
             keep
@@ -2736,9 +2835,12 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
             }
         });
     }
-    for part in removed_search {
+    for part in removed_controls {
         let queue = part.queue.clone();
-        enqueue(&queue, move || restore_search_part(&part));
+        enqueue(&queue, move || {
+            restore_search_part(&part);
+            restore_task_view_part(&part);
+        });
     }
     for item in removed_logos {
         let queue = item.queue.clone();
@@ -2821,6 +2923,7 @@ pub(crate) fn on_message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> 
             lock(&STATE).dock_shape = w as u32;
             ISLANDS_ACTIVE.store(w == 1, Ordering::Relaxed);
             refresh(None);
+            refresh_task_view();
             refresh_start_logos();
             Some(1)
         }
@@ -2854,6 +2957,7 @@ pub(crate) fn on_message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> 
                     .count()
             };
             refresh_search();
+            refresh_task_view();
             Some(count as LRESULT)
         }
         proto::MSG_HOVER_RECEIVER => {
@@ -4778,7 +4882,7 @@ fn on_stack_icons(bytes: &[u8]) -> LRESULT {
 
 /// After a caught panic: put Explorer's look back, then stay idle. Bypasses `guard` on purpose.
 pub(crate) fn restore_all() {
-    let (items, pinned, search_parts, start_icons) = {
+    let (items, pinned, dock_controls, start_icons) = {
         let mut state = lock(&STATE);
         state.global = Config::default();
         state.dock_shape = 0;
@@ -4798,16 +4902,22 @@ pub(crate) fn restore_all() {
             state
                 .dock_parts
                 .iter()
-                .filter(|part| part.search.load(Ordering::Acquire))
+                .filter(|part| {
+                    part.search.load(Ordering::Acquire)
+                        || part.task_view.load(Ordering::Acquire)
+                })
                 .cloned()
                 .collect::<Vec<_>>(),
             state.start_icons.clone(),
         )
     };
-    for part in search_parts {
+    for part in dock_controls {
         let queue = part.queue.clone();
         let _ = queue.TryEnqueue(&DispatcherQueueHandler::new(move || {
-            let _ = std::panic::catch_unwind(|| apply_search(&part));
+            let _ = std::panic::catch_unwind(|| {
+                apply_search(&part);
+                apply_task_view(&part);
+            });
         }));
     }
     for item in items {

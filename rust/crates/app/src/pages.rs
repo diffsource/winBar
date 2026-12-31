@@ -1863,11 +1863,19 @@ impl Page<'_> {
                     s.search_only_with_alt,
                     set_flag("SearchOnlyWithAlt"),
                 ));
-                rows.push(Row::Hint(self.l(
-                    "Hides the whole Search box or icon and frees its space until Alt is held.",
-                    "Blendet das ganze Suchfeld oder Symbol aus und gibt den Platz frei, bis Alt gedrückt wird.",
-                    "Bländet s ganze Suechfeld oder Symbol us und git de Platz frei, bis Alt drückt wird.",
-                )));
+                rows.push(Row::Hint(if s.dock_shape == 1 {
+                    self.l(
+                        "In Edge Islands, Alt opens Search and Task View above the taskbar. Search opens Windows Search.",
+                        "Bei Edge Islands zeigt Alt Suche und Aufgabenansicht über der Taskleiste. Die Suche öffnet die Windows-Suche.",
+                        "Bi Edge Islands zeigt Alt Suechi und Ufgabeaasicht über dr Taskleischte. D Suechi öffnet d Windows-Suechi.",
+                    )
+                } else {
+                    self.l(
+                        "Hides the whole Search box or icon and frees its space until Alt is held.",
+                        "Blendet das ganze Suchfeld oder Symbol aus und gibt den Platz frei, bis Alt gedrückt wird.",
+                        "Bländet s ganze Suechfeld oder Symbol us und git de Platz frei, bis Alt drückt wird.",
+                    )
+                }));
             }
         }
         rows.push(Row::Hint(self.l(

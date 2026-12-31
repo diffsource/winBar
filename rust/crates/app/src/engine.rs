@@ -5,6 +5,7 @@
 //! `refresh` runs on events (window messages, WinEvents, raw Alt input) instead of a 100 ms
 //! timer; `Needs` tells the shell which events and timers the current settings require.
 
+use crate::alt_shelf::AltShelf;
 use crate::autohide::AutoHide;
 use crate::bindings::*;
 use crate::capsule::Capsule;
@@ -55,6 +56,8 @@ pub struct Needs {
     pub new_windows: bool,
     /// 150 ms pointer poll for the overlays: clock card, media card, Alt capsule.
     pub hover_poll: bool,
+    /// Short-lived animation timer for the elevated Alt search island.
+    pub shelf_motion: bool,
     /// One-shot repaint at each new minute while a styled clock is shown.
     pub clock_tick: bool,
     /// 1 s media rail progress while a track plays.
@@ -84,6 +87,7 @@ struct Sent {
 /// What the shell does after input on a surface; menus run there, outside the engine borrow.
 pub enum Followup {
     Capsule(crate::capsule::Action),
+    AltShelf(crate::alt_shelf::Action),
     /// A folder member changed, so publish the new Explorer snapshot after the engine borrow.
     Refresh,
     /// Right-click on an app in a folder: offer "Remove from folder".
@@ -103,6 +107,9 @@ pub struct Engine {
     pub hider: ProgramHider,
     pub clock: Clock,
     pub capsule: Capsule,
+    pub alt_shelf: AltShelf,
+    reduced_motion: bool,
+    show_task_view: bool,
     pub media: Media,
     /// The open app folder or folder shelf.
     pub popup: Option<Popup>,
@@ -256,6 +263,14 @@ impl Engine {
             hider: ProgramHider::default(),
             clock: Clock::default(),
             capsule: Capsule::default(),
+            alt_shelf: AltShelf::default(),
+            reduced_motion: win::reduced_motion(),
+            show_task_view: win::user_dword(
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+                "ShowTaskViewButton",
+            )
+            .unwrap_or(1)
+                != 0,
             media: Media::default(),
             popup: None,
             stack_icons_popup: IconCache::default(),
@@ -588,8 +603,14 @@ impl Engine {
             self.colors.new_clarity_round();
         }
         let now = Instant::now();
+        self.reduced_motion = win::reduced_motion();
+        self.show_task_view = win::user_dword(
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+            "ShowTaskViewButton",
+        )
+        .unwrap_or(1)
+            != 0;
         let alt = win::alt_down();
-        let search_hidden = s.search_only_with_alt && !alt;
         let pointer = win::cursor();
         let bars = win::taskbars();
         let on_bar = bars.iter().any(|b| b.bounds.contains(pointer.0, pointer.1));
@@ -695,6 +716,9 @@ impl Engine {
                 &mut clarity,
                 islands,
             );
+        // Only replace the native Search host once the helper has accepted the current look.
+        // Otherwise Alt must still be able to reveal Windows' own Search control.
+        let search_hidden = s.search_only_with_alt && (!alt || (islands && self.native_ready));
 
         let active_style = if s.context_style && maximized {
             s.maximized_style
@@ -1003,6 +1027,19 @@ impl Engine {
             .iter()
             .filter_map(|b| clock::visible_bar(b.bounds, b.screen.bounds))
             .collect();
+        self.alt_shelf.update(
+            s.dock_shape == 1
+                && s.search_only_with_alt
+                && self.native_ready
+                && !s.hide_taskbar
+                && !self.presentation,
+            alt,
+            &visible,
+            pointer,
+            lang,
+            self.show_task_view,
+            self.reduced_motion,
+        );
         self.capsule.update(
             !s.hide_taskbar,
             alt,
@@ -1010,6 +1047,7 @@ impl Engine {
             label,
             lang,
             s.dock_shape == 1,
+            self.alt_shelf.bounds(),
         );
         self.clock.hover(pointer, bars);
         self.media.update(bars, pointer, lang);
@@ -1033,7 +1071,10 @@ impl Engine {
             || self.clock.card_possible()
             || self.media.shown()
             || self.capsule.visible()
+            || self.alt_shelf.visible()
+            || self.alt_shelf.animating()
             || (alt && !s.hide_taskbar);
+        self.needs.shelf_motion = self.alt_shelf.animating();
         self.needs.clock_tick = self.clock.any_shown();
         self.needs.media_tick = self.media.playing();
     }
@@ -1041,6 +1082,9 @@ impl Engine {
     /// Mouse input on a surface; returns what the shell must do next.
     pub fn surface_mouse(&mut self, window: HWND, l: LPARAM) -> Option<Followup> {
         let (message, x, y) = crate::gfx::unpack(l);
+        if self.alt_shelf.window() == Some(window) {
+            return self.alt_shelf.mouse(message, x, y).map(Followup::AltShelf);
+        }
         if self.capsule.window() == Some(window) {
             return self.capsule.mouse(message, x, y).map(Followup::Capsule);
         }

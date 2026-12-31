@@ -1,8 +1,9 @@
 //! The Alt capsule over the taskbar: settings, focus session, power mode, volume and microphone
 //! (AltSettingsButton in TaskbarExtras.cs, AudioEndpointControl.cs, PowerMode.cs).
 //!
-//! It appears while Alt is held and the pointer is over a visible taskbar, and stays while the
-//! pointer is over the bar or the capsule. Audio is read when it opens and at most every 2 s.
+//! It appears while Alt is held and the pointer is over a visible taskbar. Once open, it stays
+//! reachable while Alt is held, or while the pointer is over the bar or capsule. Audio is read
+//! when it opens and at most every 2 s.
 //! shortcut: no tooltips.
 
 use crate::Language;
@@ -47,6 +48,33 @@ fn segment(x: f32) -> usize {
         .unwrap_or(ENDS.len() - 1)
 }
 
+fn clear_of(mut bounds: Rect, avoid: Rect, screen: Rect) -> Rect {
+    let gap = Rect {
+        left: avoid.left - 12,
+        top: avoid.top - 12,
+        right: avoid.right + 12,
+        bottom: avoid.bottom + 12,
+    };
+    let overlaps = |rect: Rect| {
+        let overlap = rect.intersect(&gap);
+        overlap.width() > 0 && overlap.height() > 0
+    };
+    if overlaps(bounds) {
+        let width = bounds.width();
+        bounds.left = (screen.right - width - 12).max(screen.left + 8);
+        bounds.right = bounds.left + width;
+    }
+    if overlaps(bounds) {
+        let height = bounds.height();
+        let higher = avoid.top - height - 12;
+        if higher >= screen.top + 8 {
+            bounds.top = higher;
+            bounds.bottom = higher + height;
+        }
+    }
+    bounds
+}
+
 impl Capsule {
     pub fn visible(&self) -> bool {
         self.surface.as_ref().is_some_and(|s| s.visible)
@@ -65,6 +93,7 @@ impl Capsule {
         label: &'static str,
         language: Language,
         islands: bool,
+        avoid: Option<Rect>,
     ) {
         let changed = self.label != label || self.language != language || self.islands != islands;
         self.label = label;
@@ -83,17 +112,32 @@ impl Capsule {
             return;
         }
         if self.visible() {
-            let bounds = self
+            let mut bounds = self
                 .surface
                 .as_ref()
                 .map_or_else(Rect::default, |s| s.bounds);
+            if islands
+                && let Some(avoid) = avoid
+                && let Some(screen) = win::screens().into_iter().map(|s| s.bounds).find(|screen| {
+                    screen.contains(avoid.left + avoid.width() / 2, avoid.top + avoid.height() / 2)
+                })
+            {
+                let moved = clear_of(bounds, avoid, screen);
+                if moved != bounds {
+                    self.paint(moved);
+                    bounds = moved;
+                }
+            }
             let area = Rect {
                 left: bounds.left - 12,
                 top: bounds.top - 12,
                 right: bounds.right + 12,
                 bottom: bounds.bottom + 12,
             };
-            if over_bar.is_none() && !area.contains(pointer.0, pointer.1) {
+            if over_bar.is_none()
+                && !area.contains(pointer.0, pointer.1)
+                && !alt
+            {
                 self.hide();
             } else {
                 self.read_audio(false);
@@ -115,8 +159,13 @@ impl Capsule {
             (WIDTH * scale).round() as i32,
             (HEIGHT * scale).round() as i32,
         );
-        let x =
-            (pointer.0 - w / 2).clamp(screen.left + 8, (screen.right - w - 8).max(screen.left + 8));
+        let x = if islands && avoid.is_some() {
+            // The search island is centered. Keep quick actions at the tray end instead of
+            // stacking two independent popups on the same pointer position.
+            (screen.right - w - 12).max(screen.left + 8)
+        } else {
+            (pointer.0 - w / 2).clamp(screen.left + 8, (screen.right - w - 8).max(screen.left + 8))
+        };
         let y = if bar.top >= screen.top + screen.height() / 2 {
             bar.top - h - 8
         } else {
@@ -128,12 +177,13 @@ impl Capsule {
         self.scale = scale;
         self.hover = None;
         self.read_audio(true);
-        self.paint(Rect {
+        let bounds = Rect {
             left: x,
             top: y,
             right: x + w,
             bottom: y + h,
-        });
+        };
+        self.paint(avoid.map_or(bounds, |avoid| clear_of(bounds, avoid, screen)));
     }
 
     pub fn hide(&mut self) {
