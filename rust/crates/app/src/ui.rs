@@ -115,7 +115,7 @@ const SWP_MOVE_ONLY: u32 = 0x0004 | 0x0010; // NOZORDER | NOACTIVATE
 // Neutral surfaces and one cool accent keep the many controls calm. Values are 0xRRGGBB.
 const SIDEBAR: u32 = 0xF1F3F5;
 const SIDEBAR_ACTIVE: u32 = 0xDFE8F0;
-const SIDEBAR_TEXT: u32 = 0x435467;
+const SIDEBAR_TEXT: u32 = 0x2E4053;
 const SIDEBAR_ACCENT: u32 = 0x376F9F;
 const BACKGROUND: u32 = 0xF5F7F9;
 const CARD: u32 = 0xFFFFFF;
@@ -741,7 +741,7 @@ fn fill_list() {
         let _ = InvalidateRect(window, core::ptr::null(), true.into()); // the tagline under the logo
         SendMessageW(list, 0x0184, 0, 0); // LB_RESETCONTENT
         // Every page remains reachable by keyboard, even in a short window.
-        SendMessageW(list, 0x01A0, 0, (31 * dpi / 96) as LPARAM); // LB_SETITEMHEIGHT
+        SendMessageW(list, 0x01A0, 0, (33 * dpi / 96) as LPARAM); // LB_SETITEMHEIGHT
         let names = pages::names(lang);
         for &page in &nav_pages {
             let Some(name) = names.get(page) else {
@@ -2132,13 +2132,13 @@ fn draw_nav(item: &DRAWITEMSTRUCT) {
         };
         if let Some(&glyph) = page.and_then(|page| GLYPHS.get(page)) {
             let tint = if active { SIDEBAR_ACCENT } else { color };
-            c.glyph(glyph, (3.0, 1.0, 34.0, pill), 14.0, tint);
+            c.glyph(glyph, (3.0, 1.0, 34.0, pill), 15.0, tint);
         }
-        let weight = if active { 600 } else { 400 };
-        c.text(
+        let weight = if active { 600 } else { 500 };
+        c.text_ellipsis(
             &name,
             (39.0, 1.0, w - 43.0, pill),
-            12.0,
+            13.0,
             weight,
             Align::Left,
             color,
