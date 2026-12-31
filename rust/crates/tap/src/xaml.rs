@@ -56,21 +56,6 @@ const HOLM_TRAY_RADIUS: f64 = 20.0;
 const HOLM_TRAY_PARTS: u32 =
     proto::TRAY_CLOCK | proto::TRAY_QUICK_SETTINGS | proto::TRAY_ICONS | proto::TRAY_LANGUAGE;
 
-// Temporary, read-only click-path diagnostics. The control-window query below lets a local
-// preview distinguish missing XAML callbacks from a missing app receiver without disk I/O.
-const MSG_FOLDER_DIAGNOSTICS: u32 = 0x81F0;
-static FOLDER_HANDLER_MASK: AtomicU64 = AtomicU64::new(0);
-static FOLDER_HANDLER_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
-static FOLDER_TILE_PRESSES: AtomicU64 = AtomicU64::new(0);
-static FOLDER_TILE_RELEASES: AtomicU64 = AtomicU64::new(0);
-static FOLDER_BUTTON_PRESSES: AtomicU64 = AtomicU64::new(0);
-static FOLDER_BUTTON_RELEASES: AtomicU64 = AtomicU64::new(0);
-static FOLDER_CLICK_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
-static FOLDER_CLICK_POSTED: AtomicU64 = AtomicU64::new(0);
-static FOLDER_CLICK_FAILED: AtomicU64 = AtomicU64::new(0);
-static STALE_POINTER_TARGETS: AtomicU64 = AtomicU64::new(0);
-static FOLDER_LAST_TASKBAR: AtomicU64 = AtomicU64::new(0);
-
 /// Tray parts by XAML type and name (Windows 11 24H2+ tree). `bit` is the `proto::MSG_TRAY` mask bit.
 const PARTS: [(&str, &str, u32); 6] = [
     (
@@ -273,29 +258,15 @@ struct StackHover {
 
 impl StackHover {
     fn post(&self, entered: bool, clicked: bool) {
-        if clicked {
-            FOLDER_CLICK_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
-            FOLDER_LAST_TASKBAR.store(self.taskbar as u64, Ordering::Relaxed);
-        }
         if self.receiver != 0 && self.slot < 4 {
-            let posted = unsafe {
-                PostMessageW(
+            unsafe {
+                let _ = PostMessageW(
                     self.receiver as HWND,
                     proto::MSG_STACK_HOVER,
                     self.taskbar as usize,
                     proto::stack_hover(self.slot, entered, clicked),
-                )
-                .as_bool()
-            };
-            if clicked {
-                if posted {
-                    FOLDER_CLICK_POSTED.fetch_add(1, Ordering::Relaxed);
-                } else {
-                    FOLDER_CLICK_FAILED.fetch_add(1, Ordering::Relaxed);
-                }
+                );
             }
-        } else if clicked {
-            FOLDER_CLICK_FAILED.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -2796,29 +2767,6 @@ fn remove_pinned_child(panel: &Panel, child: &Border) {
 /// Handles a message to the control window. `None` passes it to `DefWindowProcW`.
 pub(crate) fn on_message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     match message {
-        MSG_FOLDER_DIAGNOSTICS => {
-            let value = match w {
-                0 => FOLDER_HANDLER_MASK.load(Ordering::Relaxed) as isize,
-                1 => FOLDER_HANDLER_ATTEMPTS.load(Ordering::Relaxed) as isize,
-                2 => FOLDER_TILE_PRESSES.load(Ordering::Relaxed) as isize,
-                3 => FOLDER_TILE_RELEASES.load(Ordering::Relaxed) as isize,
-                4 => FOLDER_BUTTON_PRESSES.load(Ordering::Relaxed) as isize,
-                5 => FOLDER_BUTTON_RELEASES.load(Ordering::Relaxed) as isize,
-                6 => FOLDER_CLICK_ATTEMPTS.load(Ordering::Relaxed) as isize,
-                7 => FOLDER_CLICK_POSTED.load(Ordering::Relaxed) as isize,
-                8 => FOLDER_CLICK_FAILED.load(Ordering::Relaxed) as isize,
-                9 => lock(&STATE).receiver,
-                10 => lock(&STATE)
-                    .pinned
-                    .iter()
-                    .filter(|item| item.owns_folder_button_hover())
-                    .count() as isize,
-                11 => STALE_POINTER_TARGETS.load(Ordering::Relaxed) as isize,
-                12 => FOLDER_LAST_TASKBAR.load(Ordering::Relaxed) as isize,
-                _ => -1,
-            };
-            Some(value)
-        }
         proto::MSG_BACKGROUND | proto::MSG_TRAY => {
             let count = {
                 let mut state = lock(&STATE);
@@ -3025,26 +2973,21 @@ fn on_pointer(
     handled_too: bool,
     item: &Arc<Pinned>,
     f: impl Fn(&Arc<Pinned>, &PointerRoutedEventArgs) + Send + Sync + 'static,
-) -> bool {
-    let Ok(event) = event else { return false };
+) {
+    let Ok(event) = event else { return };
     let target = Arc::downgrade(item);
     let handler = PointerEventHandler::new(move |_, args| {
         guard((), || {
-            if let Ok(args) = args.ok() {
-                if let Some(target) = target.upgrade() {
-                    f(&target, args);
-                } else {
-                    STALE_POINTER_TARGETS.fetch_add(1, Ordering::Relaxed);
-                }
+            if let (Some(target), Ok(args)) = (target.upgrade(), args.ok()) {
+                f(&target, args);
             }
         });
     });
-    let Ok(boxed) =
+    if let Ok(boxed) =
         windows_reference::IReference::from(AgileHandler(handler)).cast::<IInspectable>()
-    else {
-        return false;
-    };
-    element.AddHandler(&event, &boxed, handled_too).is_ok()
+    {
+        let _ = element.AddHandler(&event, &boxed, handled_too);
+    }
 }
 
 /// A release on a gap between icons does not reach either button. Observe the taskbar XAML
@@ -3245,7 +3188,6 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
         true,
         item,
         |item, args| {
-            FOLDER_BUTTON_PRESSES.fetch_add(1, Ordering::Relaxed);
             // A press on the child folder tile bubbles here too. Keep its drag origin.
             if item.tile_pressed.load(Ordering::Relaxed) {
                 return;
@@ -3269,7 +3211,6 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
         true,
         item,
         |item, args| {
-            FOLDER_BUTTON_RELEASES.fetch_add(1, Ordering::Relaxed);
             let pressed = item.tile_pressed.swap(false, Ordering::Relaxed);
             let dragged = finish_drag(item);
             if pressed
@@ -3411,7 +3352,7 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
 /// The folder tile owns hover and click, so Explorer neither opens the anchor app nor covers the
 /// folder with its thumbnail. Right-click stays native.
 fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
-    let entered = on_pointer(
+    on_pointer(
         tile,
         UIElement::PointerEnteredEvent(),
         true,
@@ -3435,7 +3376,7 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
     );
     // Windows 11 sometimes routes the first enter to the task button underneath. A move over the
     // visible folder still opens it.
-    let moved = on_pointer(
+    on_pointer(
         tile,
         UIElement::PointerMovedEvent(),
         true,
@@ -3460,7 +3401,7 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
             }
         },
     );
-    let exited = on_pointer(
+    on_pointer(
         tile,
         UIElement::PointerExitedEvent(),
         true,
@@ -3482,13 +3423,12 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
             }
         },
     );
-    let pressed = on_pointer(
+    on_pointer(
         tile,
         UIElement::PointerPressedEvent(),
         true,
         item,
         |item, args| {
-            FOLDER_TILE_PRESSES.fetch_add(1, Ordering::Relaxed);
             if !primary_button_in_event(item, args) {
                 return;
             }
@@ -3505,13 +3445,12 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
             }
         },
     );
-    let released = on_pointer(
+    on_pointer(
         tile,
         UIElement::PointerReleasedEvent(),
         true,
         item,
         |item, args| {
-            FOLDER_TILE_RELEASES.fetch_add(1, Ordering::Relaxed);
             if primary_button_in_event(item, args) {
                 return;
             }
@@ -3529,13 +3468,6 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
             }
         },
     );
-    let mask = u64::from(entered)
-        | (u64::from(moved) << 1)
-        | (u64::from(exited) << 2)
-        | (u64::from(pressed) << 3)
-        | (u64::from(released) << 4);
-    FOLDER_HANDLER_MASK.store(mask, Ordering::Relaxed);
-    FOLDER_HANDLER_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
 }
 
 /// At most one stack hover notice per 80 ms from pointer moves.
