@@ -226,11 +226,16 @@ impl IconCache {
             }
         };
         self.pending = None;
-        if self.icons.len() + found.len() > 48 {
+        // Shell lookups can fail briefly while Explorer is starting. A null handle still paints
+        // the initial, but it must not prevent the next folder opening from trying again.
+        let resolved = found.iter().filter(|(_, icon)| !icon.handle().is_null()).count();
+        if self.icons.len() + resolved > 48 {
             self.icons.clear();
         }
         for (key, icon) in found {
-            self.icons.insert(key, icon);
+            if !icon.handle().is_null() {
+                self.icons.insert(key, icon);
+            }
         }
         true
     }
@@ -2507,18 +2512,8 @@ mod tests {
         };
         let key = IconKey::from(&member);
         let icon = Arc::new(Icon(0));
-        let (sender, receiver) = mpsc::channel();
-        let mut cache = IconCache {
-            icons: HashMap::new(),
-            pending: Some(PendingIcons {
-                keys: vec![key.clone()],
-                receiver,
-                cancel: Arc::new(AtomicBool::new(false)),
-            }),
-            prefetched: None,
-        };
-        sender.send(vec![(key, icon.clone())]).unwrap();
-        assert!(cache.complete());
+        let mut cache = IconCache::default();
+        cache.icons.insert(key, icon.clone());
         assert!(Arc::ptr_eq(&cache.get(&member).unwrap(), &icon));
         let renamed = StackMember {
             name: "My Notes".into(),
@@ -2530,6 +2525,29 @@ mod tests {
             ..member
         };
         assert!(cache.get(&moved).is_none());
+    }
+
+    #[test]
+    fn failed_icon_lookup_can_retry_on_the_next_folder_opening() {
+        let member = StackMember {
+            app_id: "notes.app".into(),
+            name: "Notes".into(),
+            launch_path: None,
+        };
+        let key = IconKey::from(&member);
+        let (sender, receiver) = mpsc::channel();
+        let mut cache = IconCache {
+            pending: Some(PendingIcons {
+                keys: vec![key.clone()],
+                receiver,
+                cancel: Arc::new(AtomicBool::new(false)),
+            }),
+            ..IconCache::default()
+        };
+        sender.send(vec![(key, Arc::new(Icon(0)))]).unwrap();
+        assert!(cache.complete());
+        assert!(cache.pending.is_none());
+        assert!(cache.get(&member).is_none());
     }
 
     fn settings(json: &str) -> Settings {
