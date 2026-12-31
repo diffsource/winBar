@@ -416,6 +416,8 @@ struct Pinned {
     last_stack_move_ms: AtomicU64,
     /// Only a primary press on the tile itself may open its folder on release.
     tile_pressed: AtomicBool,
+    /// Screen point captured with that press. UI Automation bounds can lag a moving taskbar.
+    folder_press_point: AtomicU64,
     /// Updated with the tile on its XAML thread; lets pointer moves suppress Explorer's preview
     /// without locking STATE or querying XAML for every mouse sample.
     folder_hover_active: AtomicBool,
@@ -2586,6 +2588,7 @@ fn track_pinned(diag: &IXamlDiagnostics, handle: InstanceHandle) {
                 stack: AtomicI32::new(-1),
                 last_stack_move_ms: AtomicU64::new(0),
                 tile_pressed: AtomicBool::new(false),
+                folder_press_point: AtomicU64::new(0),
                 folder_hover_active: AtomicBool::new(false),
                 ui: Mutex::new(PinnedUi::default()),
                 motion: Mutex::new(Motion::default()),
@@ -3103,8 +3106,7 @@ fn finish_drag_from_root(root: usize) {
         if pressed
             && !dragged
             && item.owns_folder_button_hover()
-            && let (Some(point), Some(button)) = (cursor(), item.button.get())
-            && bounds(&button).is_some_and(|rect| near_bounds(point, &rect, 8, 8))
+            && release_near_folder_press(&item)
             && let Some(notice) = item.stack_hover()
         {
             notice.post(true, true);
@@ -3152,9 +3154,11 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
             }
             // The folder art covers IconPanel, but Explorer's task button can have a wider hit
             // area. Treat a press on that remaining area as the same folder gesture.
-            if item.owns_folder_button_hover() && stacks::primary_button_down() {
+            if item.owns_folder_button_hover()
+                && stacks::primary_button_down()
+                && record_folder_press(item)
+            {
                 let _ = args.SetHandled(true);
-                item.tile_pressed.store(true, Ordering::Relaxed);
                 begin_drag(item, true, None);
                 return;
             }
@@ -3172,8 +3176,7 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
             if pressed
                 && !dragged
                 && item.owns_folder_button_hover()
-                && let (Some(point), Some(button)) = (cursor(), item.button.get())
-                && bounds(&button).is_some_and(|rect| near_bounds(point, &rect, 8, 8))
+                && release_near_folder_press(item)
                 && let Some(notice) = item.stack_hover()
             {
                 let _ = args.SetHandled(true);
@@ -3393,7 +3396,9 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
             if item.stack_slot().is_none() {
                 return;
             }
-            item.tile_pressed.store(true, Ordering::Relaxed);
+            if !record_folder_press(item) {
+                return;
+            }
             begin_drag(item, true, None);
             if let Some(notice) = item.stack_hover() {
                 notice.post(false, false);
@@ -3414,7 +3419,9 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
                 let _ = args.SetHandled(true);
                 return;
             }
-            if pressed && let Some(notice) = item.stack_hover() {
+            if pressed && release_near_folder_press(item)
+                && let Some(notice) = item.stack_hover()
+            {
                 let _ = args.SetHandled(true);
                 notice.post(true, true);
             }
@@ -3456,6 +3463,40 @@ fn cursor() -> Option<POINT> {
     unsafe { GetCursorPos(&mut point) }
         .as_bool()
         .then_some(point)
+}
+
+fn pack_point(point: POINT) -> u64 {
+    u64::from(point.x as u32) | (u64::from(point.y as u32) << 32)
+}
+
+fn unpack_point(packed: u64) -> POINT {
+    POINT {
+        x: packed as u32 as i32,
+        y: (packed >> 32) as u32 as i32,
+    }
+}
+
+fn record_folder_press(item: &Pinned) -> bool {
+    let Some(point) = cursor() else {
+        return false;
+    };
+    item.folder_press_point
+        .store(pack_point(point), Ordering::Relaxed);
+    item.tile_pressed.store(true, Ordering::Relaxed);
+    true
+}
+
+fn release_near_folder_press(item: &Pinned) -> bool {
+    cursor().is_some_and(|point| {
+        folder_click_distance_ok(
+            unpack_point(item.folder_press_point.load(Ordering::Relaxed)),
+            point,
+        )
+    })
+}
+
+fn folder_click_distance_ok(pressed: POINT, released: POINT) -> bool {
+    drag_distance_squared(pressed, released) < 24 * 24
 }
 
 fn same_monitor(point: POINT, bar: isize) -> bool {
@@ -5126,12 +5167,24 @@ mod drag_tests {
     }
 
     #[test]
-    fn captured_folder_release_must_remain_near_its_source_button() {
+    fn taskbar_button_bounds_helper_rejects_far_drag_targets() {
         let source = icon(100);
         assert!(near_bounds(POINT { x: 120, y: 524 }, &source, 8, 8));
         assert!(near_bounds(POINT { x: 153, y: 524 }, &source, 8, 8));
         assert!(!near_bounds(POINT { x: 156, y: 524 }, &source, 8, 8));
         assert!(!near_bounds(POINT { x: 120, y: 557 }, &source, 8, 8));
+    }
+
+    #[test]
+    fn folder_click_uses_press_screen_point_when_automation_bounds_lag() {
+        let pressed = POINT { x: -120, y: 1040 };
+        assert_eq!(unpack_point(pack_point(pressed)), pressed);
+        assert!(folder_click_distance_ok(pressed, POINT { x: -97, y: 1040 }));
+        assert!(!folder_click_distance_ok(pressed, POINT { x: -96, y: 1040 }));
+        assert!(!folder_click_distance_ok(
+            pressed,
+            POINT { x: 20, y: 1040 }
+        ));
     }
 
     fn drag_with_snapshot() -> Drag {

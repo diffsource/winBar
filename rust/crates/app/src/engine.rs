@@ -1311,6 +1311,9 @@ impl Engine {
         }
         if let Some(popup) = self.popup.as_mut() {
             popup.cancel_close();
+            if clicked {
+                popup.raise();
+            }
             return;
         }
         let anchor = stacks::hover_anchor(visible, pointer.0);
@@ -1849,7 +1852,7 @@ fn stack_pointer_bar(bar: Rect, screen: Rect, point: (i32, i32), clicked: bool) 
         }
         return None;
     }
-    if !clicked || !folder_extract_drop_zone(bar, screen, point) {
+    if !clicked || !stack_clicked_edge_with_lift(bar, screen, point) {
         return None;
     }
     if bar.width() >= bar.height() {
@@ -1879,6 +1882,33 @@ fn stack_pointer_bar(bar: Rect, screen: Rect, point: (i32, i32), clicked: bool) 
             bottom: bar.bottom.min(screen.bottom),
         })
     }
+}
+
+/// A real folder click may land just above a parked auto-hide bar when the icon grows on hover.
+/// Extraction keeps its stricter edge zone; only this click path gets twelve extra pixels.
+fn stack_clicked_edge_with_lift(bar: Rect, screen: Rect, point: (i32, i32)) -> bool {
+    if !screen.contains(point.0, point.1) {
+        return false;
+    }
+    if folder_extract_drop_zone(bar, screen, point) {
+        return true;
+    }
+    let lifted = if bar.width() >= bar.height() {
+        let depth = bar.height().clamp(24, 72);
+        if bar.top >= screen.bottom - depth {
+            (point.0, point.1.saturating_add(12).min(screen.bottom - 1))
+        } else {
+            (point.0, point.1.saturating_sub(12).max(screen.top))
+        }
+    } else {
+        let depth = bar.width().clamp(24, 72);
+        if bar.left >= screen.right - depth {
+            (point.0.saturating_add(12).min(screen.right - 1), point.1)
+        } else {
+            (point.0.saturating_sub(12).max(screen.left), point.1)
+        }
+    };
+    folder_extract_drop_zone(bar, screen, lifted)
 }
 
 fn empty_folder_text(s: &Settings) -> &'static str {
@@ -2144,6 +2174,9 @@ mod tests {
                 bottom: 1080,
             })
         );
+        assert_eq!(stack_pointer_bar(hidden, screen, (960, 1026), false), None);
+        assert!(stack_pointer_bar(hidden, screen, (960, 1026), true).is_some());
+        assert_eq!(stack_pointer_bar(hidden, screen, (960, 1019), true), None);
         assert_eq!(stack_pointer_bar(hidden, screen, (960, 1000), true), None);
         assert_eq!(stack_pointer_bar(hidden, screen, (2000, 1079), true), None);
 

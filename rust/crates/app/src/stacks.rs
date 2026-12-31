@@ -1489,6 +1489,11 @@ impl Popup {
         });
     }
 
+    /// Reassert the folder's topmost position after Explorer opens a late thumbnail above it.
+    pub fn raise(&mut self) {
+        self.redraw();
+    }
+
     pub fn owner(&self) -> Owner {
         self.view.owner
     }
