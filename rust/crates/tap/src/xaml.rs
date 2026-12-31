@@ -442,6 +442,9 @@ struct PinnedUi {
 struct BadgeLook {
     icon_revision: u64,
     holm: bool,
+    accent_state: u32,
+    accent_color: u32,
+    system_light: bool,
 }
 
 impl Pinned {
@@ -1855,7 +1858,7 @@ fn apply_pinned(item: &Arc<Pinned>) {
     let Ok(mut ui) = item.ui.try_lock() else {
         return;
     };
-    let (config, holm, groups, icons, icon_revision, hovered, siblings) = {
+    let (config, holm, system_light, groups, icons, icon_revision, hovered, siblings) = {
         let state = lock(&STATE);
         let config = state.config(item.root);
         let holm = state.dock_shape == 1;
@@ -1881,6 +1884,7 @@ fn apply_pinned(item: &Arc<Pinned>) {
         (
             config,
             holm,
+            state.start_logo_mode & 2 != 0,
             groups,
             state.stack_icons.clone(),
             state.stack_icon_revision,
@@ -1926,6 +1930,9 @@ fn apply_pinned(item: &Arc<Pinned>) {
         BadgeLook {
             icon_revision,
             holm,
+            accent_state: config.accent_state,
+            accent_color: config.accent_color,
+            system_light,
         },
     );
     item.folder_hover_active.store(
@@ -2068,7 +2075,19 @@ fn update_badge(
                 };
                 ui.image_revision = Some(look.icon_revision);
             }
-            stacks::paint_folder(&badge, color, glyphs, count, ui.image_mask, look.holm)
+            stacks::paint_folder(
+                &badge,
+                color,
+                glyphs,
+                count,
+                ui.image_mask,
+                stacks::FolderLook {
+                    holm: look.holm,
+                    accent_state: look.accent_state,
+                    accent_color: look.accent_color,
+                    system_light: look.system_light,
+                },
+            )
         }
         Some(anchor) => stacks::paint_count(&badge, anchor.size),
         None => Ok(()),
@@ -2755,8 +2774,16 @@ pub(crate) fn on_message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> 
             if w > 3 {
                 return Some(0);
             }
-            lock(&STATE).start_logo_mode = w as u32;
+            let light_changed = {
+                let mut state = lock(&STATE);
+                let changed = (state.start_logo_mode ^ w as u32) & 2 != 0;
+                state.start_logo_mode = w as u32;
+                changed
+            };
             refresh_start_logos();
+            if light_changed {
+                refresh_pinned();
+            }
             Some(1)
         }
         proto::MSG_SEARCH => {
@@ -4689,6 +4716,7 @@ mod start_logo_tests {
             ..Config::default()
         };
         assert_eq!(start_logo_color(config, 1, 0), None);
+        assert_eq!(start_logo_color(config, 1, 2), None);
         assert_eq!(start_logo_color(config, 1, 1), Some(0xFFFF_FFFF));
     }
 

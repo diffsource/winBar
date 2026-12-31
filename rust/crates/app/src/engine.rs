@@ -676,14 +676,12 @@ impl Engine {
                 self.sent.hover = Some(s.hover_animation);
             }
             if !legacy {
-                let logo_mode = if s.match_start_logo {
-                    let light = *self
-                        .start_logo_light
-                        .get_or_insert_with(win::system_uses_light_theme);
-                    1 | (u32::from(light) << 1)
-                } else {
-                    0
-                };
+                // Bit 0 enables the replacement glyph. Bit 1 also carries Windows' current
+                // light mode to closed app folders, even when the native Start glyph stays on.
+                let light = *self
+                    .start_logo_light
+                    .get_or_insert_with(win::system_uses_light_theme);
+                let logo_mode = u32::from(s.match_start_logo) | (u32::from(light) << 1);
                 if self.sent.start_logo != Some(logo_mode) {
                     post(tap, proto::MSG_START_LOGO, logo_mode as usize, 0);
                     self.sent.start_logo = Some(logo_mode);

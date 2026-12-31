@@ -185,8 +185,128 @@ fn corners(radius: f64) -> CornerRadius {
     }
 }
 
+/// Effective taskbar treatment received from winBar for this monitor. The group color is
+/// independent: users can keep a folder pigment while switching the surrounding theme.
+#[derive(Clone, Copy)]
+pub(crate) struct FolderLook {
+    pub(crate) holm: bool,
+    pub(crate) accent_state: u32,
+    /// ABGR, like the Explorer accent snapshot.
+    pub(crate) accent_color: u32,
+    /// Windows system light mode for default and clear styles without a reliable tint.
+    pub(crate) system_light: bool,
+}
+
+struct FolderTreatment {
+    surface: Color,
+    outline: Color,
+    cell: Color,
+    cell_outline: Color,
+    ink: Color,
+    outline_width: f64,
+}
+
+fn color(a: u8, rgb: (u8, u8, u8)) -> Color {
+    Color {
+        a,
+        r: rgb.0,
+        g: rgb.1,
+        b: rgb.2,
+    }
+}
+
+fn mixed(a: (u8, u8, u8), b: (u8, u8, u8), weight: u16) -> (u8, u8, u8) {
+    let channel = |a: u8, b: u8| {
+        ((u16::from(a) * (255 - weight) + u16::from(b) * weight + 127) / 255) as u8
+    };
+    (channel(a.0, b.0), channel(a.1, b.1), channel(a.2, b.2))
+}
+
+fn is_light(rgb: (u8, u8, u8)) -> bool {
+    u32::from(rgb.0) * 2126 + u32::from(rgb.1) * 7152 + u32::from(rgb.2) * 722 > 1_430_000
+}
+
+fn folder_treatment(folder_color: u32, look: FolderLook) -> FolderTreatment {
+    let folder = (
+        (folder_color >> 16) as u8,
+        (folder_color >> 8) as u8,
+        folder_color as u8,
+    );
+    if look.holm {
+        // The black dock already defines the silhouette. One quiet inset is enough here.
+        return FolderTreatment {
+            surface: color(255, mixed((24, 24, 26), folder, 24)),
+            outline: color(0, (0, 0, 0)),
+            cell: color(255, mixed((43, 43, 46), folder, 10)),
+            cell_outline: color(0, (0, 0, 0)),
+            ink: color(255, (255, 255, 255)),
+            outline_width: 0.0,
+        };
+    }
+
+    let has_tint = (2..=4).contains(&look.accent_state) && look.accent_color >> 24 != 0;
+    let tint = if has_tint {
+        (
+            look.accent_color as u8,
+            (look.accent_color >> 8) as u8,
+            (look.accent_color >> 16) as u8,
+        )
+    } else {
+        (0, 0, 0)
+    };
+    let light = if has_tint {
+        is_light(tint)
+    } else {
+        look.system_light
+    };
+    let base = if !has_tint && light {
+        (233, 238, 244) // The open popup's light fallback, #E9EEF4.
+    } else if !has_tint {
+        (32, 35, 42) // The open popup's dark fallback, #20232A.
+    } else if light {
+        (234, 239, 246)
+    } else {
+        (24, 32, 43)
+    };
+    let tinted = if has_tint {
+        mixed(base, tint, if light { 40 } else { 70 })
+    } else {
+        base
+    };
+    let surface = mixed(tinted, folder, 38);
+    let alpha = match (look.accent_state, has_tint) {
+        (3, _) => 235, // Blur keeps the backdrop soft without washing out fallback glyphs.
+        (4, _) | (2, false) => 225, // Acrylic and clear are lighter glass treatments.
+        _ => 250, // Solid tint and the default taskbar read as a single quiet surface.
+    };
+    FolderTreatment {
+        surface: color(alpha, surface),
+        outline: if light {
+            color(42, (32, 48, 69))
+        } else {
+            color(52, (255, 255, 255))
+        },
+        cell: if light {
+            color(175, (255, 255, 255))
+        } else {
+            color(48, (255, 255, 255))
+        },
+        cell_outline: if light {
+            color(26, (32, 48, 69))
+        } else {
+            color(32, (255, 255, 255))
+        },
+        ink: if light {
+            color(255, (24, 36, 52))
+        } else {
+            color(255, (255, 255, 255))
+        },
+        outline_width: 1.0,
+    }
+}
+
 /// Badge for a stack anchor, added to its `IconPanel` grid. A positional stack gets a small count
-/// in the corner. An identity stack gets a translucent tile with four small app marks inside a
+/// in the corner. An identity stack gets a themed tile with four small app marks inside a
 /// transparent hit area over the whole button: if the pointer reaches TaskListButton itself,
 /// Explorer opens its thumbnail preview or the anchor app.
 pub(crate) fn build_badge(identity: bool) -> Result<Border> {
@@ -359,66 +479,41 @@ pub(crate) fn paint_count(badge: &Border, size: u32) -> Result<()> {
 /// transparent atlas above the cells; transparent icon pixels do not reveal a duplicate letter.
 pub(crate) fn paint_folder(
     hit: &Border,
-    color: u32,
+    folder_color: u32,
     glyphs: [u16; 4],
     size: u32,
     icon_mask: u8,
-    holm: bool,
+    look: FolderLook,
 ) -> Result<()> {
-    let tint = Color {
-        a: 255,
-        r: (color >> 16) as u8,
-        g: (color >> 8) as u8,
-        b: color as u8,
-    };
+    let treatment = folder_treatment(folder_color, look);
     let folder = hit.Child()?.cast::<Border>()?;
-    let light =
-        f64::from(tint.r) * 0.2126 + f64::from(tint.g) * 0.7152 + f64::from(tint.b) * 0.0722
-            > 143.0;
-    // Holm's tile reads as a quiet black inset with real mini-icons. The chosen folder color
-    // only shifts its base slightly; no outline is added around the icon artwork.
-    let neutral = if holm {
-        (25, 25, 27)
-    } else if light {
-        (226, 233, 243)
-    } else {
-        (30, 39, 54)
-    };
-    let weight = if holm { 7 } else { 3 };
-    let mix = |channel: u8, neutral: u8| {
-        ((u16::from(channel) + u16::from(neutral) * weight) / (weight + 1)) as u8
-    };
-    folder.SetBackground(&brush(
-        if holm { 255 } else { 248 },
-        mix(tint.r, neutral.0),
-        mix(tint.g, neutral.1),
-        mix(tint.b, neutral.2),
-    )?)?;
+    let surface = treatment.surface;
+    folder.SetBackground(&brush(surface.a, surface.r, surface.g, surface.b)?)?;
+    let outline = treatment.outline;
+    folder.SetBorderBrush(&brush(outline.a, outline.r, outline.g, outline.b)?)?;
     folder.SetBorderThickness(Thickness {
-        left: if holm { 0.0 } else { 1.0 },
-        top: if holm { 0.0 } else { 1.0 },
-        right: if holm { 0.0 } else { 1.0 },
-        bottom: if holm { 0.0 } else { 1.0 },
+        left: treatment.outline_width,
+        top: treatment.outline_width,
+        right: treatment.outline_width,
+        bottom: treatment.outline_width,
     })?;
-    let foreground = if light && !holm {
-        brush(255, 25, 39, 57)?
-    } else {
-        brush(255, 255, 255, 255)?
-    };
+    let ink = treatment.ink;
+    let foreground = brush(ink.a, ink.r, ink.g, ink.b)?;
+    let plate = treatment.cell;
+    let plate_brush = brush(plate.a, plate.r, plate.g, plate.b)?;
+    let edge = treatment.cell_outline;
+    let edge_brush = brush(edge.a, edge.r, edge.g, edge.b)?;
+    let cell_edge = if look.holm { 0.0 } else { 0.5 };
     let cells = folder.Child()?.cast::<Panel>()?.Children()?;
     for (index, glyph) in (0u32..).zip(glyphs) {
         let cell = cells.GetAt(index)?.cast::<Border>()?;
-        cell.SetBackground(&brush(
-            if holm { 255 } else { 82 },
-            if holm { 44 } else { 255 },
-            if holm { 44 } else { 255 },
-            if holm { 46 } else { 255 },
-        )?)?;
+        cell.SetBackground(&plate_brush)?;
+        cell.SetBorderBrush(&edge_brush)?;
         cell.SetBorderThickness(Thickness {
-            left: if holm { 0.0 } else { 0.5 },
-            top: if holm { 0.0 } else { 0.5 },
-            right: if holm { 0.0 } else { 0.5 },
-            bottom: if holm { 0.0 } else { 0.5 },
+            left: cell_edge,
+            top: cell_edge,
+            right: cell_edge,
+            bottom: cell_edge,
         })?;
         let letter = cell.Child()?.cast::<TextBlock>()?;
         let text = if glyph == 0 {
@@ -565,5 +660,127 @@ mod tests {
         assert!(!icons_match_groups(&groups, &icons));
         groups[0].ids.clear();
         assert!(!icons_match_groups(&groups, &icons));
+    }
+
+    fn over(foreground: Color, background: Color) -> Color {
+        let alpha = u32::from(foreground.a);
+        let mix = |front: u8, back: u8| {
+            ((u32::from(front) * alpha + u32::from(back) * (255 - alpha) + 127) / 255) as u8
+        };
+        Color {
+            a: 255,
+            r: mix(foreground.r, background.r),
+            g: mix(foreground.g, background.g),
+            b: mix(foreground.b, background.b),
+        }
+    }
+
+    fn contrast(a: Color, b: Color) -> f64 {
+        let luminance = |color: Color| {
+            let linear = |channel: u8| {
+                let value = f64::from(channel) / 255.0;
+                if value <= 0.04045 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            linear(color.r) * 0.2126 + linear(color.g) * 0.7152 + linear(color.b) * 0.0722
+        };
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn folder_fallback_glyphs_remain_readable_over_light_and_dark_windows() {
+        let looks = [
+            FolderLook {
+                holm: true,
+                accent_state: 0,
+                accent_color: 0,
+                system_light: false,
+            },
+            FolderLook {
+                holm: false,
+                accent_state: 0,
+                accent_color: 0,
+                system_light: true,
+            },
+            FolderLook {
+                holm: false,
+                accent_state: 0,
+                accent_color: 0,
+                system_light: false,
+            },
+            FolderLook {
+                holm: false,
+                accent_state: 2,
+                accent_color: 0,
+                system_light: true,
+            },
+            FolderLook {
+                holm: false,
+                accent_state: 2,
+                accent_color: 0xFFF2_F4F8,
+                system_light: false,
+            },
+            FolderLook {
+                holm: false,
+                accent_state: 3,
+                accent_color: 0xFF18_1410,
+                system_light: false,
+            },
+            FolderLook {
+                holm: false,
+                accent_state: 4,
+                accent_color: 0xFF18_1410,
+                system_light: false,
+            },
+        ];
+        // A vivid custom folder color must not decide whether initials use light or dark ink.
+        for look in looks {
+            let treatment = folder_treatment(0xE70F65, look);
+            for backdrop in [color(255, (0, 0, 0)), color(255, (255, 255, 255))] {
+                let surface = over(treatment.surface, backdrop);
+                let cell = over(treatment.cell, surface);
+                assert!(contrast(treatment.ink, cell) >= 4.5);
+            }
+        }
+    }
+
+    #[test]
+    fn folder_finish_follows_holm_blur_and_acrylic_without_changing_geometry() {
+        let base = FolderLook {
+            holm: false,
+            accent_state: 2,
+            accent_color: 0xFF18_1410,
+            system_light: false,
+        };
+        let opaque = folder_treatment(0x0A84FF, base);
+        let blur = folder_treatment(
+            0x0A84FF,
+            FolderLook {
+                accent_state: 3,
+                ..base
+            },
+        );
+        let acrylic = folder_treatment(
+            0x0A84FF,
+            FolderLook {
+                accent_state: 4,
+                ..base
+            },
+        );
+        let holm = folder_treatment(
+            0x0A84FF,
+            FolderLook {
+                holm: true,
+                ..base
+            },
+        );
+        assert!(opaque.surface.a > blur.surface.a && blur.surface.a > acrylic.surface.a);
+        assert_eq!(holm.surface.a, 255);
+        assert_eq!(holm.outline_width, 0.0);
+        assert!(holm.surface.r < 60 && holm.surface.g < 60 && holm.surface.b < 60);
     }
 }
