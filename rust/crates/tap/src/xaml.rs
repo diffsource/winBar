@@ -1935,18 +1935,19 @@ fn apply_pinned(item: &Arc<Pinned>) {
             system_light,
         },
     );
-    item.folder_hover_active.store(
-        stack.is_some_and(|s| s.identity && s.anchor)
-            && ui.folder_tile
-            && ui
-                .badge
-                .as_ref()
-                .and_then(UiWeak::get)
-                .and_then(|badge| badge.cast::<UIElement>().ok())
-                .and_then(|badge| badge.Visibility().ok())
-                .is_some_and(|visibility| visibility == VISIBLE),
-        Ordering::Relaxed,
-    );
+    let folder_visible = stack.is_some_and(|s| s.identity && s.anchor)
+        && ui.folder_tile
+        && ui
+            .badge
+            .as_ref()
+            .and_then(UiWeak::get)
+            .and_then(|badge| badge.cast::<UIElement>().ok())
+            .and_then(|badge| badge.Visibility().ok())
+            .is_some_and(|visibility| visibility == VISIBLE);
+    item.folder_hover_active.store(folder_visible, Ordering::Relaxed);
+    if !folder_visible {
+        item.tile_pressed.store(false, Ordering::Relaxed);
+    }
     // By the button's real visibility, as C++: Explorer may collapse a button itself (then it is not
     // ours to show) or show one we hid (then it is collapsed again).
     let visible = button
