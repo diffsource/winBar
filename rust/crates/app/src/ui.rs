@@ -1286,7 +1286,7 @@ impl Ui {
                 let column = self.px(300).min(width / 2);
                 match row.shape {
                     Shape::Preview(dock_shape) => {
-                        let h = self.px(84);
+                        let h = self.px(64);
                         previews.push((margin, y, width, h, dock_shape));
                         y += h + self.px(10);
                     }
