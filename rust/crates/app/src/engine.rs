@@ -1281,7 +1281,8 @@ impl Engine {
             .iter()
             .filter(|b| b.handle == bar)
             .find_map(|b| {
-                stack_pointer_bar(b.bounds, b.screen.bounds, pointer, clicked).map(|visible| (b, visible))
+                stack_pointer_bar(b.bounds, b.screen.bounds, pointer, clicked)
+                    .map(|visible| (b, visible))
             })
             .or_else(|| {
                 bars.iter().find_map(|b| {
