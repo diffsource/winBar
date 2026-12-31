@@ -23,10 +23,10 @@ use crate::bindings::Windows::UI::Xaml::{
     VisualStateGroup, VisualStateManager,
 };
 use crate::bindings::Windows::Win32::{
-    FindWindowExW, FindWindowW, GetClassNameW, GetCursorPos, GetTickCount64, GetWindowRect, HWND,
-    IXamlDiagnostics, InstanceHandle, IsWindow, LPARAM, LRESULT, MONITOR_DEFAULTTONEAREST,
-    MONITOR_DEFAULTTONULL, MonitorFromPoint, MonitorFromWindow, POINT, PostMessageW, PtInRect,
-    RECT, VisualElement, WPARAM,
+    FindWindowExW, FindWindowW, GetClassNameW, GetCursorPos, GetSystemMetrics, GetTickCount64,
+    GetWindowRect, HWND, IXamlDiagnostics, InstanceHandle, IsWindow, LPARAM, LRESULT,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MonitorFromPoint, MonitorFromWindow, POINT,
+    PostMessageW, PtInRect, RECT, SM_SWAPBUTTON, VisualElement, WPARAM,
 };
 use crate::motion::{self, Motion};
 use crate::stacks::{self, Stack};
@@ -416,6 +416,8 @@ struct Pinned {
     last_stack_move_ms: AtomicU64,
     /// Only a primary press on the tile itself may open its folder on release.
     tile_pressed: AtomicBool,
+    /// Screen point captured with that press. UI Automation bounds can lag a moving taskbar.
+    folder_press_point: AtomicU64,
     /// Updated with the tile on its XAML thread; lets pointer moves suppress Explorer's preview
     /// without locking STATE or querying XAML for every mouse sample.
     folder_hover_active: AtomicBool,
@@ -1920,7 +1922,7 @@ fn apply_pinned(item: &Arc<Pinned>) {
     let on_demand = config.hide_pinned && pinned_only && pinned_before >= config.keep_pinned;
     let should_hide = stacks::should_hide(on_demand, pinned_only, stack, expanded);
     // The badge is part of the native icon panel, so it needs no separate window or timer.
-    let updated = update_badge(
+    let _ = update_badge(
         item,
         &mut ui,
         stack,
@@ -1935,13 +1937,20 @@ fn apply_pinned(item: &Arc<Pinned>) {
             system_light,
         },
     );
-    item.folder_hover_active.store(
-        updated.is_ok()
-            && stack.is_some_and(|s| s.identity && s.anchor)
-            && ui.folder_tile
-            && ui.badge.as_ref().and_then(UiWeak::get).is_some(),
-        Ordering::Relaxed,
-    );
+    let folder_visible = stack.is_some_and(|s| s.identity && s.anchor)
+        && ui.folder_tile
+        && ui
+            .badge
+            .as_ref()
+            .and_then(UiWeak::get)
+            .and_then(|badge| badge.cast::<UIElement>().ok())
+            .and_then(|badge| badge.Visibility().ok())
+            .is_some_and(|visibility| visibility == VISIBLE);
+    item.folder_hover_active
+        .store(folder_visible, Ordering::Relaxed);
+    if !folder_visible {
+        item.tile_pressed.store(false, Ordering::Relaxed);
+    }
     // By the button's real visibility, as C++: Explorer may collapse a button itself (then it is not
     // ours to show) or show one we hid (then it is collapsed again).
     let visible = button
@@ -2043,10 +2052,12 @@ fn update_badge(
         && let Ok(panel) = panel.cast::<Panel>()
     {
         let created = stacks::build_badge(anchor.identity)?;
+        panel.Children()?.Append(&created.cast::<UIElement>()?)?;
+        // Subscribe after attaching the tile to the live taskbar XAML tree. Some Explorer builds
+        // do not deliver routed input to handlers attached while the element is still detached.
         if anchor.identity {
             watch_folder_tile(&created.cast()?, item);
         }
-        panel.Children()?.Append(&created.cast::<UIElement>()?)?;
         ui.badge = UiWeak::new(&created);
         ui.folder_tile = anchor.identity;
         ui.image_revision = None;
@@ -2579,6 +2590,7 @@ fn track_pinned(diag: &IXamlDiagnostics, handle: InstanceHandle) {
                 stack: AtomicI32::new(-1),
                 last_stack_move_ms: AtomicU64::new(0),
                 tile_pressed: AtomicBool::new(false),
+                folder_press_point: AtomicU64::new(0),
                 folder_hover_active: AtomicBool::new(false),
                 ui: Mutex::new(PinnedUi::default()),
                 motion: Mutex::new(Motion::default()),
@@ -2681,11 +2693,36 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
         leave.post(false, false);
     }
     for item in removed {
-        if item.ui.try_lock().is_ok_and(|ui| ui.hidden_by_us)
-            && let Some(button) = item.button.get()
-        {
-            let _ = set_visibility(&button, VISIBLE);
-        }
+        item.folder_hover_active.store(false, Ordering::Relaxed);
+        item.tile_pressed.store(false, Ordering::Relaxed);
+        let queue = item.queue.clone();
+        enqueue(&queue, move || {
+            let Ok(mut ui) = item.ui.try_lock() else {
+                return;
+            };
+            if ui.hidden_by_us
+                && let Some(button) = item.button.get()
+            {
+                let _ = set_visibility(&button, VISIBLE);
+            }
+            ui.hidden_by_us = false;
+            // Explorer may recycle IconPanel while the old tile is still in its child collection.
+            // Remove exactly our children before their Weak<Pinned> handlers become stale.
+            let badge = ui.badge.take().and_then(|badge| badge.get());
+            let cue = ui.drop_cue.take().and_then(|cue| cue.get());
+            if let Some(panel) = item
+                .panel
+                .get()
+                .and_then(|panel| panel.cast::<Panel>().ok())
+            {
+                if let Some(badge) = badge.as_ref() {
+                    remove_pinned_child(&panel, badge);
+                }
+                if let Some(cue) = cue.as_ref() {
+                    remove_pinned_child(&panel, cue);
+                }
+            }
+        });
     }
     for item in removed_items {
         let queue = item.queue.clone();
@@ -2712,6 +2749,19 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
         refresh(Some(root));
     }
     refresh_holm_backgrounds();
+}
+
+fn remove_pinned_child(panel: &Panel, child: &Border) {
+    let Ok(children) = panel.Children() else {
+        return;
+    };
+    let Ok(element) = child.cast::<UIElement>() else {
+        return;
+    };
+    let mut index = 0;
+    if children.IndexOf(&element, &mut index).unwrap_or(false) {
+        let _ = children.RemoveAt(index);
+    }
 }
 
 /// Handles a message to the control window. `None` passes it to `DefWindowProcW`.
@@ -3073,22 +3123,47 @@ fn watch_drag_root(button: &UIElement, root: usize) {
 fn finish_drag_from_root(root: usize) {
     let item = {
         let state = lock(&STATE);
-        let Some(drag) = state.drag.as_ref().filter(|drag| drag.root == root) else {
-            return;
-        };
         state
             .pinned
             .iter()
-            .find(|item| item.root == root && proto::same_id(&item.app_id, &drag.source))
-            .or_else(|| state.pinned.iter().find(|item| item.root == root))
+            .find(|item| item.root == root && item.tile_pressed.load(Ordering::Relaxed))
+            .or_else(|| {
+                let drag = state.drag.as_ref().filter(|drag| drag.root == root)?;
+                state
+                    .pinned
+                    .iter()
+                    .find(|item| item.root == root && proto::same_id(&item.app_id, &drag.source))
+                    .or_else(|| state.pinned.iter().find(|item| item.root == root))
+            })
             .cloned()
     };
     if let Some(item) = item {
-        finish_drag(&item);
+        let pressed = item.tile_pressed.swap(false, Ordering::Relaxed);
+        let dragged = finish_drag(&item);
+        // A release can be routed to the XAML root after the magnified tile moves away from
+        // the cursor. Open only if the release is still over the source button, never after a
+        // drag to a different app or a release on empty taskbar space.
+        if pressed
+            && !dragged
+            && item.owns_folder_button_hover()
+            && release_near_folder_press(&item)
+            && let Some(notice) = item.stack_hover()
+        {
+            notice.post(true, true);
+        }
     }
 }
 
-fn clear_released_drag_from_root(_: usize) {
+fn clear_released_drag_from_root(root: usize) {
+    let pressed = lock(&STATE)
+        .pinned
+        .iter()
+        .filter(|item| item.root == root && item.tile_pressed.load(Ordering::Relaxed))
+        .cloned()
+        .collect::<Vec<_>>();
+    for item in pressed {
+        item.tile_pressed.store(false, Ordering::Relaxed);
+    }
     clear_released_drag();
 }
 
@@ -3117,6 +3192,16 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
             if item.tile_pressed.load(Ordering::Relaxed) {
                 return;
             }
+            // The folder art covers IconPanel, but Explorer's task button can have a wider hit
+            // area. Treat a press on that remaining area as the same folder gesture.
+            if item.owns_folder_button_hover()
+                && stacks::primary_button_down()
+                && record_folder_press(item)
+            {
+                let _ = args.SetHandled(true);
+                begin_drag(item, true, None);
+                return;
+            }
             begin_drag(item, false, Some(args));
         },
     );
@@ -3125,8 +3210,18 @@ fn watch_pointer(button: &UIElement, item: &Arc<Pinned>) {
         UIElement::PointerReleasedEvent(),
         true,
         item,
-        |item, _| {
-            finish_drag(item);
+        |item, args| {
+            let pressed = item.tile_pressed.swap(false, Ordering::Relaxed);
+            let dragged = finish_drag(item);
+            if pressed
+                && !dragged
+                && item.owns_folder_button_hover()
+                && release_near_folder_press(item)
+                && let Some(notice) = item.stack_hover()
+            {
+                let _ = args.SetHandled(true);
+                notice.post(true, true);
+            }
         },
     );
     on_pointer(
@@ -3313,7 +3408,11 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
         item,
         |item, args| {
             let _ = args.SetHandled(true);
-            item.tile_pressed.store(false, Ordering::Relaxed);
+            // A magnify/lift animation can move the art out from under a stationary pressed
+            // pointer. Preserve the click until release; a real drag is filtered there.
+            if !primary_button_in_event(item, args) {
+                item.tile_pressed.store(false, Ordering::Relaxed);
+            }
             clear_released_drag();
             leave(item);
             if item.stack_slot().is_none() {
@@ -3330,14 +3429,16 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
         true,
         item,
         |item, args| {
-            if !stacks::primary_button_down() {
+            if !primary_button_in_event(item, args) {
                 return;
             }
             let _ = args.SetHandled(true);
             if item.stack_slot().is_none() {
                 return;
             }
-            item.tile_pressed.store(true, Ordering::Relaxed);
+            if !record_folder_press(item) {
+                return;
+            }
             begin_drag(item, true, None);
             if let Some(notice) = item.stack_hover() {
                 notice.post(false, false);
@@ -3350,7 +3451,7 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
         true,
         item,
         |item, args| {
-            if stacks::primary_button_down() {
+            if primary_button_in_event(item, args) {
                 return;
             }
             let pressed = item.tile_pressed.swap(false, Ordering::Relaxed);
@@ -3358,7 +3459,10 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
                 let _ = args.SetHandled(true);
                 return;
             }
-            if pressed && let Some(notice) = item.stack_hover() {
+            if pressed
+                && release_near_folder_press(item)
+                && let Some(notice) = item.stack_hover()
+            {
                 let _ = args.SetHandled(true);
                 notice.post(true, true);
             }
@@ -3400,6 +3504,59 @@ fn cursor() -> Option<POINT> {
     unsafe { GetCursorPos(&mut point) }
         .as_bool()
         .then_some(point)
+}
+
+fn pack_point(point: POINT) -> u64 {
+    u64::from(point.x as u32) | (u64::from(point.y as u32) << 32)
+}
+
+fn unpack_point(packed: u64) -> POINT {
+    POINT {
+        x: packed as u32 as i32,
+        y: (packed >> 32) as u32 as i32,
+    }
+}
+
+fn record_folder_press(item: &Pinned) -> bool {
+    let Some(point) = cursor() else {
+        return false;
+    };
+    item.folder_press_point
+        .store(pack_point(point), Ordering::Relaxed);
+    item.tile_pressed.store(true, Ordering::Relaxed);
+    true
+}
+
+fn release_near_folder_press(item: &Pinned) -> bool {
+    cursor().is_some_and(|point| {
+        folder_click_distance_ok(
+            unpack_point(item.folder_press_point.load(Ordering::Relaxed)),
+            point,
+        )
+    })
+}
+
+fn folder_click_distance_ok(pressed: POINT, released: POINT) -> bool {
+    drag_distance_squared(pressed, released) < 24 * 24
+}
+
+/// A routed pointer event retains the button state from when Windows produced it. The current
+/// async key state can already be up by the time Explorer dispatches a fast press or exit.
+fn primary_button_in_event(item: &Pinned, args: &PointerRoutedEventArgs) -> bool {
+    let properties = item
+        .button
+        .get()
+        .and_then(|button| args.GetCurrentPoint(&button).ok())
+        .and_then(|point| point.Properties().ok());
+    let Some(properties) = properties else {
+        return stacks::primary_button_down();
+    };
+    let pressed = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
+        properties.IsRightButtonPressed()
+    } else {
+        properties.IsLeftButtonPressed()
+    };
+    pressed.unwrap_or_else(|_| stacks::primary_button_down())
 }
 
 fn same_monitor(point: POINT, bar: isize) -> bool {
@@ -5067,6 +5224,27 @@ mod drag_tests {
             right: left + 48,
             bottom: 548,
         }
+    }
+
+    #[test]
+    fn taskbar_button_bounds_helper_rejects_far_drag_targets() {
+        let source = icon(100);
+        assert!(near_bounds(POINT { x: 120, y: 524 }, &source, 8, 8));
+        assert!(near_bounds(POINT { x: 153, y: 524 }, &source, 8, 8));
+        assert!(!near_bounds(POINT { x: 156, y: 524 }, &source, 8, 8));
+        assert!(!near_bounds(POINT { x: 120, y: 557 }, &source, 8, 8));
+    }
+
+    #[test]
+    fn folder_click_uses_press_screen_point_when_automation_bounds_lag() {
+        let pressed = POINT { x: -120, y: 1040 };
+        assert_eq!(unpack_point(pack_point(pressed)), pressed);
+        assert!(folder_click_distance_ok(pressed, POINT { x: -97, y: 1040 }));
+        assert!(!folder_click_distance_ok(
+            pressed,
+            POINT { x: -96, y: 1040 }
+        ));
+        assert!(!folder_click_distance_ok(pressed, POINT { x: 20, y: 1040 }));
     }
 
     fn drag_with_snapshot() -> Drag {

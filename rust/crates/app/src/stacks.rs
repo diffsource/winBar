@@ -11,7 +11,7 @@
 use crate::bindings::*;
 use crate::cycle::{self, AppWindow};
 use crate::gfx::{Align, Canvas, Surface};
-use crate::settings::{Settings, StackGroup, StackMember};
+use crate::settings::{AppStacks, Settings, StackGroup, StackMember};
 use crate::win::{self, Rect};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -27,6 +27,9 @@ pub const WM_STACK_ICONS: u32 = 0x8000 + 52;
 /// create an unbounded number of blocked threads in the background.
 static ACTIVE_ICON_WORKERS: AtomicUsize = AtomicUsize::new(0);
 const MAX_ICON_WORKERS: usize = 2;
+// Settings accepts at most twelve members in a valid folder. Keep startup prefetch bounded even
+// if a hand-edited settings file contains more; opening the folder can still load the rest.
+const MAX_PREFETCH_MEMBERS_PER_GROUP: usize = 12;
 
 struct WorkerPermit;
 
@@ -105,6 +108,7 @@ struct PendingIcons {
 pub struct IconCache {
     icons: HashMap<IconKey, Arc<Icon>>,
     pending: Option<PendingIcons>,
+    prefetched: Option<AppStacks>,
 }
 
 impl IconCache {
@@ -112,19 +116,53 @@ impl IconCache {
         self.icons.get(&IconKey::from(member)).cloned()
     }
 
+    /// Begin the first icon lookup when folders become available, instead of after the first
+    /// popup is already painted. A settings refresh normally does no work beyond a comparison.
+    pub fn prefetch(&mut self, stacks: &AppStacks) -> bool {
+        if self.prefetched.as_ref() == Some(stacks) {
+            return false;
+        }
+        if !stacks.enabled {
+            self.prefetched = Some(stacks.clone());
+            return true;
+        }
+        let members: Vec<StackMember> = stacks
+            .groups
+            .iter()
+            .take(4)
+            .filter(|group| group.enabled)
+            .flat_map(|group| stack_members_limited(group, MAX_PREFETCH_MEMBERS_PER_GROUP))
+            .collect();
+        self.ensure(&members);
+        // If both bounded shell workers are busy, let the next normal refresh retry.
+        if self.pending.is_some()
+            || members
+                .iter()
+                .all(|member| self.icons.contains_key(&IconKey::from(member)))
+        {
+            self.prefetched = Some(stacks.clone());
+        }
+        true
+    }
+
     fn ensure(&mut self, members: &[StackMember]) {
         // A failed COM initialization disconnects the channel without posting a message.
         // Reap it now so a later opening can retry the same folder.
         let _ = self.complete();
-        let missing: Vec<(IconKey, StackMember)> = members
-            .iter()
-            .filter_map(|member| {
-                let key = IconKey::from(member);
-                (!self.icons.contains_key(&key)).then(|| (key, member.clone()))
-            })
-            .collect();
+        let mut missing: Vec<(IconKey, StackMember)> = Vec::new();
+        for member in members {
+            let key = IconKey::from(member);
+            if !self.icons.contains_key(&key) && !missing.iter().any(|(known, _)| known == &key) {
+                missing.push((key, member.clone()));
+            }
+        }
         let keys: Vec<IconKey> = missing.iter().map(|(key, _)| key.clone()).collect();
-        if self.pending.as_ref().is_some_and(|p| p.keys == keys) {
+        // Opening one folder must not cancel an in-flight prefetch for all folders.
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| keys.iter().all(|key| p.keys.contains(key)))
+        {
             return;
         }
         if let Some(old) = self.pending.take() {
@@ -188,14 +226,44 @@ impl IconCache {
             }
         };
         self.pending = None;
-        if self.icons.len() + found.len() > 48 {
+        // Shell lookups can fail briefly while Explorer is starting. A null handle still paints
+        // the initial, but it must not prevent the next folder opening from trying again.
+        let resolved = found
+            .iter()
+            .filter(|(_, icon)| !icon.handle().is_null())
+            .count();
+        if self.icons.len() + resolved > 48 {
             self.icons.clear();
         }
         for (key, icon) in found {
-            self.icons.insert(key, icon);
+            if !icon.handle().is_null() {
+                self.icons.insert(key, icon);
+            }
         }
         true
     }
+}
+
+fn stack_members(group: &StackGroup) -> Vec<StackMember> {
+    stack_members_limited(group, usize::MAX)
+}
+
+fn stack_members_limited(group: &StackGroup, limit: usize) -> Vec<StackMember> {
+    if !group.members.is_empty() {
+        return group.members.iter().take(limit).cloned().collect();
+    }
+    group
+        .launch_paths
+        .iter()
+        .take(limit)
+        .map(|path| StackMember {
+            app_id: path.clone(),
+            name: std::path::Path::new(path)
+                .file_stem()
+                .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned()),
+            launch_path: Some(path.clone()),
+        })
+        .collect()
 }
 
 /// Folder colors, RGB.
@@ -643,12 +711,31 @@ pub fn open_app(member: &StackMember) -> bool {
 
 /// The visible windows of a member, most recently active first (Z order).
 pub fn member_windows<'a>(member: &StackMember, windows: &'a [AppWindow]) -> Vec<&'a AppWindow> {
-    member.launch_path.as_deref().map_or_else(Vec::new, |path| {
-        windows
-            .iter()
-            .filter(|w| w.path.eq_ignore_ascii_case(path))
-            .collect()
-    })
+    windows
+        .iter()
+        .filter(|window| {
+            if window
+                .app_id
+                .as_deref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(&member.app_id))
+            {
+                return true;
+            }
+            // Packaged apps can share a host EXE, so a mismatched AppId cannot fall back to
+            // that path. Classic apps still use their selected EXE when their process advertises
+            // a different optional identity.
+            !member.app_id.contains('!')
+                && member
+                    .launch_path
+                    .as_deref()
+                    .is_some_and(|path| window.path.eq_ignore_ascii_case(path))
+        })
+        .collect()
+}
+
+/// Classic apps with a selected EXE path need no extra process identity lookup.
+pub fn needs_identity_scan(member: &StackMember) -> bool {
+    member.launch_path.is_none() || member.app_id.contains('!')
 }
 
 /// Opens a folder of the shelf.
@@ -808,8 +895,9 @@ const CLOSE_BUTTON: (f32, f32, f32, f32) = (431.0, 20.0, 28.0, 28.0);
 const STACK_SEARCH: (f32, f32, f32, f32) = (18.0, 56.0, 368.0, 34.0);
 const STACK_GRID_Y: f32 = 101.0;
 const STACK_ROW_HEIGHT: f32 = 90.0;
-const HOLM_SEARCH: (f32, f32, f32, f32) = (16.0, 52.0, 288.0, 34.0);
-const HOLM_ROW_HEIGHT: f32 = 56.0;
+const HOLM_SEARCH: (f32, f32, f32, f32) = (18.0, 55.0, 196.0, 34.0);
+const HOLM_GRID_Y: f32 = 101.0;
+const HOLM_ROW_HEIGHT: f32 = 76.0;
 
 impl View {
     fn compact(&self) -> bool {
@@ -880,12 +968,24 @@ impl View {
                 99.0,
                 92.0,
             ),
-            Owner::Stack { .. } if self.palette.holm => (
-                16.0 + (i % 2) as f32 * 148.0,
-                if self.compact() { 48.0 } else { 98.0 } + (i / 2) as f32 * HOLM_ROW_HEIGHT,
-                140.0,
-                52.0,
-            ),
+            Owner::Stack { .. } if self.palette.holm => {
+                let width = 94.0;
+                let left = if self.compact() && self.tiles.len() <= 1 {
+                    (self.size.0 - width) / 2.0
+                } else {
+                    18.0 + (i % 2) as f32 * 102.0
+                };
+                let top = if self.compact() {
+                    if self.tiles.len() <= 2 {
+                        39.0
+                    } else {
+                        38.0 + (i / 2) as f32 * 77.0
+                    }
+                } else {
+                    HOLM_GRID_Y + (i / 2) as f32 * HOLM_ROW_HEIGHT
+                };
+                (left, top, width, 70.0)
+            }
             Owner::Stack { .. } if self.compact() => {
                 let width = 94.0;
                 let left = if self.tiles.len() <= 1 {
@@ -916,12 +1016,12 @@ impl View {
                 478.0,
                 (85 + n.div_ceil(4).min(self.visible_rows) * 98 + 18).max(204) as f32,
             ),
+            Owner::Stack { .. } if self.palette.holm && self.compact() => {
+                (232.0, if n <= 2 { 128.0 } else { 205.0 })
+            }
             Owner::Stack { .. } if self.palette.holm => (
-                320.0,
-                ((if self.compact() { 48.0 } else { 98.0 })
-                    + n.div_ceil(2).min(self.visible_rows) as f32 * HOLM_ROW_HEIGHT
-                    + 26.0)
-                    .max(110.0),
+                232.0,
+                HOLM_GRID_Y + n.div_ceil(2).min(self.visible_rows) as f32 * HOLM_ROW_HEIGHT + 14.0,
             ),
             Owner::Stack { .. } if self.compact() => match n {
                 0 | 1 => (180.0, 120.0),
@@ -981,7 +1081,7 @@ impl View {
             glass.mark,
         );
         let compact = self.compact();
-        let shell_radius = if compact { 20.0 } else { 22.0 };
+        let shell_radius = if compact { 28.0 } else { 24.0 };
         // A single translucent shell preserves legibility over either a light or dark window.
         c.fill_round_alpha((0.0, 0.0, w, h), shell_radius, painted, alpha as f32);
         c.outline_round_alpha(
@@ -989,26 +1089,17 @@ impl View {
             shell_radius - 0.7,
             1.0,
             p.edge,
-            if light { 0.26 } else { 0.24 },
+            if light { 0.18 } else { 0.16 },
         );
-        // The small color marker connects the open folder to its taskbar tile without turning
-        // the whole popup into a saturated card.
-        let marker = if compact {
-            (13.0, 13.0, 3.0, 14.0)
-        } else {
-            (20.0, 19.0, 3.0, 14.0)
-        };
-        c.fill_round(marker, 1.5, mark);
+        // A single small dot carries the chosen folder pigment. The title and app artwork
+        // remain the first things to read, even when the folder uses a vivid custom color.
+        c.ellipse((21.0, 22.0), 2.5, mark);
         c.text_ellipsis(
             &self.title,
-            if compact {
-                (16.0, 10.0, w - 32.0, 22.0)
-            } else {
-                (32.0, 15.0, w - 53.0, 25.0)
-            },
-            14.0,
+            (32.0, 11.0, w - 51.0, 23.0),
+            13.0,
             600,
-            if compact { Align::Center } else { Align::Left },
+            Align::Left,
             text,
         );
         if self.tiles.is_empty() {
@@ -1026,15 +1117,11 @@ impl View {
                 STACK_SEARCH,
                 17.0,
                 if light { 0xFFFFFF } else { 0xE8F4FF },
-                if light { 0.22 } else { 0.06 },
+                if light { 0.20 } else { 0.07 },
             );
-            c.outline_round_alpha(
-                STACK_SEARCH,
-                17.0,
-                1.0,
-                if self.search_focused { mark } else { p.edge },
-                if self.search_focused { 0.8 } else { 0.24 },
-            );
+            if self.search_focused {
+                c.outline_round_alpha(STACK_SEARCH, 17.0, 1.0, mark, 0.8);
+            }
             c.glyph('\u{E721}', (27.0, 63.0, 16.0, 18.0), 13.0, muted);
             c.text(
                 if self.query.is_empty() {
@@ -1146,14 +1233,20 @@ impl View {
         }
     }
 
-    /// Holm's black notch language, mirrored into a quiet, compact folder surface.
-    /// The small tail uses transparent pixels around it so it never widens the hit region.
+    /// Holm's black notch language: a small icon-first pill for a few apps, growing into a
+    /// scrollable rectangle only when a folder needs the space. The tail stays outside the hit
+    /// area, and the same tile geometry is used for painting and pointer input.
     fn paint_holm_stack(&self, c: &Canvas, pressed: Option<usize>, tail_x: f32, tail_bottom: bool) {
         let p = self.palette;
         let (w, h) = self.size;
-        let body_height = if tail_bottom { h - 10.0 } else { h };
-        c.fill_round((0.0, 0.0, w, body_height), 24.0, 0x000000);
-        if tail_bottom {
+        let compact = self.compact();
+        let body_height = if tail_bottom && !compact { h - 10.0 } else { h };
+        c.fill_round(
+            (0.0, 0.0, w, body_height),
+            if compact { 28.0 } else { 24.0 },
+            0x000000,
+        );
+        if tail_bottom && !compact {
             c.triangle(
                 [
                     (tail_x - 12.0, body_height - 1.0),
@@ -1164,11 +1257,11 @@ impl View {
             );
         }
         let folder_mark = holm_folder_mark(p.folder);
-        c.fill_round((18.0, 18.0, 3.0, 14.0), 1.5, folder_mark);
+        c.ellipse((21.0, 22.0), 2.5, folder_mark);
         c.text_ellipsis(
             &self.title,
-            (30.0, 13.0, w - 48.0, 25.0),
-            14.0,
+            (32.0, 11.0, w - 51.0, 23.0),
+            13.0,
             600,
             Align::Left,
             0xFFFFFF,
@@ -1176,26 +1269,26 @@ impl View {
         if self.tiles.is_empty() {
             c.text(
                 self.empty,
-                (18.0, 49.0, w - 36.0, 30.0),
+                (18.0, 49.0, w - 36.0, 48.0),
                 12.0,
                 400,
-                Align::Left,
+                Align::Center,
                 0xA6A6A6,
             );
         }
-        if !self.compact() {
-            c.fill_round_alpha(HOLM_SEARCH, 13.0, 0xFFFFFF, 0.08);
+        if !compact {
+            c.fill_round_alpha(HOLM_SEARCH, 17.0, 0xFFFFFF, 0.07);
             if self.search_focused {
-                c.outline_round(HOLM_SEARCH, 13.0, 1.0, 0x0A84FF);
+                c.outline_round(HOLM_SEARCH, 17.0, 1.0, 0x0A84FF);
             }
-            c.glyph('\u{E721}', (25.0, 59.0, 16.0, 18.0), 13.0, 0xA6A6A6);
+            c.glyph('\u{E721}', (27.0, 62.0, 16.0, 18.0), 13.0, 0xA6A6A6);
             c.text_ellipsis(
                 if self.query.is_empty() {
                     self.search_hint
                 } else {
                     &self.query
                 },
-                (49.0, 56.0, 246.0, 26.0),
+                (50.0, 59.0, 160.0, 27.0),
                 12.0,
                 400,
                 Align::Left,
@@ -1208,10 +1301,10 @@ impl View {
             if self.matches.is_empty() {
                 c.text(
                     self.search_empty,
-                    (18.0, 100.0, w - 36.0, 31.0),
+                    (18.0, HOLM_GRID_Y, w - 36.0, 40.0),
                     12.0,
                     400,
-                    Align::Left,
+                    Align::Center,
                     0xA6A6A6,
                 );
             }
@@ -1224,16 +1317,17 @@ impl View {
             if hovered || held {
                 c.fill_round_alpha(
                     (x, y, tw, th),
-                    12.0,
+                    15.0,
                     0xFFFFFF,
-                    if held { 0.14 } else { 0.08 },
+                    if held { 0.14 } else { 0.075 },
                 );
             }
-            let icon_area = (x + 8.0, y + 10.0, 32.0, 32.0);
-            // DrawIconEx also handles older opaque icons correctly over this solid base.
-            c.fill_round(icon_area, 8.0, 0x18181A);
+            let icon_area = (x + (tw - 40.0) / 2.0, y + 5.0, 40.0, 40.0);
+            // DrawIconEx needs an opaque base for older icons. Keep it close to the black shell
+            // so app artwork reads as the content rather than a row of decorative cards.
+            c.fill_round(icon_area, 10.0, 0x121214);
             if tile.running && self.mark == 2 {
-                c.outline_round_alpha(icon_area, 8.0, 1.0, 0x30D158, 0.9);
+                c.outline_round_alpha(icon_area, 10.0, 1.0, 0x30D158, 0.88);
             }
             let icon = tile
                 .icon
@@ -1244,40 +1338,45 @@ impl View {
                 c.text(
                     &initial.to_uppercase(),
                     icon_area,
-                    16.0,
+                    17.0,
                     600,
                     Align::Center,
                     0xFFFFFF,
                 );
             } else {
-                c.icon(icon, (x + 10.0, y + 12.0), 28.0);
+                c.icon(icon, (icon_area.0 + 2.0, icon_area.1 + 2.0), 36.0);
             }
             c.text_ellipsis(
                 &tile.label,
-                (x + 48.0, y + 11.0, tw - 61.0, 30.0),
-                12.0,
+                (x + 4.0, y + 49.0, tw - 8.0, 17.0),
+                11.5,
                 if hovered { 600 } else { 500 },
-                Align::Left,
+                Align::Center,
                 0xFFFFFF,
             );
             if tile.running {
                 match self.mark {
-                    0 => c.ellipse((x + tw - 10.0, y + 17.0), 2.5, 0x30D158),
-                    1 => c.fill_round((x + tw - 20.0, y + 15.0, 10.0, 3.0), 1.5, 0x30D158),
+                    0 => c.ellipse((x + tw - 14.0, y + 10.0), 2.5, 0x30D158),
+                    1 => c.fill_round((x + tw - 23.0, y + 8.5, 10.0, 3.0), 1.5, 0x30D158),
                     _ => {}
                 }
             }
-            if tile.recent {
-                c.fill_round((x + 48.0, y + 40.0, 14.0, 2.0), 1.0, 0xA6A6A6);
+            if tile.recent && !compact {
+                c.fill_round((x + (tw - 12.0) / 2.0, y + 67.0, 12.0, 1.5), 0.75, 0x77777B);
             }
         }
-        if !self.compact() && self.matches.len() > self.visible_rows * 2 {
+        if !compact && self.matches.len() > self.visible_rows * 2 {
             let rows = self.matches.len().div_ceil(2);
             let track = self.visible_rows as f32 * HOLM_ROW_HEIGHT;
             let handle = track * (self.visible_rows as f32 / rows as f32);
             let offset =
                 (track - handle) * (self.scroll_row as f32 / (rows - self.visible_rows) as f32);
-            c.fill_round_alpha((w - 7.0, 98.0 + offset, 2.5, handle), 1.25, 0xFFFFFF, 0.40);
+            c.fill_round_alpha(
+                (w - 7.0, HOLM_GRID_Y + offset, 2.5, handle),
+                1.25,
+                0xFFFFFF,
+                0.40,
+            );
         }
     }
 
@@ -1458,6 +1557,11 @@ impl Popup {
         });
     }
 
+    /// Reassert the folder's topmost position after Explorer opens a late thumbnail above it.
+    pub fn raise(&mut self) {
+        self.redraw();
+    }
+
     pub fn owner(&self) -> Owner {
         self.view.owner
     }
@@ -1507,25 +1611,13 @@ impl Popup {
         // even if its posted message has not been dispatched yet.
         let _ = icons.complete();
         // Legacy positional groups have no members: show their launch files instead.
-        let members: Vec<StackMember> = if group.members.is_empty() {
-            group
-                .launch_paths
-                .iter()
-                .map(|path| StackMember {
-                    app_id: path.clone(),
-                    name: std::path::Path::new(path)
-                        .file_stem()
-                        .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned()),
-                    launch_path: Some(path.clone()),
-                })
-                .collect()
-        } else {
-            group.members.clone()
-        };
-        let windows = if members.iter().any(|m| m.launch_path.is_some()) {
-            cycle::app_windows()
-        } else {
+        let members = stack_members(group);
+        let windows = if members.is_empty() {
             Vec::new()
+        } else if members.iter().any(needs_identity_scan) {
+            cycle::app_windows_with_ids()
+        } else {
+            cycle::app_windows()
         };
         let mut entries: Vec<(StackMember, bool)> = members
             .into_iter()
@@ -1583,7 +1675,7 @@ impl Popup {
             search_empty,
             search_focused: false,
             scroll_row: 0,
-            visible_rows: if colors.holm { 4 } else { 3 },
+            visible_rows: 3,
             palette: colors,
             glass: (!colors.holm).then(|| Glass::for_style(colors, look.style)),
             mark: group.running_mark,
@@ -2267,6 +2359,114 @@ mod tests {
     use super::*;
 
     #[test]
+    fn packaged_members_match_exact_running_app_id_without_a_launch_path() {
+        let notepad = StackMember {
+            app_id: "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App".into(),
+            name: "Notepad".into(),
+            launch_path: None,
+        };
+        let app = |app_id: Option<&str>, path: &str| AppWindow {
+            handle: core::ptr::null_mut(),
+            path: path.into(),
+            title: "Window".into(),
+            app_id: app_id.map(str::to_string),
+        };
+        let windows = [
+            app(
+                Some("microsoft.windowsnotepad_8WEKYB3D8BBWE!app"),
+                r"C:\WindowsApps\Notepad.exe",
+            ),
+            app(Some("Other.Package!App"), r"C:\WindowsApps\Notepad.exe"),
+            app(None, r"C:\WindowsApps\Notepad.exe"),
+            app(None, r"C:\Apps\plain.exe"),
+            app(Some("Optional.Desktop.Identity"), r"C:\Apps\plain.exe"),
+        ];
+        assert_eq!(member_windows(&notepad, &windows).len(), 1);
+        assert!(needs_identity_scan(&notepad));
+        let plain = StackMember {
+            app_id: "Plain.App".into(),
+            name: "Plain".into(),
+            launch_path: Some(r"C:\Apps\plain.exe".into()),
+        };
+        assert_eq!(member_windows(&plain, &windows).len(), 2);
+        assert!(!needs_identity_scan(&plain));
+        let wrong_package = StackMember {
+            app_id: "Other.Package!App".into(),
+            name: "Other".into(),
+            launch_path: Some(r"C:\WindowsApps\Notepad.exe".into()),
+        };
+        assert_eq!(member_windows(&wrong_package, &windows).len(), 1);
+        assert!(needs_identity_scan(&wrong_package));
+    }
+
+    #[test]
+    fn holm_icon_grid_keeps_each_app_inside_the_pill_and_clickable_after_scroll() {
+        for count in [1, 2, 4, 5, 8] {
+            let tiles: Vec<Tile> = (0..count)
+                .map(|index| Tile {
+                    target: Target::App(StackMember {
+                        app_id: format!("app-{index}"),
+                        name: format!("App {index}"),
+                        launch_path: None,
+                    }),
+                    label: format!("App {index}"),
+                    icon: None,
+                    running: false,
+                    recent: false,
+                })
+                .collect();
+            let mut view = View {
+                owner: Owner::Stack {
+                    bar: 0,
+                    slot: 0,
+                    keyboard: false,
+                },
+                title: "Folder".into(),
+                subtitle: "",
+                empty: "Empty",
+                matches: (0..count).collect(),
+                tiles,
+                query: String::new(),
+                input: Vec::new(),
+                search_hint: "Search",
+                search_empty: "No matches",
+                search_focused: false,
+                scroll_row: 0,
+                visible_rows: 3,
+                palette: Palette {
+                    surface: 0,
+                    folder: 0x0A84FF,
+                    text: 0xFFFFFF,
+                    muted: 0xA6A6A6,
+                    edge: 0,
+                    holm: true,
+                },
+                glass: None,
+                mark: 0,
+                hover: None,
+                size: (0.0, 0.0),
+            };
+            view.measure();
+            let check = |view: &View| {
+                for (position, index) in view.visible() {
+                    let (x, y, width, height) = view.tile_rect(position);
+                    assert!(x >= 0.0 && x + width <= view.size.0);
+                    assert!(y >= 0.0 && y + height <= view.size.1 - 10.0);
+                    assert_eq!(
+                        view.hit(x + width / 2.0, y + height / 2.0),
+                        Some(Hit::Tile(index))
+                    );
+                }
+            };
+            check(&view);
+            if count == 8 {
+                assert!(view.scroll(1));
+                check(&view);
+            }
+        }
+    }
+
+    #[test]
     fn neighbor_taskbar_pointer_closes_mouse_folder_but_not_its_popup_or_drag() {
         let owner = Owner::Stack {
             bar: 1,
@@ -2315,17 +2515,8 @@ mod tests {
         };
         let key = IconKey::from(&member);
         let icon = Arc::new(Icon(0));
-        let (sender, receiver) = mpsc::channel();
-        let mut cache = IconCache {
-            icons: HashMap::new(),
-            pending: Some(PendingIcons {
-                keys: vec![key.clone()],
-                receiver,
-                cancel: Arc::new(AtomicBool::new(false)),
-            }),
-        };
-        sender.send(vec![(key, icon.clone())]).unwrap();
-        assert!(cache.complete());
+        let mut cache = IconCache::default();
+        cache.icons.insert(key, icon.clone());
         assert!(Arc::ptr_eq(&cache.get(&member).unwrap(), &icon));
         let renamed = StackMember {
             name: "My Notes".into(),
@@ -2337,6 +2528,29 @@ mod tests {
             ..member
         };
         assert!(cache.get(&moved).is_none());
+    }
+
+    #[test]
+    fn failed_icon_lookup_can_retry_on_the_next_folder_opening() {
+        let member = StackMember {
+            app_id: "notes.app".into(),
+            name: "Notes".into(),
+            launch_path: None,
+        };
+        let key = IconKey::from(&member);
+        let (sender, receiver) = mpsc::channel();
+        let mut cache = IconCache {
+            pending: Some(PendingIcons {
+                keys: vec![key.clone()],
+                receiver,
+                cancel: Arc::new(AtomicBool::new(false)),
+            }),
+            ..IconCache::default()
+        };
+        sender.send(vec![(key, Arc::new(Icon(0)))]).unwrap();
+        assert!(cache.complete());
+        assert!(cache.pending.is_none());
+        assert!(cache.get(&member).is_none());
     }
 
     fn settings(json: &str) -> Settings {
@@ -2753,7 +2967,7 @@ mod tests {
         view.visible_rows = 4;
         view.search();
         view.measure();
-        assert_eq!(view.size, (320.0, 348.0));
+        assert_eq!(view.size, (232.0, 419.0));
         assert_eq!(view.hit(30.0, 110.0), Some(Hit::Tile(0)));
         assert_eq!(view.hit(178.0, 110.0), Some(Hit::Tile(1)));
         assert_eq!(view.hit(30.0, 62.0), Some(Hit::Search));
