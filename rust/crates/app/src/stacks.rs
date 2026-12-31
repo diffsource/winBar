@@ -929,15 +929,12 @@ impl View {
                 478.0,
                 (85 + n.div_ceil(4).min(self.visible_rows) * 98 + 18).max(204) as f32,
             ),
-            Owner::Stack { .. } if self.palette.holm && self.compact() => (
-                232.0,
-                if n <= 2 { 128.0 } else { 205.0 },
-            ),
+            Owner::Stack { .. } if self.palette.holm && self.compact() => {
+                (232.0, if n <= 2 { 128.0 } else { 205.0 })
+            }
             Owner::Stack { .. } if self.palette.holm => (
                 232.0,
-                HOLM_GRID_Y
-                    + n.div_ceil(2).min(self.visible_rows) as f32 * HOLM_ROW_HEIGHT
-                    + 14.0,
+                HOLM_GRID_Y + n.div_ceil(2).min(self.visible_rows) as f32 * HOLM_ROW_HEIGHT + 14.0,
             ),
             Owner::Stack { .. } if self.compact() => match n {
                 0 | 1 => (180.0, 120.0),
@@ -2334,7 +2331,10 @@ mod tests {
                     let (x, y, width, height) = view.tile_rect(position);
                     assert!(x >= 0.0 && x + width <= view.size.0);
                     assert!(y >= 0.0 && y + height <= view.size.1 - 10.0);
-                    assert_eq!(view.hit(x + width / 2.0, y + height / 2.0), Some(Hit::Tile(index)));
+                    assert_eq!(
+                        view.hit(x + width / 2.0, y + height / 2.0),
+                        Some(Hit::Tile(index))
+                    );
                 }
             };
             check(&view);
