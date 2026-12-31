@@ -378,7 +378,10 @@ impl AltShelf {
                 None
             }
             0x0202 => {
-                let clicked = self.pressed.take().filter(|pressed| Some(*pressed) == hit)?;
+                let clicked = self
+                    .pressed
+                    .take()
+                    .filter(|pressed| Some(*pressed) == hit)?;
                 self.hide();
                 Some(clicked)
             }
