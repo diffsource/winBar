@@ -1390,6 +1390,26 @@ pub mod Windows {
                 0xc79d8a4b_c163_4ee7_803f_67ce79f9972d
             );
             impl IPointerPointProperties {
+                pub fn IsLeftButtonPressed(&self) -> windows_core::Result<bool> {
+                    unsafe {
+                        let mut result__ = core::mem::zeroed();
+                        (windows_core::Interface::vtable(self).IsLeftButtonPressed)(
+                            windows_core::Interface::as_raw(self),
+                            &mut result__,
+                        )
+                        .map(|| result__)
+                    }
+                }
+                pub fn IsRightButtonPressed(&self) -> windows_core::Result<bool> {
+                    unsafe {
+                        let mut result__ = core::mem::zeroed();
+                        (windows_core::Interface::vtable(self).IsRightButtonPressed)(
+                            windows_core::Interface::as_raw(self),
+                            &mut result__,
+                        )
+                        .map(|| result__)
+                    }
+                }
                 pub fn MouseWheelDelta(&self) -> windows_core::Result<i32> {
                     unsafe {
                         let mut result__ = core::mem::zeroed();
@@ -1424,8 +1444,16 @@ pub mod Windows {
                 ContactRect: usize,
                 ContactRectRaw: usize,
                 TouchConfidence: usize,
-                IsLeftButtonPressed: usize,
-                IsRightButtonPressed: usize,
+                pub IsLeftButtonPressed: unsafe extern "system" fn(
+                    *mut core::ffi::c_void,
+                    *mut bool,
+                )
+                    -> windows_core::HRESULT,
+                pub IsRightButtonPressed: unsafe extern "system" fn(
+                    *mut core::ffi::c_void,
+                    *mut bool,
+                )
+                    -> windows_core::HRESULT,
                 IsMiddleButtonPressed: usize,
                 pub MouseWheelDelta: unsafe extern "system" fn(
                     *mut core::ffi::c_void,

@@ -23,10 +23,10 @@ use crate::bindings::Windows::UI::Xaml::{
     VisualStateGroup, VisualStateManager,
 };
 use crate::bindings::Windows::Win32::{
-    FindWindowExW, FindWindowW, GetClassNameW, GetCursorPos, GetTickCount64, GetWindowRect, HWND,
-    IXamlDiagnostics, InstanceHandle, IsWindow, LPARAM, LRESULT, MONITOR_DEFAULTTONEAREST,
-    MONITOR_DEFAULTTONULL, MonitorFromPoint, MonitorFromWindow, POINT, PostMessageW, PtInRect,
-    RECT, VisualElement, WPARAM,
+    FindWindowExW, FindWindowW, GetClassNameW, GetCursorPos, GetSystemMetrics, GetTickCount64,
+    GetWindowRect, HWND, IXamlDiagnostics, InstanceHandle, IsWindow, LPARAM, LRESULT,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MonitorFromPoint, MonitorFromWindow, POINT,
+    PostMessageW, PtInRect, RECT, SM_SWAPBUTTON, VisualElement, WPARAM,
 };
 use crate::motion::{self, Motion};
 use crate::stacks::{self, Stack};
@@ -3469,7 +3469,7 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
             let _ = args.SetHandled(true);
             // A magnify/lift animation can move the art out from under a stationary pressed
             // pointer. Preserve the click until release; a real drag is filtered there.
-            if !stacks::primary_button_down() {
+            if !primary_button_in_event(item, args) {
                 item.tile_pressed.store(false, Ordering::Relaxed);
             }
             clear_released_drag();
@@ -3489,7 +3489,7 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
         item,
         |item, args| {
             FOLDER_TILE_PRESSES.fetch_add(1, Ordering::Relaxed);
-            if !stacks::primary_button_down() {
+            if !primary_button_in_event(item, args) {
                 return;
             }
             let _ = args.SetHandled(true);
@@ -3512,7 +3512,7 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
         item,
         |item, args| {
             FOLDER_TILE_RELEASES.fetch_add(1, Ordering::Relaxed);
-            if stacks::primary_button_down() {
+            if primary_button_in_event(item, args) {
                 return;
             }
             let pressed = item.tile_pressed.swap(false, Ordering::Relaxed);
@@ -3606,6 +3606,25 @@ fn release_near_folder_press(item: &Pinned) -> bool {
 
 fn folder_click_distance_ok(pressed: POINT, released: POINT) -> bool {
     drag_distance_squared(pressed, released) < 24 * 24
+}
+
+/// A routed pointer event retains the button state from when Windows produced it. The current
+/// async key state can already be up by the time Explorer dispatches a fast press or exit.
+fn primary_button_in_event(item: &Pinned, args: &PointerRoutedEventArgs) -> bool {
+    let properties = item
+        .button
+        .get()
+        .and_then(|button| args.GetCurrentPoint(&button).ok())
+        .and_then(|point| point.Properties().ok());
+    let Some(properties) = properties else {
+        return stacks::primary_button_down();
+    };
+    let pressed = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
+        properties.IsRightButtonPressed()
+    } else {
+        properties.IsLeftButtonPressed()
+    };
+    pressed.unwrap_or_else(|_| stacks::primary_button_down())
 }
 
 fn same_monitor(point: POINT, bar: isize) -> bool {
