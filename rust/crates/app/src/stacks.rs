@@ -645,14 +645,22 @@ pub fn open_app(member: &StackMember) -> bool {
 pub fn member_windows<'a>(member: &StackMember, windows: &'a [AppWindow]) -> Vec<&'a AppWindow> {
     windows
         .iter()
-        .filter(|window| match &window.app_id {
-            // A packaged process has an exact identity. Two apps can share a host EXE, so a
-            // mismatched AppId must never fall back to a path match.
-            Some(id) => id.eq_ignore_ascii_case(&member.app_id),
-            None => member
-                .launch_path
+        .filter(|window| {
+            if window
+                .app_id
                 .as_deref()
-                .is_some_and(|path| window.path.eq_ignore_ascii_case(path)),
+                .is_some_and(|id| id.eq_ignore_ascii_case(&member.app_id))
+            {
+                return true;
+            }
+            // Packaged apps can share a host EXE, so a mismatched AppId cannot fall back to
+            // that path. Classic apps still use their selected EXE when their process advertises
+            // a different optional identity.
+            !member.app_id.contains('!')
+                && member
+                    .launch_path
+                    .as_deref()
+                    .is_some_and(|path| window.path.eq_ignore_ascii_case(path))
         })
         .collect()
 }
@@ -2310,7 +2318,9 @@ mod tests {
                 r"C:\WindowsApps\Notepad.exe",
             ),
             app(Some("Other.Package!App"), r"C:\WindowsApps\Notepad.exe"),
+            app(None, r"C:\WindowsApps\Notepad.exe"),
             app(None, r"C:\Apps\plain.exe"),
+            app(Some("Optional.Desktop.Identity"), r"C:\Apps\plain.exe"),
         ];
         assert_eq!(member_windows(&notepad, &windows).len(), 1);
         assert!(needs_identity_scan(&notepad));
@@ -2319,7 +2329,7 @@ mod tests {
             name: "Plain".into(),
             launch_path: Some(r"C:\Apps\plain.exe".into()),
         };
-        assert_eq!(member_windows(&plain, &windows).len(), 1);
+        assert_eq!(member_windows(&plain, &windows).len(), 2);
         assert!(!needs_identity_scan(&plain));
         let wrong_package = StackMember {
             app_id: "Other.Package!App".into(),
