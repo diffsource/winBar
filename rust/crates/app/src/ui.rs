@@ -480,6 +480,10 @@ pub fn open(page: Option<usize>) {
         unsafe {
             if IsIconic(existing).as_bool() {
                 let _ = ShowWindow(existing, 9); // SW_RESTORE
+            } else if !IsWindowVisible(existing).as_bool() {
+                // A launcher can hide the first ShowWindow call through STARTUPINFO. Reopening
+                // that non-minimized window must show it, not just move focus to it.
+                let _ = ShowWindow(existing, 5); // SW_SHOW
             }
             let _ = SetForegroundWindow(existing);
         }
@@ -639,6 +643,10 @@ pub fn open(page: Option<usize>) {
         resize_children(window);
         rebuild();
         let _ = ShowWindow(window, 5); // SW_SHOW
+        if !IsWindowVisible(window).as_bool() {
+            // The first ShowWindow call can inherit SW_HIDE from the process launcher.
+            let _ = ShowWindow(window, 5);
+        }
         let _ = SetForegroundWindow(window);
         SetFocus(list);
     }
