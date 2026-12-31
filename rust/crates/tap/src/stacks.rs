@@ -189,7 +189,7 @@ fn corners(radius: f64) -> CornerRadius {
 /// independent: users can keep a folder pigment while switching the surrounding theme.
 #[derive(Clone, Copy)]
 pub(crate) struct FolderLook {
-    pub(crate) holm: bool,
+    pub(crate) islands: bool,
     pub(crate) accent_state: u32,
     /// ABGR, like the Explorer accent snapshot.
     pub(crate) accent_color: u32,
@@ -231,7 +231,7 @@ fn folder_treatment(folder_color: u32, look: FolderLook) -> FolderTreatment {
         (folder_color >> 8) as u8,
         folder_color as u8,
     );
-    if look.holm {
+    if look.islands {
         // The black dock already defines the silhouette. One quiet inset is enough here.
         return FolderTreatment {
             surface: color(255, mixed((24, 24, 26), folder, 24)),
@@ -502,7 +502,7 @@ pub(crate) fn paint_folder(
     let plate_brush = brush(plate.a, plate.r, plate.g, plate.b)?;
     let edge = treatment.cell_outline;
     let edge_brush = brush(edge.a, edge.r, edge.g, edge.b)?;
-    let cell_edge = if look.holm { 0.0 } else { 0.5 };
+    let cell_edge = if look.islands { 0.0 } else { 0.5 };
     let cells = folder.Child()?.cast::<Panel>()?.Children()?;
     for (index, glyph) in (0u32..).zip(glyphs) {
         let cell = cells.GetAt(index)?.cast::<Border>()?;
@@ -694,43 +694,43 @@ mod tests {
     fn folder_fallback_glyphs_remain_readable_over_light_and_dark_windows() {
         let looks = [
             FolderLook {
-                holm: true,
+                islands: true,
                 accent_state: 0,
                 accent_color: 0,
                 system_light: false,
             },
             FolderLook {
-                holm: false,
+                islands: false,
                 accent_state: 0,
                 accent_color: 0,
                 system_light: true,
             },
             FolderLook {
-                holm: false,
+                islands: false,
                 accent_state: 0,
                 accent_color: 0,
                 system_light: false,
             },
             FolderLook {
-                holm: false,
+                islands: false,
                 accent_state: 2,
                 accent_color: 0,
                 system_light: true,
             },
             FolderLook {
-                holm: false,
+                islands: false,
                 accent_state: 2,
                 accent_color: 0xFFF2_F4F8,
                 system_light: false,
             },
             FolderLook {
-                holm: false,
+                islands: false,
                 accent_state: 3,
                 accent_color: 0xFF18_1410,
                 system_light: false,
             },
             FolderLook {
-                holm: false,
+                islands: false,
                 accent_state: 4,
                 accent_color: 0xFF18_1410,
                 system_light: false,
@@ -748,9 +748,9 @@ mod tests {
     }
 
     #[test]
-    fn folder_finish_follows_holm_blur_and_acrylic_without_changing_geometry() {
+    fn folder_finish_follows_islands_blur_and_acrylic_without_changing_geometry() {
         let base = FolderLook {
-            holm: false,
+            islands: false,
             accent_state: 2,
             accent_color: 0xFF18_1410,
             system_light: false,
@@ -770,10 +770,10 @@ mod tests {
                 ..base
             },
         );
-        let holm = folder_treatment(0x0A84FF, FolderLook { holm: true, ..base });
+        let islands = folder_treatment(0x0A84FF, FolderLook { islands: true, ..base });
         assert!(opaque.surface.a > blur.surface.a && blur.surface.a > acrylic.surface.a);
-        assert_eq!(holm.surface.a, 255);
-        assert_eq!(holm.outline_width, 0.0);
-        assert!(holm.surface.r < 60 && holm.surface.g < 60 && holm.surface.b < 60);
+        assert_eq!(islands.surface.a, 255);
+        assert_eq!(islands.outline_width, 0.0);
+        assert!(islands.surface.r < 60 && islands.surface.g < 60 && islands.surface.b < 60);
     }
 }

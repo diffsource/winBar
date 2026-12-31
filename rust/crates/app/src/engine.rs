@@ -668,10 +668,10 @@ impl Engine {
                 post(tap, proto::MSG_STACKS, 0, 0);
             }
         }
-        // Explorer's old C++ helper does not know the Holm shape. Keep its existing taskbar
+        // Explorer's old C++ helper does not know the Edge Islands shape. Keep its existing taskbar
         // background until the Rust helper is active after a normal Explorer restart.
-        let holm_requested = s.dock_shape == 1 && !legacy && !tap.is_null();
-        let holm = if holm_requested && self.sent.dock_shape != Some(1) {
+        let islands_requested = s.dock_shape == 1 && !legacy && !tap.is_null();
+        let islands = if islands_requested && self.sent.dock_shape != Some(1) {
             // The one-time acknowledgement queues XAML creation before WBM6 hides the native
             // fill. A failed transition keeps Explorer's regular background for this pass.
             let installed = send_control(tap, proto::MSG_DOCK_SHAPE, 1);
@@ -680,7 +680,7 @@ impl Engine {
             }
             installed
         } else {
-            holm_requested
+            islands_requested
         };
         let mut clarity = false;
         self.native_ready = !tap.is_null()
@@ -693,7 +693,7 @@ impl Engine {
                 maximized,
                 app_tint,
                 &mut clarity,
-                holm,
+                islands,
             );
 
         let active_style = if s.context_style && maximized {
@@ -701,14 +701,14 @@ impl Engine {
         } else {
             s.style
         };
-        let hide_background = active_style > 0 || holm;
+        let hide_background = active_style > 0 || islands;
         if !tap.is_null() {
             if self.sent.background != Some(hide_background) {
                 post(tap, proto::MSG_BACKGROUND, hide_background as usize, 0);
                 self.sent.background = Some(hide_background);
             }
             if !legacy
-                && !holm
+                && !islands
                 && self.sent.dock_shape != Some(0)
                 && send_control(tap, proto::MSG_DOCK_SHAPE, 0)
             {
@@ -821,7 +821,7 @@ impl Engine {
         if let Some(primary) = screens.iter().find(|screen| screen.primary) {
             let global = visual(&s, None, false);
             let active = same_screen(foreground_screen.as_ref(), primary);
-            let accent = if holm {
+            let accent = if islands {
                 (0, 0)
             } else {
                 self.resolve(primary, global, active, maximized, app_tint, &mut clarity)
@@ -840,7 +840,7 @@ impl Engine {
             app_tint,
             native_brush,
             &mut clarity,
-            holm,
+            islands,
         );
         if s.hide_taskbar {
             for bar in &bars {
@@ -978,7 +978,7 @@ impl Engine {
         }
         let media = s.show_media_rail && !self.quiet() && !s.hide_taskbar;
         self.media.enable(media, shell);
-        self.media.set_holm(s.dock_shape == 1);
+        self.media.set_islands(s.dock_shape == 1);
         self.needs.alt |= !s.hide_taskbar; // the Alt capsule
         self.poll_overlays_with(s, bars, alt, pointer);
     }
@@ -1236,8 +1236,8 @@ impl Engine {
         } else {
             None
         };
-        let holm = s.dock_shape == 1;
-        let accent_color = if holm {
+        let islands = s.dock_shape == 1;
+        let accent_color = if islands {
             0
         } else {
             self.resolve(&bar.screen, v, active, maximized, app_tint, &mut false)
@@ -1548,11 +1548,11 @@ impl Engine {
         app_tint: Option<u32>,
         native_brush: bool,
         clarity: &mut bool,
-        holm: bool,
+        islands: bool,
     ) {
         for bar in bars {
             let v = visual(s, s.layout_for(&bar.screen.device), self.native_ready);
-            let (state, abgr) = if holm {
+            let (state, abgr) = if islands {
                 (0, 0)
             } else {
                 self.resolve(
@@ -1566,7 +1566,7 @@ impl Engine {
             };
             // The XAML fill owns tint and opacity. Keep the window transparent beneath it,
             // otherwise its backdrop turns solid before the brush samples it.
-            let (state, abgr) = if holm || native_brush && (2..=4).contains(&state) {
+            let (state, abgr) = if islands || native_brush && (2..=4).contains(&state) {
                 (2, 0)
             } else {
                 (state as i32, abgr)
@@ -1596,7 +1596,7 @@ impl Engine {
         maximized: bool,
         app_tint: Option<u32>,
         clarity: &mut bool,
-        holm: bool,
+        islands: bool,
     ) -> bool {
         if bars.is_empty() || bars.len() > proto::MAX_ENTRIES {
             return false;
@@ -1611,7 +1611,7 @@ impl Engine {
             } else {
                 v.style
             };
-            let (accent_state, accent_color) = if holm {
+            let (accent_state, accent_color) = if islands {
                 (0, 0)
             } else {
                 self.resolve(&bar.screen, v, active, maximized, app_tint, clarity)
@@ -1646,7 +1646,7 @@ impl Engine {
                 stack_ranges,
                 identity_mask,
                 tray_mask,
-                flags: flag(style > 0 || holm, proto::FLAG_BACKGROUND)
+                flags: flag(style > 0 || islands, proto::FLAG_BACKGROUND)
                     | flag(hide_pinned && !stacks_here, proto::FLAG_PINNED)
                     | flag(stacks_here && alt, proto::FLAG_REVEAL_STACKS)
                     | flag(stacks_here && on_bar, proto::FLAG_POINTER)

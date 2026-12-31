@@ -668,9 +668,9 @@ impl Page<'_> {
 
     fn standard_style_hint(&self) -> String {
         self.l(
-            "Themes, color, opacity and tint apply to the Standard taskbar. Switch Shape to Standard to edit them; your settings are saved.",
-            "Designs, Farbe, Deckkraft und Tönung gelten für die Standard-Taskleiste. Wähle unter Form die Standard-Taskleiste, um sie zu ändern; deine Einstellungen bleiben gespeichert.",
-            "Designs, Farb, Deckchraft und Tönig gälted für d Standard-Taskleischte. Wähl under Form d Standard-Taskleischte zum Ändere; dini Iistellige bliibed gspeicheret.",
+            "Colors and glass effects are saved for Standard. Switch Shape to Standard to edit them.",
+            "Farben und Glaseffekte bleiben für Standard gespeichert. Wähle unter Form Standard, um sie zu ändern.",
+            "Farbe und Glas-Effäkt bliibed für Standard gspeicheret. Wähl under Form Standard zum Ändere.",
         )
     }
 
@@ -783,7 +783,7 @@ impl Page<'_> {
             })
         };
         let mut rows = vec![
-            Row::Section(self.l("Taskbar silhouette", "Taskleistenform", "Taskleischteform")),
+            Row::Section(self.l("Taskbar shape", "Taskleistenform", "Taskleischteform")),
             Row::TaskbarPreview {
                 dock_shape: s.dock_shape,
             },
@@ -795,7 +795,7 @@ impl Page<'_> {
                         "Standard-Taskleiste",
                         "Standard-Taskleischte",
                     ),
-                    self.l("Holm Classic", "Holm Classic", "Holm Classic"),
+                    self.l("Edge Islands", "Randinseln", "Randinslä"),
                 ],
                 s.dock_shape as usize,
                 true,
@@ -803,22 +803,22 @@ impl Page<'_> {
             ),
             Row::ChoiceHint(if s.dock_shape == 1 {
                 self.l(
-                    "Holm Classic draws solid black app and tray islands at the screen edge. Your color settings are kept for the standard shape.",
-                    "Holm Classic zeichnet schwarze App- und Tray-Inseln am Bildschirmrand. Deine Farbeinstellungen bleiben für die Standardform erhalten.",
-                    "Holm Classic zeichnet schwarzi App- und Tray-Inslä am Bildschirmrand. Dini Farb-Iistellige bliibed für d Standardform erhalte.",
+                    "Apps and system icons sit in separate black islands at the bottom edge. Your Standard colors stay saved.",
+                    "Apps und Systemsymbole liegen in getrennten schwarzen Inseln am unteren Rand. Deine Farben für Standard bleiben gespeichert.",
+                    "Apps und Systemsymbol ligged in trenntne schwarze Inslä am untere Rand. Dini Farbe für Standard bliibed gspeicheret.",
                 )
             } else {
                 self.l(
-                    "Use the standard taskbar shape with your chosen theme, color and opacity.",
-                    "Verwende die Standardform der Taskleiste mit deinem gewählten Design, deiner Farbe und Deckkraft.",
-                    "Bruuch d Standardform vo de Taskleischte mit dim gwählte Design, dinere Farb und Deckchraft.",
+                    "Standard uses your chosen theme, color and opacity.",
+                    "Standard nutzt dein gewähltes Design, deine Farbe und Deckkraft.",
+                    "Standard brucht dis gwählts Design, dini Farb und Deckchraft.",
                 )
             }),
             check(
                 self.l(
-                    "Match Start logo to taskbar theme",
-                    "Windows-Logo an das Taskleisten-Design anpassen",
-                    "Windows-Logo a s Taskleischte-Design aapasse",
+                    "Keep the Windows logo readable",
+                    "Windows-Logo gut lesbar halten",
+                    "Windows-Logo guet läsbar bhalte",
                 ),
                 s.match_start_logo,
                 set_flag("MatchStartLogo"),
@@ -1085,9 +1085,9 @@ impl Page<'_> {
                 ),
             ]),
             Row::Hint(self.l(
-                "A shared design includes color, style and shape, never apps or profiles.",
-                "Ein geteiltes Design enthält Farbe, Stil und Form, nie Apps oder Profile.",
-                "Es teilts Design het Farb, Stil und Form, nie Apps oder Profil.",
+                "Design files contain only appearance settings. Apps and profiles stay on this PC.",
+                "Design-Dateien enthalten nur Einstellungen fürs Aussehen. Apps und Profile bleiben auf diesem PC.",
+                "Design-Dateie enthalte nume Iistellige fürs Uussehe. Apps und Profil bliibed uf dem PC.",
             )),
         ]);
         rows
@@ -1152,7 +1152,7 @@ impl Page<'_> {
                     });
                 }),
             ),
-            Row::Hint(self.l(
+            Row::ChoiceHint(self.l(
                 "Appears only while Windows auto-hide hides the taskbar. The indicator never blocks the screen edge.",
                 "Erscheint nur, während Windows die Taskleiste automatisch ausblendet. Die Anzeige blockiert den Bildschirmrand nicht.",
                 "Erschiint nur, wänn Windows d Taskleischte automatisch usbländet. D Aazeig blockiert de Bildschirmrand nöd.",
@@ -1570,6 +1570,11 @@ impl Page<'_> {
                     }
                 }),
             ));
+            rows.push(Row::ChoiceHint(self.l(
+                "All favorites shows every saved app. Running apps only hides closed apps; Running first moves open apps to the front.",
+                "Favoriten zeigt alle gespeicherten Apps. Nur laufende blendet geschlossene Apps aus; Laufende zuerst sortiert offene Apps nach vorn.",
+                "Favorite zeigt alli gspeicherte Apps. Nur laufendi blendet gschlosseni Apps us; Laufendi zerscht bringt offeni Apps nach vorn.",
+            )));
             rows.push(choice(
                 self.l(
                     "Click on an app",
@@ -1593,6 +1598,11 @@ impl Page<'_> {
                     }
                 }),
             ));
+            rows.push(Row::ChoiceHint(self.l(
+                "Most recent window opens it directly. Window overview lets you choose between an app's open windows.",
+                "Letztes Fenster öffnet es direkt. Die Fensterübersicht lässt dich zwischen den offenen Fenstern einer App wählen.",
+                "Letschts Fänschter öffnet s grad. I de Fänschterübersicht chasch zwüsche de offene Fänschter vonere App wähle.",
+            )));
             rows.push(choice(
                 self.l(
                     "Mark running apps",

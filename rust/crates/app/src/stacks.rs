@@ -274,8 +274,8 @@ pub struct Palette {
     pub text: u32,
     pub muted: u32,
     pub edge: u32,
-    /// Opaque Holm Classic treatment for the folder and its own window previews.
-    pub holm: bool,
+    /// Opaque Edge Islands treatment for the folder and its own window previews.
+    pub islands: bool,
 }
 
 /// The taskbar treatment on the popup's own monitor, sampled when the folder opens.
@@ -397,7 +397,7 @@ fn visible_accent(folder: u32, surface: u32, alpha: f64, hover: f64) -> u32 {
     }
 }
 
-fn holm_folder_mark(folder: u32) -> u32 {
+fn islands_folder_mark(folder: u32) -> u32 {
     visible_accent(folder, 0x000000, 1.0, 0.0)
 }
 
@@ -460,7 +460,7 @@ pub fn palette(s: &Settings, group: &StackGroup) -> Palette {
             text: 0xFFFFFF,
             muted: 0xA6A6A6,
             edge: 0x666666,
-            holm: true,
+            islands: true,
         };
     }
     let theme = s.theme();
@@ -495,7 +495,7 @@ pub fn palette(s: &Settings, group: &StackGroup) -> Palette {
         text,
         muted,
         edge: if light { 0xA3B7CF } else { 0x6984A9 },
-        holm: false,
+        islands: false,
     }
 }
 
@@ -503,7 +503,7 @@ pub fn palette(s: &Settings, group: &StackGroup) -> Palette {
 /// surface once when opened from the system mode; the matching taskbar tile uses the same mode.
 fn popup_palette(s: &Settings, group: &StackGroup, look: PopupLook) -> Palette {
     let mut result = palette(s, group);
-    if result.holm {
+    if result.islands {
         return result;
     }
     if matches!(look.style, 0 | 1) || look.accent_color >> 24 == 0 {
@@ -895,9 +895,9 @@ const CLOSE_BUTTON: (f32, f32, f32, f32) = (431.0, 20.0, 28.0, 28.0);
 const STACK_SEARCH: (f32, f32, f32, f32) = (18.0, 56.0, 368.0, 34.0);
 const STACK_GRID_Y: f32 = 101.0;
 const STACK_ROW_HEIGHT: f32 = 90.0;
-const HOLM_SEARCH: (f32, f32, f32, f32) = (18.0, 55.0, 196.0, 34.0);
-const HOLM_GRID_Y: f32 = 101.0;
-const HOLM_ROW_HEIGHT: f32 = 76.0;
+const ISLANDS_SEARCH: (f32, f32, f32, f32) = (18.0, 55.0, 196.0, 34.0);
+const ISLANDS_GRID_Y: f32 = 101.0;
+const ISLANDS_ROW_HEIGHT: f32 = 76.0;
 
 impl View {
     fn compact(&self) -> bool {
@@ -924,7 +924,7 @@ impl View {
         }
         let columns = if self.owner == Owner::Shelf {
             4
-        } else if self.palette.holm {
+        } else if self.palette.islands {
             2
         } else {
             3
@@ -947,7 +947,7 @@ impl View {
         let (start, count) = match self.owner {
             Owner::Shelf => (self.scroll_row * 4, self.visible_rows * 4),
             Owner::Stack { .. } if self.compact() => (0, 4),
-            Owner::Stack { .. } if self.palette.holm => {
+            Owner::Stack { .. } if self.palette.islands => {
                 (self.scroll_row * 2, self.visible_rows * 2)
             }
             Owner::Stack { .. } => (self.scroll_row * 3, self.visible_rows * 3),
@@ -968,7 +968,7 @@ impl View {
                 99.0,
                 92.0,
             ),
-            Owner::Stack { .. } if self.palette.holm => {
+            Owner::Stack { .. } if self.palette.islands => {
                 let width = 94.0;
                 let left = if self.compact() && self.tiles.len() <= 1 {
                     (self.size.0 - width) / 2.0
@@ -982,7 +982,7 @@ impl View {
                         38.0 + (i / 2) as f32 * 77.0
                     }
                 } else {
-                    HOLM_GRID_Y + (i / 2) as f32 * HOLM_ROW_HEIGHT
+                    ISLANDS_GRID_Y + (i / 2) as f32 * ISLANDS_ROW_HEIGHT
                 };
                 (left, top, width, 70.0)
             }
@@ -1016,12 +1016,12 @@ impl View {
                 478.0,
                 (85 + n.div_ceil(4).min(self.visible_rows) * 98 + 18).max(204) as f32,
             ),
-            Owner::Stack { .. } if self.palette.holm && self.compact() => {
+            Owner::Stack { .. } if self.palette.islands && self.compact() => {
                 (232.0, if n <= 2 { 128.0 } else { 205.0 })
             }
-            Owner::Stack { .. } if self.palette.holm => (
+            Owner::Stack { .. } if self.palette.islands => (
                 232.0,
-                HOLM_GRID_Y + n.div_ceil(2).min(self.visible_rows) as f32 * HOLM_ROW_HEIGHT + 14.0,
+                ISLANDS_GRID_Y + n.div_ceil(2).min(self.visible_rows) as f32 * ISLANDS_ROW_HEIGHT + 14.0,
             ),
             Owner::Stack { .. } if self.compact() => match n {
                 0 | 1 => (180.0, 120.0),
@@ -1044,8 +1044,8 @@ impl View {
         if self.owner == Owner::Shelf && inside(CLOSE_BUTTON) {
             return Some(Hit::Close);
         }
-        let search = if self.palette.holm {
-            HOLM_SEARCH
+        let search = if self.palette.islands {
+            ISLANDS_SEARCH
         } else {
             STACK_SEARCH
         };
@@ -1065,8 +1065,8 @@ impl View {
     }
 
     fn paint_stack(&self, c: &Canvas, pressed: Option<usize>, tail_x: f32, tail_bottom: bool) {
-        if self.palette.holm {
-            self.paint_holm_stack(c, pressed, tail_x, tail_bottom);
+        if self.palette.islands {
+            self.paint_islands_stack(c, pressed, tail_x, tail_bottom);
             return;
         }
         let p = self.palette;
@@ -1233,10 +1233,10 @@ impl View {
         }
     }
 
-    /// Holm's black notch language: a small icon-first pill for a few apps, growing into a
+    /// Islands's black notch language: a small icon-first pill for a few apps, growing into a
     /// scrollable rectangle only when a folder needs the space. The tail stays outside the hit
     /// area, and the same tile geometry is used for painting and pointer input.
-    fn paint_holm_stack(&self, c: &Canvas, pressed: Option<usize>, tail_x: f32, tail_bottom: bool) {
+    fn paint_islands_stack(&self, c: &Canvas, pressed: Option<usize>, tail_x: f32, tail_bottom: bool) {
         let p = self.palette;
         let (w, h) = self.size;
         let compact = self.compact();
@@ -1256,7 +1256,7 @@ impl View {
                 0x000000,
             );
         }
-        let folder_mark = holm_folder_mark(p.folder);
+        let folder_mark = islands_folder_mark(p.folder);
         c.ellipse((21.0, 22.0), 2.5, folder_mark);
         c.text_ellipsis(
             &self.title,
@@ -1277,9 +1277,9 @@ impl View {
             );
         }
         if !compact {
-            c.fill_round_alpha(HOLM_SEARCH, 17.0, 0xFFFFFF, 0.07);
+            c.fill_round_alpha(ISLANDS_SEARCH, 17.0, 0xFFFFFF, 0.07);
             if self.search_focused {
-                c.outline_round(HOLM_SEARCH, 17.0, 1.0, 0x0A84FF);
+                c.outline_round(ISLANDS_SEARCH, 17.0, 1.0, 0x0A84FF);
             }
             c.glyph('\u{E721}', (27.0, 62.0, 16.0, 18.0), 13.0, 0xA6A6A6);
             c.text_ellipsis(
@@ -1301,7 +1301,7 @@ impl View {
             if self.matches.is_empty() {
                 c.text(
                     self.search_empty,
-                    (18.0, HOLM_GRID_Y, w - 36.0, 40.0),
+                    (18.0, ISLANDS_GRID_Y, w - 36.0, 40.0),
                     12.0,
                     400,
                     Align::Center,
@@ -1367,12 +1367,12 @@ impl View {
         }
         if !compact && self.matches.len() > self.visible_rows * 2 {
             let rows = self.matches.len().div_ceil(2);
-            let track = self.visible_rows as f32 * HOLM_ROW_HEIGHT;
+            let track = self.visible_rows as f32 * ISLANDS_ROW_HEIGHT;
             let handle = track * (self.visible_rows as f32 / rows as f32);
             let offset =
                 (track - handle) * (self.scroll_row as f32 / (rows - self.visible_rows) as f32);
             c.fill_round_alpha(
-                (w - 7.0, HOLM_GRID_Y + offset, 2.5, handle),
+                (w - 7.0, ISLANDS_GRID_Y + offset, 2.5, handle),
                 1.25,
                 0xFFFFFF,
                 0.40,
@@ -1677,7 +1677,7 @@ impl Popup {
             scroll_row: 0,
             visible_rows: 3,
             palette: colors,
-            glass: (!colors.holm).then(|| Glass::for_style(colors, look.style)),
+            glass: (!colors.islands).then(|| Glass::for_style(colors, look.style)),
             mark: group.running_mark,
             hover: None,
             size: (0.0, 0.0),
@@ -1741,7 +1741,7 @@ impl Popup {
                 text: 0,
                 muted: 0,
                 edge: 0,
-                holm: false,
+                islands: false,
             },
             glass: None,
             mark: 3,
@@ -2034,7 +2034,7 @@ impl PreviewView {
             self.size.0 as f32 / self.scale,
             self.size.1 as f32 / self.scale,
         );
-        if p.holm {
+        if p.islands {
             c.fill_round((0.0, 0.0, surface_size.0, surface_size.1), 20.0, 0x000000);
         } else {
             c.panel(surface_size, 17.0, p.surface, p.edge);
@@ -2043,13 +2043,13 @@ impl PreviewView {
             &self.title,
             (18.0, 10.0, self.size.0 as f32 / self.scale - 36.0, 26.0),
             14.0,
-            if p.holm { 600 } else { 700 },
+            if p.islands { 600 } else { 700 },
             Align::Left,
             p.text,
         );
         for (index, tile) in self.tiles.iter().enumerate() {
             let (x, y, w, h) = Self::rect(index);
-            let tile_color = if p.holm {
+            let tile_color = if p.islands {
                 if self.hover == Some(index) {
                     0x222222
                 } else {
@@ -2066,11 +2066,11 @@ impl PreviewView {
                     },
                 )
             };
-            c.fill_round((x, y, w, h), if p.holm { 12.0 } else { 9.0 }, tile_color);
+            c.fill_round((x, y, w, h), if p.islands { 12.0 } else { 9.0 }, tile_color);
             c.fill_round(
                 (x + 7.0, y + 7.0, w - 14.0, 105.0),
-                if p.holm { 8.0 } else { 5.0 },
-                if p.holm {
+                if p.islands { 8.0 } else { 5.0 },
+                if p.islands {
                     0x0C0C0C
                 } else {
                     blend(p.surface, 0x000000, 0.13)
@@ -2172,8 +2172,8 @@ impl PreviewPopup {
                 0,
                 size.0 + 1,
                 size.1 + 1,
-                ((if palette.holm { 40.0 } else { 17.0 }) * scale) as i32,
-                ((if palette.holm { 40.0 } else { 17.0 }) * scale) as i32,
+                ((if palette.islands { 40.0 } else { 17.0 }) * scale) as i32,
+                ((if palette.islands { 40.0 } else { 17.0 }) * scale) as i32,
             );
             if SetWindowRgn(window, region, false.into()) == 0 {
                 let _ = DeleteObject(region as HGDIOBJ);
@@ -2400,7 +2400,7 @@ mod tests {
     }
 
     #[test]
-    fn holm_icon_grid_keeps_each_app_inside_the_pill_and_clickable_after_scroll() {
+    fn islands_icon_grid_keeps_each_app_inside_the_pill_and_clickable_after_scroll() {
         for count in [1, 2, 4, 5, 8] {
             let tiles: Vec<Tile> = (0..count)
                 .map(|index| Tile {
@@ -2439,7 +2439,7 @@ mod tests {
                     text: 0xFFFFFF,
                     muted: 0xA6A6A6,
                     edge: 0,
-                    holm: true,
+                    islands: true,
                 },
                 glass: None,
                 mark: 0,
@@ -2582,10 +2582,10 @@ mod tests {
         let plain = settings(r#"{ "AppStacks": { "Groups": [ { "FolderColor": -16776961 } ] } }"#);
         let p = palette(&plain, &plain.app_stacks.groups[0]);
         assert_eq!((p.surface, p.folder), (0x1E2B3E, 0x0000FF));
-        let holm = settings(r#"{ "DockShape": 1, "AppStacks": { "Groups": [ {} ] } }"#);
-        let p = palette(&holm, &holm.app_stacks.groups[0]);
+        let islands = settings(r#"{ "DockShape": 1, "AppStacks": { "Groups": [ {} ] } }"#);
+        let p = palette(&islands, &islands.app_stacks.groups[0]);
         assert_eq!(
-            (p.surface, p.text, p.muted, p.holm),
+            (p.surface, p.text, p.muted, p.islands),
             (0, 0xFFFFFF, 0xA6A6A6, true)
         );
         assert_eq!(contrast(0xFFFFFF), 0x192739);
@@ -2648,7 +2648,7 @@ mod tests {
             text: 0x18273D,
             muted: 0x46566F,
             edge: 0xA3B7CF,
-            holm: false,
+            islands: false,
         };
         let dark = Palette {
             surface: 0x27384E,
@@ -2656,7 +2656,7 @@ mod tests {
             text: 0xFFFFFF,
             muted: 0xEEF3FA,
             edge: 0x6984A9,
-            holm: false,
+            islands: false,
         };
         let acrylic = Glass::for_style(dark, 4);
         let solid = Glass::for_style(dark, 2);
@@ -2687,7 +2687,7 @@ mod tests {
     }
 
     #[test]
-    fn holm_popup_keeps_distinct_custom_folder_colors_on_black() {
+    fn islands_popup_keeps_distinct_custom_folder_colors_on_black() {
         let red = settings(
             r#"{ "DockShape": 1, "AppStacks": { "Groups": [ { "FolderColor": -65536 } ] } }"#,
         );
@@ -2696,8 +2696,8 @@ mod tests {
         );
         let red = palette(&red, &red.app_stacks.groups[0]);
         let green = palette(&green, &green.app_stacks.groups[0]);
-        let red_mark = holm_folder_mark(red.folder);
-        let green_mark = holm_folder_mark(green.folder);
+        let red_mark = islands_folder_mark(red.folder);
+        let green_mark = islands_folder_mark(green.folder);
         assert_eq!((red.surface, green.surface), (0, 0));
         assert_ne!(red_mark, green_mark);
         assert!(contrast_ratio(red_mark, 0) >= 3.0);
@@ -2838,7 +2838,7 @@ mod tests {
                 text: 0,
                 muted: 0,
                 edge: 0,
-                holm: false,
+                islands: false,
             },
             glass: None,
             mark: 0,
@@ -2914,7 +2914,7 @@ mod tests {
                 text: 0,
                 muted: 0,
                 edge: 0,
-                holm: false,
+                islands: false,
             },
             glass: None,
             mark: 0,
@@ -2956,14 +2956,14 @@ mod tests {
         assert_eq!(view.hit(30.0, 190.0), Some(Hit::Tile(8)));
         assert_eq!(view.hit(30.0, 285.0), None);
 
-        // Holm uses two readable columns and scrolls the original identities, not the
+        // Islands uses two readable columns and scrolls the original identities, not the
         // positions left over from Explorer's three-column folder layout.
         view.owner = Owner::Stack {
             bar: 0,
             slot: 0,
             keyboard: false,
         };
-        view.palette.holm = true;
+        view.palette.islands = true;
         view.visible_rows = 4;
         view.search();
         view.measure();
@@ -3019,7 +3019,7 @@ mod tests {
                 text: 0,
                 muted: 0,
                 edge: 0,
-                holm: false,
+                islands: false,
             },
             glass: None,
             mark: 3,

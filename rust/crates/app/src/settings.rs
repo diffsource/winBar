@@ -1009,7 +1009,7 @@ impl Workspace {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub style: u32,
-    /// 0 native taskbar silhouette, 1 Holm Classic black islands.
+    /// 0 native taskbar silhouette, 1 Edge Islands silhouette.
     pub dock_shape: u32,
     /// Draw a high-contrast Start logo that follows the effective taskbar appearance.
     pub match_start_logo: bool,
@@ -2228,7 +2228,7 @@ mod tests {
             settings: parse("{}"),
         };
         store.set("DockShape", 1.into());
-        let scene = store.capture_scene("Holm", false);
+        let scene = store.capture_scene("Islands", false);
         store.save_profile(0, &[], false);
         store.set("DockShape", 0.into());
         store.apply_scene(&scene).unwrap();
@@ -2719,15 +2719,15 @@ mod tests {
         assert_eq!(theme.id(), "shared-c64f55b1cec2");
         assert_eq!(theme.dock_shape, 0);
         assert_eq!(ThemePackage::import(&theme.export()), Some(theme.clone()));
-        let holm = ThemePackage {
+        let islands = ThemePackage {
             dock_shape: 1,
             ..ThemePackage::import(json).unwrap()
         };
-        let exported = holm.export();
+        let exported = islands.export();
         assert!(exported.contains("\"Version\": 2"));
         assert!(exported.contains("\"DockShape\": 1"));
-        assert_eq!(ThemePackage::import(&exported), Some(holm.clone()));
-        assert_ne!(holm.id(), theme.id());
+        assert_eq!(ThemePackage::import(&exported), Some(islands.clone()));
+        assert_ne!(islands.id(), theme.id());
         assert!(
             ThemePackage::import(&exported.replace("\"DockShape\": 1", "\"DockShape\": 9"))
                 .is_none()

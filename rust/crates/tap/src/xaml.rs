@@ -46,14 +46,14 @@ const LIVE_TARGET_LIMIT: usize = 3;
 const DRAG_SAMPLE_INTERVAL_MS: u64 = 32;
 const MAX_DRAG_ROOT_WATCHES: usize = 16;
 const STACK_DROP_DWELL_MS: u64 = 180;
-const HOLM_SHOULDER: f64 = 6.0;
-const HOLM_MIN_GAP: f64 = HOLM_SHOULDER * 2.0 + 20.0;
-const HOLM_INNER_PAD: f64 = 4.0;
-const HOLM_CORE_HEIGHT: f64 = 52.0;
-const HOLM_CORE_RADIUS: f64 = 20.0;
-const HOLM_TRAY_HEIGHT: f64 = HOLM_CORE_HEIGHT;
-const HOLM_TRAY_RADIUS: f64 = 20.0;
-const HOLM_TRAY_PARTS: u32 =
+const ISLANDS_SHOULDER: f64 = 6.0;
+const ISLANDS_MIN_GAP: f64 = ISLANDS_SHOULDER * 2.0 + 20.0;
+const ISLANDS_INNER_PAD: f64 = 4.0;
+const ISLANDS_CORE_HEIGHT: f64 = 52.0;
+const ISLANDS_CORE_RADIUS: f64 = 20.0;
+const ISLANDS_TRAY_HEIGHT: f64 = ISLANDS_CORE_HEIGHT;
+const ISLANDS_TRAY_RADIUS: f64 = 20.0;
+const ISLANDS_TRAY_PARTS: u32 =
     proto::TRAY_CLOCK | proto::TRAY_QUICK_SETTINGS | proto::TRAY_ICONS | proto::TRAY_LANGUAGE;
 
 /// Tray parts by XAML type and name (Windows 11 24H2+ tree). `bit` is the `proto::MSG_TRAY` mask bit.
@@ -159,7 +159,7 @@ struct State {
     start_icons: Vec<Arc<StartLogo>>,
     /// Bit 0 enables logo contrast, bit 1 is Windows light mode.
     start_logo_mode: u32,
-    /// 0 native/full-width styles, 1 Holm Classic. This is global across monitor snapshots.
+    /// 0 native/full-width styles, 1 Edge Islands. This is global across monitor snapshots.
     dock_shape: u32,
     /// Icon hover motion: 0 off, 1 magnify, 2 lift, 3 quick pop.
     hover_mode: u32,
@@ -215,7 +215,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     drag: None,
     drag_roots: Vec::new(),
 });
-static HOLM_ACTIVE: AtomicBool = AtomicBool::new(false);
+static ISLANDS_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 impl State {
     fn owner(&self, root: usize) -> isize {
@@ -319,17 +319,17 @@ struct ItemUi {
     /// We changed opacity or visibility and must restore it. Without this flag an idle helper
     /// would fight the C++ helper if both end up loaded in one Explorer.
     changed: bool,
-    holm: Option<HolmUi>,
+    islands: Option<IslandsUi>,
 }
 
 /// Decorative geometry inside Explorer's existing background grid. The grid remains below its
 /// native buttons; none of these elements can receive pointer input.
-struct HolmUi {
+struct IslandsUi {
     canvas: UiWeak<Canvas>,
     core: UiWeak<Path>,
     start: UiWeak<Path>,
     tray: UiWeak<Path>,
-    last: Option<HolmLayout>,
+    last: Option<IslandsLayout>,
 }
 
 /// Native taskbar button or system button to include in the content-width central island.
@@ -390,7 +390,7 @@ impl Span {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct HolmLayout {
+struct IslandsLayout {
     width: f64,
     height: f64,
     core: Span,
@@ -443,7 +443,7 @@ struct PinnedUi {
 #[derive(Clone, Copy)]
 struct BadgeLook {
     icon_revision: u64,
-    holm: bool,
+    islands: bool,
     accent_state: u32,
     accent_color: u32,
     system_light: bool,
@@ -681,8 +681,8 @@ fn refresh_pinned() {
 /// A task button may belong to a different XAML root than the background Grid that paints it.
 /// Button layout changes are rare, so enqueue each taskbar background instead of guessing its
 /// owner from the button's root. The existing per-item layout cache skips unchanged geometry.
-fn refresh_holm_backgrounds() {
-    if !HOLM_ACTIVE.load(Ordering::Relaxed) {
+fn refresh_islands_backgrounds() {
+    if !ISLANDS_ACTIVE.load(Ordering::Relaxed) {
         return;
     }
     let items = {
@@ -724,13 +724,13 @@ fn apply_search(part: &DockPart) {
             Ordering::Acquire,
         );
         if element.SetVisibility(COLLAPSED).is_ok() {
-            refresh_holm_backgrounds();
+            refresh_islands_backgrounds();
         }
     } else {
         let original = part.original_search_visibility.swap(-1, Ordering::AcqRel);
         let should_restore = original >= 0 && current.0 != original;
         if should_restore && element.SetVisibility(Visibility(original)).is_ok() {
-            refresh_holm_backgrounds();
+            refresh_islands_backgrounds();
         }
     }
 }
@@ -816,12 +816,12 @@ fn start_logo_geometry(size: f64) -> windows_core::Result<PathGeometry> {
         (tile + gap, tile + gap),
     ] {
         let figure = PathFigure::new()?;
-        figure.SetStartPoint(holm_point(x, y))?;
+        figure.SetStartPoint(islands_point(x, y))?;
         figure.SetIsClosed(true)?;
         let segments = figure.Segments()?;
-        holm_line(&segments, x + tile, y)?;
-        holm_line(&segments, x + tile, y + tile)?;
-        holm_line(&segments, x, y + tile)?;
+        islands_line(&segments, x + tile, y)?;
+        islands_line(&segments, x + tile, y + tile)?;
+        islands_line(&segments, x, y + tile)?;
         geometry.Figures()?.Append(&figure)?;
     }
     Ok(geometry)
@@ -832,7 +832,7 @@ fn new_start_overlay(icon: &UIElement, size: f64) -> windows_core::Result<Path> 
     // leave the native logo alone instead of inserting a floating icon elsewhere.
     let grid = parent(&icon.cast::<DependencyObject>()?)
         .and_then(|parent| parent.cast::<Grid>().ok())
-        .ok_or_else(holm_error)?;
+        .ok_or_else(islands_error)?;
     let path = Path::new()?;
     path.cast::<UIElement>()?.SetIsHitTestVisible(false)?;
     path.cast::<UIElement>()?.SetVisibility(COLLAPSED)?;
@@ -971,7 +971,7 @@ fn black_brush() -> windows_core::Result<Brush> {
     brush.cast()
 }
 
-fn holm_error() -> windows_core::Error {
+fn islands_error() -> windows_core::Error {
     crate::E_FAIL.into()
 }
 
@@ -1200,7 +1200,7 @@ fn native_part_span(bar: HWND, class: &str, surface: Rect, width: f64) -> Option
     )
 }
 
-fn holm_bar(root: usize, background: &UIElement) -> Option<HWND> {
+fn islands_bar(root: usize, background: &UIElement) -> Option<HWND> {
     let mapped = lock(&STATE).owner(root);
     if mapped > 0 && is_taskbar(mapped as HWND) {
         return Some(mapped as HWND);
@@ -1297,17 +1297,17 @@ fn padded_span(span: Span, padding: f64, minimum: f64, width: f64) -> Option<Spa
     })
 }
 
-fn holm_islands(
+fn build_island_layout(
     width: f64,
     height: f64,
     app_content: Span,
     start_content: Option<Span>,
     tray_content: Option<Span>,
-) -> Option<HolmLayout> {
+) -> Option<IslandsLayout> {
     let mut core = padded_span(app_content, 16.0, 150.0, width)?;
     let mut start = start_content.and_then(|span| padded_span(span, 8.0, 52.0, width));
     if let Some(left) = start
-        && core.left - left.right < HOLM_MIN_GAP
+        && core.left - left.right < ISLANDS_MIN_GAP
     {
         core = core.union(left);
         start = None;
@@ -1316,17 +1316,17 @@ fn holm_islands(
     if let (Some(raw_tray), Some(right)) = (tray_content, tray.as_mut()) {
         // Keep a clear gap between the curved shoulder tips. Trim decorative padding first;
         // only genuinely crowded native controls need one backing surface.
-        if raw_tray.left - app_content.right >= HOLM_MIN_GAP + HOLM_INNER_PAD * 2.0 {
+        if raw_tray.left - app_content.right >= ISLANDS_MIN_GAP + ISLANDS_INNER_PAD * 2.0 {
             let middle = (app_content.right + raw_tray.left) / 2.0;
-            core.right = core.right.min(middle - HOLM_MIN_GAP / 2.0);
-            right.left = right.left.max(middle + HOLM_MIN_GAP / 2.0);
-        } else if right.left < core.right + HOLM_MIN_GAP {
+            core.right = core.right.min(middle - ISLANDS_MIN_GAP / 2.0);
+            right.left = right.left.max(middle + ISLANDS_MIN_GAP / 2.0);
+        } else if right.left < core.right + ISLANDS_MIN_GAP {
             // Truly crowded native controls get a single backing surface, not clipped icons.
             core = core.union(*right);
             tray = None;
         }
     }
-    Some(HolmLayout {
+    Some(IslandsLayout {
         width,
         height,
         core,
@@ -1346,12 +1346,12 @@ fn tray_content_or_frame(
         // already stands apart from the measured app controls.
         frame.filter(|span| {
             span.width() <= width * 0.6
-                && span.left - app_content.right >= HOLM_MIN_GAP + HOLM_INNER_PAD * 2.0
+                && span.left - app_content.right >= ISLANDS_MIN_GAP + ISLANDS_INNER_PAD * 2.0
         })
     })
 }
 
-fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
+fn islands_layout(background: &UIElement, root: usize) -> Option<IslandsLayout> {
     // Measure against the exact Grid that owns our Canvas, not BackgroundFill. Explorer may
     // inset or transform the rectangle independently of its container.
     let surface = parent(&background.cast::<DependencyObject>().ok()?)?
@@ -1400,7 +1400,7 @@ fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
         }));
     }
     let tray_available = config.tray_mask & proto::TRAY_ALL == 0
-        && config.tray_mask & HOLM_TRAY_PARTS != HOLM_TRAY_PARTS;
+        && config.tray_mask & ISLANDS_TRAY_PARTS != ISLANDS_TRAY_PARTS;
     let measured_tray = |full_frame: bool| {
         if !tray_available {
             return None;
@@ -1435,7 +1435,7 @@ fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
             .reduce(Span::union);
     }
     if let Some(screen) = surface_screen
-        && let Some(bar) = holm_bar(root, background)
+        && let Some(bar) = islands_bar(root, background)
     {
         if measured.iter().any(|(_, app)| *app)
             && let Some(start) = native_part_span(bar, "Start", screen, width)
@@ -1459,11 +1459,11 @@ fn holm_layout(background: &UIElement, root: usize) -> Option<HolmLayout> {
         // Keep Explorer's original surface until its geometry can be measured again.
         return None;
     }
-    holm_islands(width, height, app_content, start_content, tray_content)
+    build_island_layout(width, height, app_content, start_content, tray_content)
 }
 
-fn create_holm(background: &UIElement) -> windows_core::Result<HolmUi> {
-    let container = parent(&background.cast::<DependencyObject>()?).ok_or_else(holm_error)?;
+fn create_islands(background: &UIElement) -> windows_core::Result<IslandsUi> {
+    let container = parent(&background.cast::<DependencyObject>()?).ok_or_else(islands_error)?;
     let grid = container.cast::<Grid>()?;
     let canvas = Canvas::new()?;
     canvas.cast::<UIElement>()?.SetIsHitTestVisible(false)?;
@@ -1487,11 +1487,11 @@ fn create_holm(background: &UIElement) -> windows_core::Result<HolmUi> {
     for path in [&core, &start, &tray] {
         children.Append(&path.cast::<UIElement>()?)?;
     }
-    let holm = HolmUi {
-        canvas: UiWeak::new(&canvas).ok_or_else(holm_error)?,
-        core: UiWeak::new(&core).ok_or_else(holm_error)?,
-        start: UiWeak::new(&start).ok_or_else(holm_error)?,
-        tray: UiWeak::new(&tray).ok_or_else(holm_error)?,
+    let islands = IslandsUi {
+        canvas: UiWeak::new(&canvas).ok_or_else(islands_error)?,
+        core: UiWeak::new(&core).ok_or_else(islands_error)?,
+        start: UiWeak::new(&start).ok_or_else(islands_error)?,
+        tray: UiWeak::new(&tray).ok_or_else(islands_error)?,
         last: None,
     };
     // Insert only after every object was created: a failed setup leaves Explorer's original fill.
@@ -1500,27 +1500,27 @@ fn create_holm(background: &UIElement) -> windows_core::Result<HolmUi> {
     grid.cast::<Panel>()?
         .Children()?
         .InsertAt(0, &canvas.cast::<UIElement>()?)?;
-    Ok(holm)
+    Ok(islands)
 }
 
-fn holm_point(x: f64, y: f64) -> Point {
+fn islands_point(x: f64, y: f64) -> Point {
     Point {
         x: x as f32,
         y: y as f32,
     }
 }
 
-fn holm_line(
+fn islands_line(
     segments: &windows_collections::IVector<PathSegment>,
     x: f64,
     y: f64,
 ) -> windows_core::Result<()> {
     let segment = LineSegment::new()?;
-    segment.SetPoint(holm_point(x, y))?;
+    segment.SetPoint(islands_point(x, y))?;
     segments.Append(&segment.cast::<PathSegment>()?)
 }
 
-fn holm_curve(
+fn islands_curve(
     segments: &windows_collections::IVector<PathSegment>,
     control1: Point,
     control2: Point,
@@ -1533,118 +1533,118 @@ fn holm_curve(
     segments.Append(&segment.cast::<PathSegment>()?)
 }
 
-/// Mirrored Holm outline: one fill per island keeps the top corners and bottom concave
+/// Edge Islands outline: one fill per island keeps the top corners and bottom concave
 /// shoulders continuous, without the seams and square feet of overlapping Borders.
-fn holm_outline(body_width: f64, height: f64, radius: f64) -> windows_core::Result<PathGeometry> {
-    let e = HOLM_SHOULDER.min(height / 4.0);
+fn islands_outline(body_width: f64, height: f64, radius: f64) -> windows_core::Result<PathGeometry> {
+    let e = ISLANDS_SHOULDER.min(height / 4.0);
     let r = radius.min(body_width / 2.0).min(height - e);
     let left = e;
     let right = e + body_width;
     let k = 0.552_284_75;
     let geometry = PathGeometry::new()?;
     let figure = PathFigure::new()?;
-    figure.SetStartPoint(holm_point(left + r, 0.0))?;
+    figure.SetStartPoint(islands_point(left + r, 0.0))?;
     figure.SetIsClosed(true)?;
     let segments = figure.Segments()?;
-    holm_line(&segments, right - r, 0.0)?;
-    holm_curve(
+    islands_line(&segments, right - r, 0.0)?;
+    islands_curve(
         &segments,
-        holm_point(right - r + k * r, 0.0),
-        holm_point(right, r - k * r),
-        holm_point(right, r),
+        islands_point(right - r + k * r, 0.0),
+        islands_point(right, r - k * r),
+        islands_point(right, r),
     )?;
-    holm_line(&segments, right, height - e)?;
-    holm_curve(
+    islands_line(&segments, right, height - e)?;
+    islands_curve(
         &segments,
-        holm_point(right, height - e + k * e),
-        holm_point(right + e - k * e, height),
-        holm_point(right + e, height),
+        islands_point(right, height - e + k * e),
+        islands_point(right + e - k * e, height),
+        islands_point(right + e, height),
     )?;
-    holm_line(&segments, 0.0, height)?;
-    holm_curve(
+    islands_line(&segments, 0.0, height)?;
+    islands_curve(
         &segments,
-        holm_point(k * e, height),
-        holm_point(left, height - e + k * e),
-        holm_point(left, height - e),
+        islands_point(k * e, height),
+        islands_point(left, height - e + k * e),
+        islands_point(left, height - e),
     )?;
-    holm_line(&segments, left, r)?;
-    holm_curve(
+    islands_line(&segments, left, r)?;
+    islands_curve(
         &segments,
-        holm_point(left, r - k * r),
-        holm_point(left + r - k * r, 0.0),
-        holm_point(left + r, 0.0),
+        islands_point(left, r - k * r),
+        islands_point(left + r - k * r, 0.0),
+        islands_point(left + r, 0.0),
     )?;
     geometry.Figures()?.Append(&figure)?;
     Ok(geometry)
 }
 
-fn place_holm(
+fn place_islands(
     path: &Path,
     body: Span,
     bottom: f64,
     height: f64,
     radius: f64,
 ) -> windows_core::Result<()> {
-    let geometry = holm_outline(body.width(), height, radius)?;
+    let geometry = islands_outline(body.width(), height, radius)?;
     let frame = path.cast::<FrameworkElement>()?;
-    frame.SetWidth(body.width() + HOLM_SHOULDER * 2.0)?;
+    frame.SetWidth(body.width() + ISLANDS_SHOULDER * 2.0)?;
     frame.SetHeight(height)?;
     path.SetData(&geometry)?;
-    Canvas::SetLeft(path, body.left - HOLM_SHOULDER)?;
+    Canvas::SetLeft(path, body.left - ISLANDS_SHOULDER)?;
     Canvas::SetTop(path, bottom - height)
 }
 
-fn show_tray(ui: &HolmUi, tray: Option<Span>, height: f64) -> windows_core::Result<()> {
-    let panel = ui.tray.get().ok_or_else(holm_error)?;
+fn show_tray(ui: &IslandsUi, tray: Option<Span>, height: f64) -> windows_core::Result<()> {
+    let panel = ui.tray.get().ok_or_else(islands_error)?;
     panel
         .cast::<UIElement>()?
         .SetVisibility(if tray.is_some() { VISIBLE } else { COLLAPSED })?;
     if let Some(tray) = tray {
-        place_holm(
+        place_islands(
             &panel,
             tray,
             height,
-            height.min(HOLM_TRAY_HEIGHT),
-            HOLM_TRAY_RADIUS,
+            height.min(ISLANDS_TRAY_HEIGHT),
+            ISLANDS_TRAY_RADIUS,
         )?;
     }
     Ok(())
 }
 
-fn show_start(ui: &HolmUi, start: Option<Span>, height: f64) -> windows_core::Result<()> {
-    let panel = ui.start.get().ok_or_else(holm_error)?;
+fn show_start(ui: &IslandsUi, start: Option<Span>, height: f64) -> windows_core::Result<()> {
+    let panel = ui.start.get().ok_or_else(islands_error)?;
     panel
         .cast::<UIElement>()?
         .SetVisibility(if start.is_some() { VISIBLE } else { COLLAPSED })?;
     if let Some(start) = start {
-        place_holm(
+        place_islands(
             &panel,
             start,
             height,
-            height.min(HOLM_CORE_HEIGHT),
-            HOLM_CORE_RADIUS,
+            height.min(ISLANDS_CORE_HEIGHT),
+            ISLANDS_CORE_RADIUS,
         )?;
     }
     Ok(())
 }
 
-fn update_holm(ui: &mut HolmUi, layout: HolmLayout) -> windows_core::Result<()> {
+fn update_islands(ui: &mut IslandsUi, layout: IslandsLayout) -> windows_core::Result<()> {
     if ui.last == Some(layout) {
         return Ok(());
     }
     let (Some(canvas), Some(core)) = (ui.canvas.get(), ui.core.get()) else {
-        return Err(holm_error());
+        return Err(islands_error());
     };
     let frame = canvas.cast::<FrameworkElement>()?;
     frame.SetWidth(layout.width)?;
     frame.SetHeight(layout.height)?;
-    let core_height = layout.height.min(HOLM_CORE_HEIGHT);
-    place_holm(
+    let core_height = layout.height.min(ISLANDS_CORE_HEIGHT);
+    place_islands(
         &core,
         layout.core,
         layout.height,
         core_height,
-        HOLM_CORE_RADIUS,
+        ISLANDS_CORE_RADIUS,
     )?;
     show_start(ui, layout.start, layout.height)?;
     show_tray(ui, layout.tray, layout.height)?;
@@ -1652,11 +1652,11 @@ fn update_holm(ui: &mut HolmUi, layout: HolmLayout) -> windows_core::Result<()> 
     Ok(())
 }
 
-fn remove_holm(ui: &mut ItemUi) {
-    let Some(holm) = ui.holm.take() else {
+fn remove_islands(ui: &mut ItemUi) {
+    let Some(islands) = ui.islands.take() else {
         return;
     };
-    let Some(canvas) = holm.canvas.get() else {
+    let Some(canvas) = islands.canvas.get() else {
         return;
     };
     let _ = canvas
@@ -1681,24 +1681,24 @@ fn remove_holm(ui: &mut ItemUi) {
     }
 }
 
-fn apply_holm(item: &Item, background: &UIElement, ui: &mut ItemUi, enabled: bool) -> bool {
+fn apply_islands(item: &Item, background: &UIElement, ui: &mut ItemUi, enabled: bool) -> bool {
     if !enabled {
-        remove_holm(ui);
+        remove_islands(ui);
         return false;
     }
-    let Some(layout) = holm_layout(background, item.root) else {
-        remove_holm(ui);
+    let Some(layout) = islands_layout(background, item.root) else {
+        remove_islands(ui);
         return false;
     };
-    if ui.holm.is_none() {
-        ui.holm = create_holm(background).ok();
+    if ui.islands.is_none() {
+        ui.islands = create_islands(background).ok();
     }
-    if let Some(holm) = ui.holm.as_mut()
-        && update_holm(holm, layout).is_ok()
+    if let Some(islands) = ui.islands.as_mut()
+        && update_islands(islands, layout).is_ok()
     {
         return true;
     }
-    remove_holm(ui);
+    remove_islands(ui);
     false
 }
 
@@ -1710,11 +1710,11 @@ fn apply_item(item: &Item) {
     let Ok(mut ui) = item.ui.try_lock() else {
         return;
     };
-    let (config, holm) = {
+    let (config, islands) = {
         let state = lock(&STATE);
         (state.config(item.root), state.dock_shape == 1)
     };
-    let _ = apply_item_ui(item, &element, &mut ui, config, holm);
+    let _ = apply_item_ui(item, &element, &mut ui, config, islands);
 }
 
 fn apply_item_ui(
@@ -1722,7 +1722,7 @@ fn apply_item_ui(
     element: &UIElement,
     ui: &mut ItemUi,
     config: Config,
-    holm: bool,
+    islands: bool,
 ) -> windows_core::Result<()> {
     if item.bit != 0 {
         // Tray parts: only touched while hidden, so Explorer's own visibility stays as is otherwise.
@@ -1739,15 +1739,15 @@ fn apply_item_ui(
         }
         return Ok(());
     }
-    let holm_requested = holm && config.hide_background && item.background_fill;
-    let holm_installed = if item.background_fill {
-        apply_holm(item, element, ui, holm_requested)
+    let islands_requested = islands && config.hide_background && item.background_fill;
+    let islands_installed = if item.background_fill {
+        apply_islands(item, element, ui, islands_requested)
     } else {
         false
     };
     let custom_fill = config.hide_background
         && item.background_fill
-        && !holm_requested
+        && !islands_requested
         && (2..=4).contains(&config.accent_state);
     if item.background_fill {
         let shape = element.cast::<Shape>()?;
@@ -1823,9 +1823,9 @@ fn apply_item_ui(
             ui.applied_fill = None;
         }
     }
-    let opacity = if holm_installed
-        || (!item.background_fill && holm && config.hide_background)
-        || (!custom_fill && config.hide_background && !holm)
+    let opacity = if islands_installed
+        || (!item.background_fill && islands && config.hide_background)
+        || (!custom_fill && config.hide_background && !islands)
     {
         0.0
     } else {
@@ -1860,10 +1860,10 @@ fn apply_pinned(item: &Arc<Pinned>) {
     let Ok(mut ui) = item.ui.try_lock() else {
         return;
     };
-    let (config, holm, system_light, groups, icons, icon_revision, hovered, siblings) = {
+    let (config, islands, system_light, groups, icons, icon_revision, hovered, siblings) = {
         let state = lock(&STATE);
         let config = state.config(item.root);
-        let holm = state.dock_shape == 1;
+        let islands = state.dock_shape == 1;
         let groups = if config.identity_mask != 0 {
             state.groups.clone()
         } else {
@@ -1885,7 +1885,7 @@ fn apply_pinned(item: &Arc<Pinned>) {
         let hovered = state.hovered.as_ref().map(|h| (h.slot, h.parent));
         (
             config,
-            holm,
+            islands,
             state.start_logo_mode & 2 != 0,
             groups,
             state.stack_icons.clone(),
@@ -1931,7 +1931,7 @@ fn apply_pinned(item: &Arc<Pinned>) {
         icons.as_deref(),
         BadgeLook {
             icon_revision,
-            holm,
+            islands,
             accent_state: config.accent_state,
             accent_color: config.accent_color,
             system_light,
@@ -1970,7 +1970,7 @@ fn apply_pinned(item: &Arc<Pinned>) {
     }
     drop(ui);
     if visibility_changed {
-        refresh_holm_backgrounds();
+        refresh_islands_backgrounds();
     }
 }
 
@@ -2093,7 +2093,7 @@ fn update_badge(
                 count,
                 ui.image_mask,
                 stacks::FolderLook {
-                    holm: look.holm,
+                    islands: look.islands,
                     accent_state: look.accent_state,
                     accent_color: look.accent_color,
                     system_light: look.system_light,
@@ -2414,8 +2414,8 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
                     if hidden(&target) {
                         apply_item(&target);
                     }
-                    if target.bit == proto::TRAY_ALL && HOLM_ACTIVE.load(Ordering::Relaxed) {
-                        refresh_holm_backgrounds();
+                    if target.bit == proto::TRAY_ALL && ISLANDS_ACTIVE.load(Ordering::Relaxed) {
+                        refresh_islands_backgrounds();
                     }
                 });
             }),
@@ -2426,13 +2426,13 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
         if let Ok(revoker) = ui.cast::<FrameworkElement>().and_then(|frame| {
             frame.SizeChanged(move |_, _| {
                 guard((), || {
-                    if HOLM_ACTIVE.load(Ordering::Relaxed)
+                    if ISLANDS_ACTIVE.load(Ordering::Relaxed)
                         && let Some(item) = target.upgrade()
                     {
                         if item.background_fill {
                             apply_item(&item);
                         } else {
-                            refresh_holm_backgrounds();
+                            refresh_islands_backgrounds();
                         }
                     }
                 });
@@ -2495,7 +2495,7 @@ fn track_dock_part(diag: &IXamlDiagnostics, handle: InstanceHandle, app: bool, s
     if let Ok(revoker) = ui.cast::<FrameworkElement>().and_then(|frame| {
         frame.SizeChanged(move |_, _| {
             guard((), || {
-                refresh_holm_backgrounds();
+                refresh_islands_backgrounds();
             });
         })
     }) {
@@ -2513,7 +2513,7 @@ fn track_dock_part(diag: &IXamlDiagnostics, handle: InstanceHandle, app: bool, s
                     if target.search.load(Ordering::Acquire) {
                         apply_search(&target);
                     }
-                    refresh_holm_backgrounds();
+                    refresh_islands_backgrounds();
                 });
             }),
         );
@@ -2521,7 +2521,7 @@ fn track_dock_part(diag: &IXamlDiagnostics, handle: InstanceHandle, app: bool, s
     if search {
         apply_search(&part);
     }
-    refresh_holm_backgrounds();
+    refresh_islands_backgrounds();
 }
 
 fn hidden(item: &Item) -> bool {
@@ -2620,7 +2620,7 @@ fn track_pinned(diag: &IXamlDiagnostics, handle: InstanceHandle) {
             watch_pointer(&ui, &item);
             watch_drag_root(&ui, item.root);
             apply_pinned(&item);
-            refresh_holm_backgrounds();
+            refresh_islands_backgrounds();
             return;
         }
     }
@@ -2728,7 +2728,7 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
         let queue = item.queue.clone();
         enqueue(&queue, move || {
             if let Ok(mut ui) = item.ui.try_lock() {
-                remove_holm(&mut ui);
+                remove_islands(&mut ui);
             }
         });
     }
@@ -2748,7 +2748,7 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
     for root in roots {
         refresh(Some(root));
     }
-    refresh_holm_backgrounds();
+    refresh_islands_backgrounds();
 }
 
 fn remove_pinned_child(panel: &Panel, child: &Border) {
@@ -2815,7 +2815,7 @@ pub(crate) fn on_message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> 
                 return Some(0);
             }
             lock(&STATE).dock_shape = w as u32;
-            HOLM_ACTIVE.store(w == 1, Ordering::Relaxed);
+            ISLANDS_ACTIVE.store(w == 1, Ordering::Relaxed);
             refresh(None);
             refresh_start_logos();
             Some(1)
@@ -4780,7 +4780,7 @@ pub(crate) fn restore_all() {
         state.dock_shape = 0;
         state.search_hidden = false;
         state.start_logo_mode = 0;
-        HOLM_ACTIVE.store(false, Ordering::Relaxed);
+        ISLANDS_ACTIVE.store(false, Ordering::Relaxed);
         state.hover_mode = 0;
         state.wheel_cycle = false;
         state.monitors.clear();
@@ -4865,7 +4865,7 @@ mod start_logo_tests {
     use super::*;
 
     #[test]
-    fn start_logo_defaults_to_native_and_holm_uses_white() {
+    fn start_logo_defaults_to_native_and_islands_uses_white() {
         let config = Config {
             hide_background: true,
             accent_state: 2,
@@ -4919,7 +4919,7 @@ mod start_logo_tests {
 }
 
 #[cfg(test)]
-mod holm_tests {
+mod islands_tests {
     use super::*;
 
     #[test]
@@ -4964,14 +4964,14 @@ mod holm_tests {
         );
         assert_eq!(tray_content_or_frame(None, Some(frame), app, 1920.0), None);
         assert!(
-            holm_islands(1920.0, 52.0, app, None, Some(leaves))
+            build_island_layout(1920.0, 52.0, app, None, Some(leaves))
                 .is_some_and(|layout| layout.tray.is_some())
         );
     }
 
     #[test]
     fn decorative_padding_shrinks_before_a_real_gap_is_merged() {
-        let separated = holm_islands(
+        let separated = build_island_layout(
             1000.0,
             52.0,
             Span {
@@ -4997,7 +4997,7 @@ mod holm_tests {
                 },
             ))
         );
-        let crowded = holm_islands(
+        let crowded = build_island_layout(
             1000.0,
             52.0,
             Span {
@@ -5011,7 +5011,7 @@ mod holm_tests {
             }),
         );
         assert!(crowded.is_some_and(|layout| layout.tray.is_none()));
-        let no_inner_padding = holm_islands(
+        let no_inner_padding = build_island_layout(
             1000.0,
             52.0,
             Span {
@@ -5031,7 +5031,7 @@ mod holm_tests {
     fn shoulder_tips_do_not_touch_when_rounded_spans_leave_a_twelve_dip_body_gap() {
         // The raw controls are just short of the gap needed to trim padding. Rounding the
         // padded spans leaves a 12 DIP body gap. Splitting would make the two tips touch.
-        let layout = holm_islands(
+        let layout = build_island_layout(
             1000.0,
             52.0,
             Span {
@@ -5135,10 +5135,10 @@ mod holm_tests {
                 right: 233.0
             })
         );
-        let layout = holm_islands(1280.0, 52.0, app, start, None);
+        let layout = build_island_layout(1280.0, 52.0, app, start, None);
         assert!(layout.is_some_and(|layout| {
             layout.start.is_some_and(|start| {
-                start.width() <= 70.0 && layout.core.left - start.right >= HOLM_MIN_GAP
+                start.width() <= 70.0 && layout.core.left - start.right >= ISLANDS_MIN_GAP
             })
         }));
     }

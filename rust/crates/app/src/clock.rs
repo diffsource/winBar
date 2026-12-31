@@ -35,7 +35,7 @@ pub struct Clock {
     zones: Vec<(String, Option<DYNAMIC_TIME_ZONE_INFORMATION>)>,
     world: Vec<String>,
     language: Language,
-    holm: bool,
+    islands: bool,
 }
 
 /// DesignClock.VisibleBar: the part of a bar on its screen, or `None` while it is (partly)
@@ -193,17 +193,17 @@ impl Clock {
         bars: &[Taskbar],
         world: &[String],
         language: Language,
-        holm: bool,
+        islands: bool,
         want: impl Fn(&Taskbar) -> Want,
     ) {
-        if self.language != language || self.holm != holm {
+        if self.language != language || self.islands != islands {
             self.card_drawn = None;
             for pill in self.pills.values_mut() {
                 pill.drawn = None;
             }
         }
         self.language = language;
-        self.holm = holm;
+        self.islands = islands;
         if self.world != world {
             self.world = world.to_vec();
             self.zones.clear();
@@ -247,7 +247,7 @@ impl Clock {
                 dpi_scale(bar.bounds),
             );
             let bottom = bar.bounds.top >= bar.screen.bounds.top + bar.screen.bounds.height() / 2;
-            if holm {
+            if islands {
                 let height = bounds.height();
                 bounds.top = if bottom {
                     visible.bottom - height
@@ -261,7 +261,7 @@ impl Clock {
             pill.bottom = bottom;
             pill.zone = wanted.second_zone;
             if pill.drawn != Some((bounds, pill.layout, minute)) || !pill.surface.visible {
-                paint_pill(pill, bounds, language, holm);
+                paint_pill(pill, bounds, language, islands);
             }
         }
         self.pills
@@ -274,10 +274,10 @@ impl Clock {
     /// Minute tick: repaint every shown pill.
     pub fn tick(&mut self) {
         let language = self.language;
-        let holm = self.holm;
+        let islands = self.islands;
         for pill in self.pills.values_mut().filter(|p| p.surface.visible) {
             let bounds = pill.surface.bounds;
-            paint_pill(pill, bounds, language, holm);
+            paint_pill(pill, bounds, language, islands);
         }
         self.card_drawn = None;
     }
@@ -401,9 +401,9 @@ impl Clock {
             Language::Chinese => "世界时间",
             Language::English => "WORLD TIME",
         };
-        let holm = self.holm;
-        card.draw(bounds, scale, if holm { 255 } else { 250 }, |c| {
-            if holm {
+        let islands = self.islands;
+        card.draw(bounds, scale, if islands { 255 } else { 250 }, |c| {
+            if islands {
                 c.fill_round((0.0, 0.0, 250.0, base_h), 20.0, 0x000000);
             } else {
                 c.panel((250.0, base_h), 8.0, 0x1B2536, 0x5E779A);
@@ -414,7 +414,7 @@ impl Clock {
                 10.0,
                 700,
                 Align::Left,
-                if holm { 0xA6A6A6 } else { 0x7DA2D3 },
+                if islands { 0xA6A6A6 } else { 0x7DA2D3 },
             );
             for (row, (label, value)) in rows.iter().enumerate() {
                 let y = 39.0 + row as f32 * 43.0;
@@ -422,7 +422,7 @@ impl Clock {
                     c.line(
                         (17.0, y - 4.0),
                         (233.0, y - 4.0),
-                        if holm { 0x333333 } else { 0x3E526F },
+                        if islands { 0x333333 } else { 0x3E526F },
                     );
                 }
                 c.text(
@@ -431,7 +431,7 @@ impl Clock {
                     12.0,
                     400,
                     Align::Left,
-                    if holm { 0xA6A6A6 } else { 0xB1C9E7 },
+                    if islands { 0xA6A6A6 } else { 0xB1C9E7 },
                 );
                 c.text(
                     value,
@@ -447,7 +447,7 @@ impl Clock {
     }
 }
 
-fn paint_pill(pill: &mut Pill, bounds: Rect, language: Language, holm: bool) {
+fn paint_pill(pill: &mut Pill, bounds: Rect, language: Language, islands: bool) {
     let time = now();
     let layout = pill.layout;
     let (w, h) = if layout == 1 {
@@ -459,7 +459,7 @@ fn paint_pill(pill: &mut Pill, bounds: Rect, language: Language, holm: bool) {
     let date = date_text(&time, language);
     let bottom = pill.bottom;
     pill.surface.draw(bounds, pill.scale, 255, |c| {
-        if holm {
+        if islands {
             // The off-surface half of the rounded rectangle is clipped at the screen edge.
             let top = if bottom { 0.0 } else { -18.0 };
             c.fill_round((0.0, top, w, h + 18.0), 18.0, 0x000000);
@@ -479,7 +479,7 @@ fn paint_pill(pill: &mut Pill, bounds: Rect, language: Language, holm: bool) {
                 10.0,
                 400,
                 Align::Center,
-                if holm { 0xA6A6A6 } else { 0xA5C6F5 },
+                if islands { 0xA6A6A6 } else { 0xA5C6F5 },
             );
         }
     });

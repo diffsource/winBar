@@ -112,21 +112,22 @@ const WS_VSCROLL: u32 = 0x0020_0000;
 const WS_CLIPCHILDREN: u32 = 0x0200_0000;
 const SWP_MOVE_ONLY: u32 = 0x0004 | 0x0010; // NOZORDER | NOACTIVATE
 
-// Neutral surfaces and one cool accent keep the many controls calm. Values are 0xRRGGBB.
-const SIDEBAR: u32 = 0xF1F3F5;
-const SIDEBAR_ACTIVE: u32 = 0xDFE8F0;
-const SIDEBAR_TEXT: u32 = 0x2E4053;
-const SIDEBAR_ACCENT: u32 = 0x376F9F;
-const BACKGROUND: u32 = 0xF5F7F9;
-const CARD: u32 = 0xFFFFFF;
-const CARD_BORDER: u32 = 0xDFE5EB;
-const INK: u32 = 0x172535;
-const MUTED: u32 = 0x607184;
-const ACCENT: u32 = 0x376F9F;
-const CONTROL: u32 = 0xFAFBFC;
-const CONTROL_BORDER: u32 = 0xCDD7E1;
-const TRACK_OFF: u32 = 0xCBD5DF;
-const DISABLED: u32 = 0x91A0AE;
+// Matte charcoal surfaces and a single blue accent. Values are 0xRRGGBB.
+const SIDEBAR: u32 = 0x17181B;
+const SIDEBAR_ACTIVE: u32 = 0x35373C;
+const SIDEBAR_TEXT: u32 = 0xD5D8DE;
+const SIDEBAR_ACCENT: u32 = 0x0A84FF;
+const BACKGROUND: u32 = 0x202124;
+const CARD: u32 = 0x2C2D31;
+const CARD_BORDER: u32 = 0x414349;
+const INK: u32 = 0xF5F6F7;
+const MUTED: u32 = 0xA9AEB7;
+const ACCENT: u32 = 0x0A84FF;
+const SWITCH_ON: u32 = 0x30D158;
+const CONTROL: u32 = 0x393B40;
+const CONTROL_BORDER: u32 = 0x575A61;
+const TRACK_OFF: u32 = 0x63666D;
+const DISABLED: u32 = 0x92969E;
 
 /// Sidebar width and the logo area above the page list, in logical pixels.
 const SIDE: i32 = 216;
@@ -194,6 +195,25 @@ const GLYPHS: [char; 15] = [
     '\u{E896}', // Updates
 ];
 
+const NAV_GROUP_BASE: usize = 100;
+const NAV_GROUP_TASKBAR: usize = NAV_GROUP_BASE + 1;
+const NAV_GROUP_LAYOUTS: usize = NAV_GROUP_BASE + 2;
+const NAV_GROUP_SYSTEM: usize = NAV_GROUP_BASE + 3;
+const NAV_LAYOUT: [usize; 19] = [
+    0, NAV_GROUP_BASE, 1, 3, 4, NAV_GROUP_TASKBAR, 2, 5, 6, 7, 8,
+    NAV_GROUP_LAYOUTS, 9, 10, 11, 12, NAV_GROUP_SYSTEM, 13, 14,
+];
+
+fn nav_name(entry: usize, names: &[String], lang: crate::Language) -> Option<String> {
+    match entry {
+        NAV_GROUP_BASE => Some(pages::text(lang, "Look and feel", "Aussehen", "Uussehe")),
+        NAV_GROUP_TASKBAR => Some(pages::text(lang, "Taskbar", "Taskleiste", "Taskleischte")),
+        NAV_GROUP_LAYOUTS => Some(pages::text(lang, "Layouts", "Layouts", "Layouts")),
+        NAV_GROUP_SYSTEM => Some(pages::text(lang, "System", "System", "System")),
+        page => names.get(page).cloned(),
+    }
+}
+
 fn blend(from: u32, to: u32, amount: f32) -> u32 {
     let mix = |shift: u32| {
         let (a, b) = (
@@ -259,7 +279,7 @@ enum Shape {
     Header,
     Section,
     Hint,
-    ChoiceHint,
+    ChoiceHint(usize),
     Preview(u32),
     Check,
     Choice,
@@ -285,6 +305,8 @@ struct Ui {
     host: HWND,
     page: usize,
     nav_pages: Vec<usize>,
+    /// One expanded explanation, scoped to a page and its row position.
+    expanded_help: Option<(usize, usize)>,
     search_index: Vec<String>,
     scroll: i32,
     content: i32,
@@ -298,6 +320,8 @@ struct Ui {
     outside: Vec<HWND>,
     /// Section spans as (left, top, width, bottom) in page pixels, scroll not applied.
     cards: Vec<(i32, i32, i32, i32)>,
+    /// Hairline dividers between controls in a section.
+    dividers: Vec<(i32, i32, i32)>,
     /// Decorative taskbar previews as (left, top, width, height, shape) in page pixels.
     previews: Vec<(i32, i32, i32, i32, u32)>,
     fields: Vec<(&'static str, HWND)>,
@@ -523,9 +547,9 @@ pub fn open(page: Option<usize>) {
             return;
         }
         let dpi = GetDpiForWindow(window).max(96) as i32;
-        // The title bar and Settings use one light neutral surface.
-        let light_mode = 0u32;
-        let _ = DwmSetWindowAttribute(window, 20, &light_mode as *const u32 as LPCVOID, 4);
+        // Keep the native caption buttons and menu surfaces in the same dark mode.
+        let dark_mode = 1u32;
+        let _ = DwmSetWindowAttribute(window, 20, &dark_mode as *const u32 as LPCVOID, 4);
         for (attribute, rgb) in [(35u32, SIDEBAR), (34, SIDEBAR), (36, INK)] {
             let value = colorref(rgb);
             let _ = DwmSetWindowAttribute(window, attribute, &value as *const u32 as LPCVOID, 4);
@@ -590,9 +614,9 @@ pub fn open(page: Option<usize>) {
             instance(),
             core::ptr::null_mut(),
         );
-        let light = win::wide("Explorer");
-        let _ = SetWindowTheme(list, PCWSTR(light.as_ptr()), PCWSTR::null());
-        let _ = SetWindowTheme(search, PCWSTR(light.as_ptr()), PCWSTR::null());
+        let dark = win::wide("DarkMode_Explorer");
+        let _ = SetWindowTheme(list, PCWSTR(dark.as_ptr()), PCWSTR::null());
+        let _ = SetWindowTheme(search, PCWSTR(dark.as_ptr()), PCWSTR::null());
         let page = page.unwrap_or(1);
         let state = Ui {
             window,
@@ -602,6 +626,7 @@ pub fn open(page: Option<usize>) {
             host,
             page,
             nav_pages: Vec::new(),
+            expanded_help: None,
             search_index: Vec::new(),
             scroll: 0,
             content: 0,
@@ -612,6 +637,7 @@ pub fn open(page: Option<usize>) {
             hints: Vec::new(),
             outside: Vec::new(),
             cards: Vec::new(),
+            dividers: Vec::new(),
             previews: Vec::new(),
             fields: Vec::new(),
             kept: Vec::new(),
@@ -714,7 +740,11 @@ fn fill_list() {
             .collect();
         with_ui(|ui| ui.search_index.clone_from(&index));
     }
-    let nav_pages = matching_pages(&index, query, pages::count());
+    let nav_pages = if query.is_empty() {
+        NAV_LAYOUT.to_vec()
+    } else {
+        matching_pages(&index, query, pages::count())
+    };
     with_ui(|ui| ui.nav_pages.clone_from(&nav_pages));
     set_text(window, &pages::title(lang));
     set_font(list, font);
@@ -743,11 +773,11 @@ fn fill_list() {
         // Every page remains reachable by keyboard, even in a short window.
         SendMessageW(list, 0x01A0, 0, (33 * dpi / 96) as LPARAM); // LB_SETITEMHEIGHT
         let names = pages::names(lang);
-        for &page in &nav_pages {
-            let Some(name) = names.get(page) else {
+        for &entry in &nav_pages {
+            let Some(name) = nav_name(entry, &names, lang) else {
                 continue;
             };
-            let name = win::wide(name);
+            let name = win::wide(&name);
             SendMessageW(list, 0x0180, 0, name.as_ptr() as LPARAM); // LB_ADDSTRING
         }
         let selected = selected_nav_index(&nav_pages, page);
@@ -954,7 +984,7 @@ impl Ui {
         self.generation = self.generation.wrapping_add(1);
         // Titles and the description sit above the compact section rows.
         let mut lead = false;
-        for row in rows {
+        for (row_index, row) in rows.into_iter().enumerate() {
             let card = match &row {
                 Row::Header(_) => {
                     lead = true;
@@ -970,7 +1000,6 @@ impl Ui {
                     true
                 }
             };
-            let choice_hint = matches!(&row, Row::ChoiceHint(_));
             let placed = match row {
                 Row::Header(text) => Placed {
                     shape: Shape::Header,
@@ -990,17 +1019,41 @@ impl Ui {
                     controls: Vec::new(),
                     card,
                 },
-                Row::Hint(text) | Row::ChoiceHint(text) => {
+                Row::Hint(text) => {
                     let label = self.label(&text, 0);
                     self.hints.push(label);
                     Placed {
-                        shape: if choice_hint {
-                            Shape::ChoiceHint
-                        } else {
-                            Shape::Hint
-                        },
+                        shape: Shape::Hint,
                         label,
                         controls: Vec::new(),
+                        card,
+                    }
+                }
+                Row::ChoiceHint(text) => {
+                    let label = self.label(&text, 0);
+                    self.hints.push(label);
+                    let lang = crate::current_language();
+                    let accessible = pages::text(
+                        lang,
+                        "More information",
+                        "Weitere Informationen",
+                        "Meh Informatione",
+                    );
+                    let id = FIRST_ID + self.controls.len();
+                    let button = self.create("BUTTON", &accessible, WS_TABSTOP | 0x4000, 0, id);
+                    let _ = unsafe { SetWindowLongPtrW(button, -21, 2) }; // an accessible icon button
+                    let page = self.page;
+                    let info = act(move |_, _| {
+                        with_ui(|ui| {
+                            let key = (page, row_index);
+                            ui.expanded_help = (ui.expanded_help != Some(key)).then_some(key);
+                        });
+                    });
+                    let index = self.add(button, Kind::Button, Some(info), 0);
+                    Placed {
+                        shape: Shape::ChoiceHint(row_index),
+                        label,
+                        controls: vec![(index, self.px(24))],
                         card,
                     }
                 }
@@ -1066,6 +1119,10 @@ impl Ui {
                                 0,
                                 id,
                             );
+                            let theme = win::wide("DarkMode_Explorer");
+                            let _ = unsafe {
+                                SetWindowTheme(combo, PCWSTR(theme.as_ptr()), PCWSTR::null())
+                            };
                             for option in &options {
                                 let option = win::wide(option);
                                 unsafe {
@@ -1115,7 +1172,7 @@ impl Ui {
                         SendMessageW(track, 0x0405, 1, value as LPARAM); // TBM_SETPOS
                         SendMessageW(track, 0x0415, 0, ((max - min) / 10).max(1) as LPARAM); // TBM_SETPAGESIZE
                     }
-                    let theme = win::wide("Explorer");
+                    let theme = win::wide("DarkMode_Explorer");
                     let _ =
                         unsafe { SetWindowTheme(track, PCWSTR(theme.as_ptr()), PCWSTR::null()) };
                     let readout = self.label(&format!("{value}{unit}"), 0);
@@ -1265,8 +1322,11 @@ impl Ui {
             let mut y = self.px(14);
             let mut spots: Vec<(usize, i32, i32)> = Vec::new();
             let mut cards = Vec::new();
+            let mut dividers = Vec::new();
             let mut previews = Vec::new();
             let mut open: Option<i32> = None;
+            let mut choice_help_anchor: Option<(i32, i32, i32)> = None;
+            let mut divider_ready = false;
             for row in &self.rows {
                 if row.card && open.is_none() {
                     open = Some(y);
@@ -1283,6 +1343,15 @@ impl Ui {
                 } else {
                     (outer + self.px(3), (card_width - self.px(6)).max(1))
                 };
+                if !row.card {
+                    divider_ready = false;
+                } else if matches!(row.shape, Shape::Check | Shape::Choice | Shape::Slider | Shape::Buttons | Shape::Item) {
+                    if divider_ready {
+                        dividers.push((margin, y + self.px(2), width));
+                        y += self.px(10);
+                    }
+                    divider_ready = true;
+                }
                 let column = self.px(300).min(width / 2);
                 match row.shape {
                     Shape::Preview(dock_shape) => {
@@ -1290,7 +1359,7 @@ impl Ui {
                         previews.push((margin, y, width, h, dock_shape));
                         y += h + self.px(10);
                     }
-                    Shape::Header | Shape::Section | Shape::Hint | Shape::ChoiceHint => {
+                    Shape::Header | Shape::Section | Shape::Hint => {
                         let (font, before, after) = match row.shape {
                             Shape::Header => (2, 0, self.px(5)),
                             Shape::Section => (1, self.px(14), self.px(7)),
@@ -1302,6 +1371,35 @@ impl Ui {
                         let h = self.text_height(row.label, text_width, font);
                         self.place(row.label, x, y - self.scroll, text_width, h);
                         y += h + after;
+                    }
+                    Shape::ChoiceHint(row_index) => {
+                        if let Some(&(index, _)) = row.controls.first() {
+                            let (top, height, x) = choice_help_anchor
+                                .unwrap_or((y, self.px(24), margin + width - self.px(24)));
+                            let button_y = top + (height - self.px(24)).max(0) / 2;
+                            self.place(
+                                self.controls[index].window,
+                                x,
+                                button_y - self.scroll,
+                                self.px(24),
+                                self.px(24),
+                            );
+                            spots.push((index, button_y, self.px(24)));
+                        }
+                        let expanded = self.expanded_help == Some((self.page, row_index));
+                        let _ = unsafe { ShowWindow(row.label, if expanded { 5 } else { 0 }) };
+                        if expanded {
+                            let text_width = (width - self.px(30)).max(1);
+                            let h = self.text_height(row.label, text_width, 0);
+                            self.place(
+                                row.label,
+                                margin + self.px(30),
+                                y - self.scroll + self.px(3),
+                                text_width,
+                                h,
+                            );
+                            y += h + self.px(12);
+                        }
                     }
                     Shape::Check => {
                         let Some(&(index, _)) = row.controls.first() else {
@@ -1316,15 +1414,17 @@ impl Ui {
                         y += h + self.px(2);
                     }
                     Shape::Choice => {
+                        let row_top = y;
                         let count = row.controls.len().max(1) as i32;
                         let gap = self.px(8);
-                        let label_width = width - column - self.px(16);
+                        let label_width = width - column - self.px(44);
                         let lh = self.text_height(row.label, label_width, 0);
                         let field = self.px(32);
                         if width < self.px(520) || lh > self.px(40) {
                             // At narrow widths, put the label above full-width controls.
-                            let label_height = self.text_height(row.label, width, 0);
-                            self.place(row.label, margin, y - self.scroll, width, label_height);
+                            let narrow_label_width = (width - self.px(30)).max(1);
+                            let label_height = self.text_height(row.label, narrow_label_width, 0);
+                            self.place(row.label, margin, y - self.scroll, narrow_label_width, label_height);
                             let control_y = y + label_height + self.px(6);
                             let each = (width - gap * (count - 1)) / count;
                             let mut x = margin;
@@ -1345,6 +1445,7 @@ impl Ui {
                                 spots.push((index, y, label_height + self.px(6) + field));
                                 x += each + gap;
                             }
+                            choice_help_anchor = Some((row_top, label_height, margin + width - self.px(24)));
                             y = control_y + field + self.px(8);
                             continue;
                         }
@@ -1371,6 +1472,7 @@ impl Ui {
                             spots.push((index, y, h));
                             x += each + gap;
                         }
+                        choice_help_anchor = Some((row_top, h, margin + label_width + self.px(4)));
                         y += h + self.px(2);
                     }
                     Shape::Slider => {
@@ -1507,6 +1609,7 @@ impl Ui {
                 cards.push((outer, top, card_width, y));
             }
             self.cards = cards;
+            self.dividers = dividers;
             self.previews = previews;
             for (index, top, height) in spots {
                 self.controls[index].top = top;
@@ -1575,17 +1678,24 @@ fn guarded(f: impl FnOnce() -> Option<LRESULT>) -> Option<LRESULT> {
 }
 
 fn activate_selected_page() -> bool {
-    let Some((list, nav_pages)) = with_ui(|ui| (ui.list, ui.nav_pages.clone())) else {
-        return false;
-    };
-    let item = unsafe { SendMessageW(list, 0x0188, 0, 0) }; // LB_GETCURSEL
-    let Some(page) = (item >= 0)
-        .then(|| nav_pages.get(item as usize).copied())
-        .flatten()
-        .or_else(|| nav_pages.first().copied())
+    let Some((list, nav_pages, active_page)) =
+        with_ui(|ui| (ui.list, ui.nav_pages.clone(), ui.page))
     else {
         return false;
     };
+    let item = unsafe { SendMessageW(list, 0x0188, 0, 0) }; // LB_GETCURSEL
+    let selected = (item >= 0)
+        .then(|| nav_pages.get(item as usize).copied())
+        .flatten();
+    let Some(page) = selected else {
+        return false;
+    };
+    if page >= NAV_GROUP_BASE {
+        if let Some(index) = selected_nav_index(&nav_pages, active_page) {
+            unsafe { SendMessageW(list, 0x0186, index, 0) }; // LB_SETCURSEL
+        }
+        return false;
+    }
     with_ui(|ui| {
         ui.page = page;
         ui.scroll = 0;
@@ -1680,10 +1790,26 @@ fn main_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRES
             return Some(0);
         }
         0x002E => {
-            // WM_VKEYTOITEM: Enter opens the focused result; arrows retain listbox behavior.
+            // WM_VKEYTOITEM: skip noninteractive group headings with the arrow keys.
             if w & 0xFFFF == 0x0D && with_ui(|ui| ui.list == l as HWND).unwrap_or(false) {
                 activate_selected_page();
                 return Some(-2); // handled without moving the caret
+            }
+            if matches!(w & 0xFFFF, 0x26 | 0x28)
+                && let Some((list, entries)) = with_ui(|ui| (ui.list, ui.nav_pages.clone()))
+            {
+                let current = unsafe { SendMessageW(list, 0x0188, 0, 0) };
+                let step: isize = if w & 0xFFFF == 0x28 { 1 } else { -1 };
+                let mut next = current as isize + step;
+                while next >= 0 && (next as usize) < entries.len() {
+                    if entries[next as usize] < NAV_GROUP_BASE {
+                        unsafe { SendMessageW(list, 0x0186, next as usize, 0) };
+                        activate_selected_page();
+                        break;
+                    }
+                    next += step;
+                }
+                return Some(-2);
             }
             return Some(-1); // let the listbox handle navigation keys
         }
@@ -2088,17 +2214,10 @@ fn draw_nav(item: &DRAWITEMSTRUCT) {
     let r = item.rcItem;
     let (w, h) = ((r.right - r.left) as f32 / s, (r.bottom - r.top) as f32 / s);
     let index = item.itemID as usize;
-    let (page, active_page, searching) = with_ui(|ui| {
-        (
-            ui.nav_pages.get(index).copied(),
-            ui.page,
-            !text_of(ui.search).trim().is_empty(),
-        )
-    })
-    .unwrap_or((None, usize::MAX, false));
-    let name = pages::names(crate::current_language())
-        .into_iter()
-        .nth(page.unwrap_or(usize::MAX));
+    let (page, active_page) = with_ui(|ui| (ui.nav_pages.get(index).copied(), ui.page))
+        .unwrap_or((None, usize::MAX));
+    let lang = crate::current_language();
+    let name = page.and_then(|entry| nav_name(entry, &pages::names(lang), lang));
     let selected = item.itemState & 0x1 != 0; // ODS_SELECTED
     let active = page == Some(active_page);
     // ODS_FOCUS without ODS_NOFOCUSRECT: a ring only while keyboard cues show.
@@ -2106,10 +2225,18 @@ fn draw_nav(item: &DRAWITEMSTRUCT) {
     gfx::paint_dc(item.hDC, r, s, |c| {
         c.fill_rect((0.0, 0.0, w, h), SIDEBAR);
         let Some(name) = name else { return };
-        let pill = h - 2.0;
-        if !searching && matches!(page, Some(5 | 9 | 13)) {
-            c.fill_rect((8.0, 0.0, w - 16.0, 1.0), CARD_BORDER);
+        if page.is_some_and(|entry| entry >= NAV_GROUP_BASE) {
+            c.text_variable_ellipsis(
+                &name,
+                (7.0, 5.0, w - 14.0, h - 7.0),
+                11.0,
+                600,
+                Align::Left,
+                MUTED,
+            );
+            return;
         }
+        let pill = h - 2.0;
         if active {
             c.fill_round((0.0, 1.0, w, pill), 7.0, SIDEBAR_ACTIVE);
             c.fill_round(
@@ -2131,14 +2258,14 @@ fn draw_nav(item: &DRAWITEMSTRUCT) {
             SIDEBAR_TEXT
         };
         if let Some(&glyph) = page.and_then(|page| GLYPHS.get(page)) {
-            let tint = if active { SIDEBAR_ACCENT } else { color };
+            let tint = if active { SIDEBAR_ACCENT } else { MUTED };
             c.glyph(glyph, (3.0, 1.0, 34.0, pill), 15.0, tint);
         }
         let weight = if active { 600 } else { 500 };
         c.text_variable_ellipsis(
             &name,
             (39.0, 1.0, w - 43.0, pill),
-            13.0,
+            14.0,
             weight,
             Align::Left,
             color,
@@ -2151,7 +2278,7 @@ fn draw_nav(item: &DRAWITEMSTRUCT) {
 
 /// A small, schematic preview makes the selected silhouette clear without loading any assets.
 fn paint_taskbar_preview(c: &gfx::Canvas, (x, y, w, h): (f32, f32, f32, f32), shape: u32) {
-    c.fill_round((x, y, w, h), 10.0, 0xEDF1F4);
+    c.fill_round((x, y, w, h), 10.0, 0x45484F);
     c.outline_round((x + 0.5, y + 0.5, w - 1.0, h - 1.0), 10.0, 1.0, CARD_BORDER);
 
     let bar_y = y + h - 36.0;
@@ -2168,8 +2295,8 @@ fn paint_taskbar_preview(c: &gfx::Canvas, (x, y, w, h): (f32, f32, f32, f32), sh
     } else {
         let dock_x = x + 10.0;
         let dock_w = w - 20.0;
-        c.fill_round((dock_x, bar_y, dock_w, 36.0), 12.0, 0x213246);
-        c.fill_rect((dock_x, bar_y + 17.0, dock_w, 19.0), 0x213246);
+        c.fill_round((dock_x, bar_y, dock_w, 36.0), 12.0, 0x263244);
+        c.fill_rect((dock_x, bar_y + 17.0, dock_w, 19.0), 0x263244);
         (dock_x, dock_w, dock_x + dock_w - 112.0, 112.0)
     };
 
@@ -2214,8 +2341,9 @@ fn paint_page(window: HWND) {
     let mut client = RECT::default();
     let _ = unsafe { GetClientRect(window, &mut client) };
     let s = scale_of(window);
-    let (cards, previews, scroll) =
-        with_ui(|ui| (ui.cards.clone(), ui.previews.clone(), ui.scroll)).unwrap_or_default();
+    let (cards, dividers, previews, scroll) =
+        with_ui(|ui| (ui.cards.clone(), ui.dividers.clone(), ui.previews.clone(), ui.scroll))
+            .unwrap_or_default();
     let px = |v: i32| v as f32 / s;
     let (w, h) = (px(client.right), px(client.bottom));
     gfx::paint_dc(dc, client, s, |c| {
@@ -2232,6 +2360,12 @@ fn paint_page(window: HWND) {
                 1.0 / s,
                 CARD_BORDER,
             );
+        }
+        for (left, top, width) in dividers {
+            let y = px(top - scroll);
+            if y >= 0.0 && y <= h {
+                c.fill_rect((px(left), y, px(width), 1.0 / s), blend(CARD, CARD_BORDER, 0.65));
+            }
         }
         for (left, top, width, height, shape) in previews {
             let (x, y, pw, ph) = (px(left), px(top - scroll), px(width), px(height));
@@ -2251,7 +2385,8 @@ fn draw_control(draw: &NMCUSTOMDRAW) -> LRESULT {
     }
     let window = draw.hdr.hwndFrom;
     let check = unsafe { GetWindowLongPtrW(window, -16) } & 0xF == 0x3; // GWL_STYLE: BS_AUTOCHECKBOX
-    let menu_choice = unsafe { GetWindowLongPtrW(window, -21) } == 1; // GWLP_USERDATA
+    let marker = unsafe { GetWindowLongPtrW(window, -21) }; // GWLP_USERDATA
+    let menu_choice = marker == 1;
     let state = draw.uItemState;
     // CDIS_HOT, CDIS_SELECTED (pressed), CDIS_FOCUS with CDIS_SHOWKEYBOARDCUES
     let (hot, pressed) = (state & 0x40 != 0, state & 0x1 != 0);
@@ -2260,14 +2395,26 @@ fn draw_control(draw: &NMCUSTOMDRAW) -> LRESULT {
     let s = scale_of(window);
     let r = draw.rc;
     let (w, h) = ((r.right - r.left) as f32 / s, (r.bottom - r.top) as f32 / s);
+    if marker == 2 {
+        gfx::paint_dc(draw.hdc, r, s, |c| {
+            c.fill_rect((0.0, 0.0, w, h), CARD);
+            let tint = if hot { ACCENT } else { MUTED };
+            c.outline_round((1.5, 1.5, w - 3.0, h - 3.0), (h - 3.0) / 2.0, 1.2, tint);
+            c.glyph('\u{E946}', (0.0, 0.0, w, h), 13.0, tint);
+            if focus {
+                c.outline_round((0.5, 0.5, w - 1.0, h - 1.0), (h - 1.0) / 2.0, 2.0, ACCENT);
+            }
+        });
+        return 4; // CDRF_SKIPDEFAULT; the HWND retains its accessible label
+    }
     let mut text_box = r;
     let flags = if check {
         let on = unsafe { SendMessageW(window, 0x00F0, 0, 0) } == 1; // BM_GETCHECK
         let (tw, th) = (42.0, 22.0);
         let (tx, ty) = (w - tw - 2.0, (h - th) / 2.0);
         let fill = match (enabled, on) {
-            (true, true) if hot => blend(ACCENT, 0xFFFFFF, 0.08),
-            (true, true) => ACCENT,
+            (true, true) if hot => blend(SWITCH_ON, 0xFFFFFF, 0.08),
+            (true, true) => SWITCH_ON,
             (true, false) if hot => blend(TRACK_OFF, ACCENT, 0.1),
             (true, false) => TRACK_OFF,
             (false, true) => DISABLED,

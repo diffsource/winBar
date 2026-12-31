@@ -41,7 +41,7 @@ pub const MSG_HOVER_MOTION: u32 = WM_APP + 7;
 pub const MSG_ENTRANCE: u32 = WM_APP + 8;
 /// wParam 1 sends `WBC1` wheel events to the hover receiver, 0 stops them.
 pub const MSG_WHEEL: u32 = WM_APP + 9;
-/// wParam 1 enables the Holm Classic taskbar silhouette, 0 restores the regular background.
+/// wParam 1 enables the Edge Islands taskbar silhouette, 0 restores the regular background.
 /// Older helpers ignore this optional message.
 pub const MSG_DOCK_SHAPE: u32 = WM_APP + 10;
 /// wParam 1 collapses Windows Search until Alt is held; 0 restores its native visibility.

@@ -38,7 +38,7 @@ pub struct Capsule {
     next_audio_read: Option<Instant>,
     label: &'static str,
     language: Language,
-    holm: bool,
+    islands: bool,
 }
 
 fn segment(x: f32) -> usize {
@@ -64,12 +64,12 @@ impl Capsule {
         bars: &[Rect],
         label: &'static str,
         language: Language,
-        holm: bool,
+        islands: bool,
     ) {
-        let changed = self.label != label || self.language != language || self.holm != holm;
+        let changed = self.label != label || self.language != language || self.islands != islands;
         self.label = label;
         self.language = language;
-        self.holm = holm;
+        self.islands = islands;
         if changed {
             self.repaint();
         }
@@ -168,19 +168,19 @@ impl Capsule {
     }
 
     fn paint(&mut self, bounds: Rect) {
-        let (hover, volume, muted, label, language, holm) = (
+        let (hover, volume, muted, label, language, islands) = (
             self.hover,
             self.volume,
             self.muted,
             self.label,
             self.language,
-            self.holm,
+            self.islands,
         );
         let Some(surface) = self.surface.as_mut() else {
             return;
         };
         surface.draw(bounds, self.scale, 255, |c| {
-            if holm {
+            if islands {
                 c.fill_round((0.0, 0.0, WIDTH, HEIGHT), 19.0, 0x000000);
             } else {
                 c.panel((WIDTH, HEIGHT), 7.0, 0x1F2739, 0x638ABB);
@@ -189,13 +189,13 @@ impl Capsule {
                 c.line(
                     (end - 0.5, 8.0),
                     (end - 0.5, HEIGHT - 8.0),
-                    if holm { 0x333333 } else { 0x485E7A },
+                    if islands { 0x333333 } else { 0x485E7A },
                 );
             }
             if let Some(index) = hover {
                 let start = if index == 0 { 0.0 } else { ENDS[index - 1] };
                 let end = ENDS[index];
-                if holm {
+                if islands {
                     c.fill_round_alpha(
                         (start + 3.0, 4.0, end - start - 7.0, 30.0),
                         15.0,
@@ -216,7 +216,7 @@ impl Capsule {
                 label,
                 cell(0),
                 normal,
-                if holm { 600 } else { 700 },
+                if islands { 600 } else { 700 },
                 Align::Center,
                 0xFFFFFF,
             );
@@ -237,8 +237,8 @@ impl Capsule {
             );
             if let Some(muted) = muted {
                 let dot = if muted {
-                    if holm { 0xFF453A } else { 0xF57479 }
-                } else if holm {
+                    if islands { 0xFF453A } else { 0xF57479 }
+                } else if islands {
                     0x30D158
                 } else {
                     0x60DCAB
@@ -246,7 +246,7 @@ impl Capsule {
                 c.ellipse((ENDS[4] - 8.5, 8.5), 2.5, dot);
             }
             // Two overlapping windows.
-            let icon = if holm { 0xFFFFFF } else { 0xE0EEFF };
+            let icon = if islands { 0xFFFFFF } else { 0xE0EEFF };
             c.outline_round((310.0, 10.0, 17.0, 15.0), 2.0, 1.5, icon);
             c.outline_round((304.0, 14.0, 17.0, 15.0), 2.0, 1.5, icon);
         });
