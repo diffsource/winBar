@@ -1230,7 +1230,7 @@ impl View {
             if compact { 28.0 } else { 24.0 },
             0x000000,
         );
-        if tail_bottom {
+        if tail_bottom && !compact {
             c.triangle(
                 [
                     (tail_x - 12.0, body_height - 1.0),
@@ -1345,7 +1345,7 @@ impl View {
                     _ => {}
                 }
             }
-            if tile.recent {
+            if tile.recent && !compact {
                 c.fill_round((x + (tw - 12.0) / 2.0, y + 67.0, 12.0, 1.5), 0.75, 0x77777B);
             }
         }
