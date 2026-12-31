@@ -657,6 +657,11 @@ pub fn member_windows<'a>(member: &StackMember, windows: &'a [AppWindow]) -> Vec
         .collect()
 }
 
+/// Classic apps with a selected EXE path need no extra process identity lookup.
+pub fn needs_identity_scan(member: &StackMember) -> bool {
+    member.launch_path.is_none() || member.app_id.contains('!')
+}
+
 /// Opens a folder of the shelf.
 pub fn open_folder(path: &str) {
     shell_open(path, None);
@@ -1542,8 +1547,10 @@ impl Popup {
         };
         let windows = if members.is_empty() {
             Vec::new()
-        } else {
+        } else if members.iter().any(needs_identity_scan) {
             cycle::app_windows_with_ids()
+        } else {
+            cycle::app_windows()
         };
         let mut entries: Vec<(StackMember, bool)> = members
             .into_iter()
@@ -2306,18 +2313,21 @@ mod tests {
             app(None, r"C:\Apps\plain.exe"),
         ];
         assert_eq!(member_windows(&notepad, &windows).len(), 1);
+        assert!(needs_identity_scan(&notepad));
         let plain = StackMember {
             app_id: "Plain.App".into(),
             name: "Plain".into(),
             launch_path: Some(r"C:\Apps\plain.exe".into()),
         };
         assert_eq!(member_windows(&plain, &windows).len(), 1);
+        assert!(!needs_identity_scan(&plain));
         let wrong_package = StackMember {
             app_id: "Other.Package!App".into(),
             name: "Other".into(),
             launch_path: Some(r"C:\WindowsApps\Notepad.exe".into()),
         };
         assert_eq!(member_windows(&wrong_package, &windows).len(), 1);
+        assert!(needs_identity_scan(&wrong_package));
     }
 
     #[test]
