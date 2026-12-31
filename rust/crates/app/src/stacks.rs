@@ -27,6 +27,9 @@ pub const WM_STACK_ICONS: u32 = 0x8000 + 52;
 /// create an unbounded number of blocked threads in the background.
 static ACTIVE_ICON_WORKERS: AtomicUsize = AtomicUsize::new(0);
 const MAX_ICON_WORKERS: usize = 2;
+// Settings accepts at most twelve members in a valid folder. Keep startup prefetch bounded even
+// if a hand-edited settings file contains more; opening the folder can still load the rest.
+const MAX_PREFETCH_MEMBERS_PER_GROUP: usize = 12;
 
 struct WorkerPermit;
 
@@ -128,7 +131,7 @@ impl IconCache {
             .iter()
             .take(4)
             .filter(|group| group.enabled)
-            .flat_map(stack_members)
+            .flat_map(|group| stack_members_limited(group, MAX_PREFETCH_MEMBERS_PER_GROUP))
             .collect();
         self.ensure(&members);
         // If both bounded shell workers are busy, let the next normal refresh retry.
@@ -234,12 +237,17 @@ impl IconCache {
 }
 
 fn stack_members(group: &StackGroup) -> Vec<StackMember> {
+    stack_members_limited(group, usize::MAX)
+}
+
+fn stack_members_limited(group: &StackGroup, limit: usize) -> Vec<StackMember> {
     if !group.members.is_empty() {
-        return group.members.clone();
+        return group.members.iter().take(limit).cloned().collect();
     }
     group
         .launch_paths
         .iter()
+        .take(limit)
         .map(|path| StackMember {
             app_id: path.clone(),
             name: std::path::Path::new(path)
