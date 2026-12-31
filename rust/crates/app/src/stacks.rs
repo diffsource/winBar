@@ -212,7 +212,7 @@ pub struct Palette {
 
 /// The taskbar treatment on the popup's own monitor, sampled when the folder opens.
 #[derive(Clone, Copy)]
-pub(crate) struct PopupLook {
+pub struct PopupLook {
     pub style: u32,
     /// Effective ABGR tint from the same resolver as the Explorer snapshot.
     pub accent_color: u32,
