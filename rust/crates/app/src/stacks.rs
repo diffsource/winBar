@@ -2407,9 +2407,7 @@ mod tests {
         assert_eq!(warm.folder, palette(&settings, group).folder);
         for (surface, style) in [(warm, 4), (cool, 3)] {
             let finish = Glass::for_style(surface, style);
-            assert!(
-                worst_glass_contrast(finish.text, finish.painted, finish.alpha, 0.12) >= 4.5
-            );
+            assert!(worst_glass_contrast(finish.text, finish.painted, finish.alpha, 0.12) >= 4.5);
         }
     }
 
