@@ -790,14 +790,16 @@ impl Page<'_> {
             choice(
                 self.l("Shape", "Form", "Form"),
                 vec![
-                    self.l("Standard taskbar", "Standard-Taskleiste", "Standard-Taskleischte"),
+                    self.l(
+                        "Standard taskbar",
+                        "Standard-Taskleiste",
+                        "Standard-Taskleischte",
+                    ),
                     self.l("Holm Classic", "Holm Classic", "Holm Classic"),
                 ],
                 s.dock_shape as usize,
                 true,
-                act(|shell, shape| {
-                    save(shell, |e| e.store.set("DockShape", shape.into()))
-                }),
+                act(|shell, shape| save(shell, |e| e.store.set("DockShape", shape.into()))),
             ),
             Row::ChoiceHint(if s.dock_shape == 1 {
                 self.l(

@@ -28,7 +28,9 @@ pub enum Row {
     /// Helper text below the dropdown it explains.
     ChoiceHint(String),
     /// Decorative silhouette; the adjacent Shape control remains the accessible setting.
-    TaskbarPreview { dock_shape: u32 },
+    TaskbarPreview {
+        dock_shape: u32,
+    },
     Check {
         label: String,
         on: bool,
@@ -2192,7 +2194,11 @@ fn paint_taskbar_preview(c: &gfx::Canvas, (x, y, w, h): (f32, f32, f32, f32), sh
         let icon_x = start_x + (index as f32 + 1.0) * (icon + gap);
         c.fill_round((icon_x, icon_y, icon, icon), 5.0, color);
         if index == 1 {
-            c.fill_round((icon_x + icon / 3.0, bar_y + 32.0, icon / 3.0, 2.0), 1.0, 0xEAF5FF);
+            c.fill_round(
+                (icon_x + icon / 3.0, bar_y + 32.0, icon / 3.0, 2.0),
+                1.0,
+                0xEAF5FF,
+            );
         }
     }
     let middle = tray_x + tray_w / 2.0;
