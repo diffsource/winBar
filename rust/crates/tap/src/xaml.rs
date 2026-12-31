@@ -2737,7 +2737,11 @@ pub(crate) fn on_removed(handle: InstanceHandle) {
             // Remove exactly our children before their Weak<Pinned> handlers become stale.
             let badge = ui.badge.take().and_then(|badge| badge.get());
             let cue = ui.drop_cue.take().and_then(|cue| cue.get());
-            if let Some(panel) = item.panel.get().and_then(|panel| panel.cast::<Panel>().ok()) {
+            if let Some(panel) = item
+                .panel
+                .get()
+                .and_then(|panel| panel.cast::<Panel>().ok())
+            {
                 if let Some(badge) = badge.as_ref() {
                     remove_pinned_child(&panel, badge);
                 }
@@ -3513,7 +3517,8 @@ fn watch_folder_tile(tile: &UIElement, item: &Arc<Pinned>) {
                 let _ = args.SetHandled(true);
                 return;
             }
-            if pressed && release_near_folder_press(item)
+            if pressed
+                && release_near_folder_press(item)
                 && let Some(notice) = item.stack_hover()
             {
                 let _ = args.SetHandled(true);
@@ -5281,11 +5286,11 @@ mod drag_tests {
         let pressed = POINT { x: -120, y: 1040 };
         assert_eq!(unpack_point(pack_point(pressed)), pressed);
         assert!(folder_click_distance_ok(pressed, POINT { x: -97, y: 1040 }));
-        assert!(!folder_click_distance_ok(pressed, POINT { x: -96, y: 1040 }));
         assert!(!folder_click_distance_ok(
             pressed,
-            POINT { x: 20, y: 1040 }
+            POINT { x: -96, y: 1040 }
         ));
+        assert!(!folder_click_distance_ok(pressed, POINT { x: 20, y: 1040 }));
     }
 
     fn drag_with_snapshot() -> Drag {
