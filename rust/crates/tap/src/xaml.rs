@@ -2302,11 +2302,7 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
             && element_from(diag, element.Handle)
                 .and_then(|object| object.cast::<UIElement>().ok())
                 .is_some_and(|host| extension_contains_search(&host)));
-    if app
-        || equals(&element.Type, "Taskbar.ExperienceToggleButton")
-        || extension
-        || search
-    {
+    if app || equals(&element.Type, "Taskbar.ExperienceToggleButton") || extension || search {
         if equals(&element.Type, "Taskbar.ExperienceToggleButton")
             && equals(&element.Name, "LaunchListButton")
             && let Some(button) =
@@ -2426,8 +2422,7 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
 }
 
 fn track_dock_part(diag: &IXamlDiagnostics, handle: InstanceHandle, app: bool, search: bool) {
-    let Some(ui) = element_from(diag, handle).and_then(|o| o.cast::<UIElement>().ok())
-    else {
+    let Some(ui) = element_from(diag, handle).and_then(|o| o.cast::<UIElement>().ok()) else {
         return;
     };
     let (Some(weak), Ok(queue)) = (UiWeak::new(&ui), DispatcherQueue::GetForCurrentThread()) else {
