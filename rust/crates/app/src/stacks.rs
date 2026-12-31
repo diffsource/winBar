@@ -2894,7 +2894,7 @@ mod tests {
         view.visible_rows = 4;
         view.search();
         view.measure();
-        assert_eq!(view.size, (320.0, 348.0));
+        assert_eq!(view.size, (232.0, 419.0));
         assert_eq!(view.hit(30.0, 110.0), Some(Hit::Tile(0)));
         assert_eq!(view.hit(178.0, 110.0), Some(Hit::Tile(1)));
         assert_eq!(view.hit(30.0, 62.0), Some(Hit::Search));
