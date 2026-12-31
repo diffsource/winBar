@@ -228,7 +228,10 @@ impl IconCache {
         self.pending = None;
         // Shell lookups can fail briefly while Explorer is starting. A null handle still paints
         // the initial, but it must not prevent the next folder opening from trying again.
-        let resolved = found.iter().filter(|(_, icon)| !icon.handle().is_null()).count();
+        let resolved = found
+            .iter()
+            .filter(|(_, icon)| !icon.handle().is_null())
+            .count();
         if self.icons.len() + resolved > 48 {
             self.icons.clear();
         }
