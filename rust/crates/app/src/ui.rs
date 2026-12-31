@@ -2135,7 +2135,7 @@ fn draw_nav(item: &DRAWITEMSTRUCT) {
             c.glyph(glyph, (3.0, 1.0, 34.0, pill), 15.0, tint);
         }
         let weight = if active { 600 } else { 500 };
-        c.text_ellipsis(
+        c.text_variable_ellipsis(
             &name,
             (39.0, 1.0, w - 43.0, pill),
             13.0,

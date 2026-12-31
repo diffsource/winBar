@@ -246,6 +246,20 @@ impl Canvas {
         self.text_in("Segoe UI", text, area, size, weight, align, rgb, true);
     }
 
+    /// Medium-weight sidebar labels use the same variable family as the native search field.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_variable_ellipsis(
+        &self,
+        text: &str,
+        area: (f32, f32, f32, f32),
+        size: f32,
+        weight: i32,
+        align: Align,
+        rgb: u32,
+    ) {
+        self.text_in("Segoe UI Variable", text, area, size, weight, align, rgb, true);
+    }
+
     /// One Segoe Fluent Icons glyph (Windows 11), centered in its box.
     pub fn glyph(&self, glyph: char, area: (f32, f32, f32, f32), size: f32, rgb: u32) {
         let text = glyph.to_string();
