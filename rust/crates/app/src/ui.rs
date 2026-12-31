@@ -100,6 +100,7 @@ const WM_ACT: u32 = 0x8000 + 60;
 const WM_REBUILD: u32 = 0x8000 + 61;
 const ID_LIST: usize = 10;
 const ID_SEARCH: usize = 11;
+const ID_SEARCH_CUE: usize = 12;
 const FIRST_ID: usize = 1000;
 const MAIN_CLASS: &str = "winBar.Settings";
 const HOST_CLASS: &str = "winBar.SettingsPage";
@@ -318,6 +319,7 @@ struct Ui {
     window: HWND,
     list: HWND,
     search: HWND,
+    search_cue: HWND,
     empty_search: HWND,
     host: HWND,
     page: usize,
@@ -617,6 +619,20 @@ pub fn open(page: Option<usize>) {
             instance(),
             core::ptr::null_mut(),
         );
+        let search_cue = CreateWindowExW(
+            0,
+            PCWSTR(static_class.as_ptr()),
+            PCWSTR(empty.as_ptr()),
+            WS_CHILD | 0x80 | 0x100, // SS_NOPREFIX | SS_NOTIFY; native, clickable placeholder
+            0,
+            0,
+            0,
+            0,
+            window,
+            ID_SEARCH_CUE as HMENU,
+            instance(),
+            core::ptr::null_mut(),
+        );
         let host = CreateWindowExW(
             0x0001_0000, // WS_EX_CONTROLPARENT: Tab moves into the page
             PCWSTR(host_class.as_ptr()),
@@ -639,6 +655,7 @@ pub fn open(page: Option<usize>) {
             window,
             list,
             search,
+            search_cue,
             empty_search,
             host,
             page,
@@ -701,6 +718,7 @@ pub fn open(page: Option<usize>) {
         }
         let _ = SetForegroundWindow(window);
         SetFocus(list);
+        align_nav_to_selection();
     }
 }
 
@@ -734,11 +752,12 @@ fn set_font(window: HWND, font: HFONT) {
 
 /// Page names and window title in the current language.
 fn fill_list() {
-    let Some((window, list, search, empty_search, page, font, dpi, mut index)) = with_ui(|ui| {
+    let Some((window, list, search, search_cue, empty_search, page, font, dpi, mut index)) = with_ui(|ui| {
         (
             ui.window,
             ui.list,
             ui.search,
+            ui.search_cue,
             ui.empty_search,
             ui.page,
             ui.fonts[0],
@@ -766,6 +785,7 @@ fn fill_list() {
     set_text(window, &pages::title(lang));
     set_font(list, font);
     set_font(search, font);
+    set_font(search_cue, font);
     set_font(empty_search, font);
     set_text(
         empty_search,
@@ -782,9 +802,8 @@ fn fill_list() {
         "Einstellungen suchen",
         "Iistellige sueche",
     );
-    let cue = win::wide(&cue);
+    set_text(search_cue, &cue);
     unsafe {
-        SendMessageW(search, 0x1501, 0, cue.as_ptr() as LPARAM); // EM_SETCUEBANNER
         let _ = InvalidateRect(window, core::ptr::null(), true.into()); // the tagline under the logo
         SendMessageW(list, 0x0184, 0, 0); // LB_RESETCONTENT
         // Every page remains reachable by keyboard, even in a short window.
@@ -807,6 +826,24 @@ fn fill_list() {
                 0
             },
         );
+    }
+    update_search_cue();
+    align_nav_to_selection();
+}
+
+fn align_nav_to_selection() {
+    if let Some((list, entries, page)) = with_ui(|ui| (ui.list, ui.nav_pages.clone(), ui.page)) {
+        let top = selected_nav_index(&entries, page)
+            .unwrap_or(0)
+            .saturating_sub(2);
+        unsafe { SendMessageW(list, 0x0197, top, 0) }; // LB_SETTOPINDEX
+    }
+}
+
+fn update_search_cue() {
+    if let Some((search, cue)) = with_ui(|ui| (ui.search, ui.search_cue)) {
+        let show = text_of(search).is_empty() && unsafe { GetFocus() != search };
+        let _ = unsafe { ShowWindow(cue, if show { 5 } else { 0 }) };
     }
 }
 
@@ -849,8 +886,8 @@ pub fn sync_language() {
 }
 
 fn resize_children(window: HWND) {
-    let Some((list, search, empty_search, host, dpi)) =
-        with_ui(|ui| (ui.list, ui.search, ui.empty_search, ui.host, ui.dpi))
+    let Some((list, search, search_cue, empty_search, host, dpi)) =
+        with_ui(|ui| (ui.list, ui.search, ui.search_cue, ui.empty_search, ui.host, ui.dpi))
     else {
         return;
     };
@@ -865,6 +902,15 @@ fn resize_children(window: HWND) {
             44 * dpi / 96,
             (BRAND + 13) * dpi / 96,
             (side - 60 * dpi / 96).max(0),
+            23 * dpi / 96,
+            SWP_MOVE_ONLY,
+        );
+        let _ = SetWindowPos(
+            search_cue,
+            core::ptr::null_mut(),
+            55 * dpi / 96,
+            (BRAND + 13) * dpi / 96,
+            (side - 72 * dpi / 96).max(0),
             23 * dpi / 96,
             SWP_MOVE_ONLY,
         );
@@ -1787,13 +1833,14 @@ fn main_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRES
             return Some(brush(CONTROL) as LRESULT);
         }
         0x0138 => {
-            // WM_CTLCOLORSTATIC: empty search message on the sidebar.
+            // WM_CTLCOLORSTATIC: the custom search cue uses a readable muted tone.
             let dc = w as HDC;
+            let cue = with_ui(|ui| ui.search_cue == l as HWND).unwrap_or(false);
             unsafe {
                 let _ = SetBkMode(dc, 1);
-                let _ = SetTextColor(dc, colorref(SIDEBAR_TEXT));
+                let _ = SetTextColor(dc, colorref(if cue { MUTED } else { SIDEBAR_TEXT }));
             }
-            return Some(brush(SIDEBAR) as LRESULT);
+            return Some(brush(if cue { CONTROL } else { SIDEBAR }) as LRESULT);
         }
         0x0024 => {
             // WM_GETMINMAXINFO
@@ -1870,6 +1917,13 @@ fn main_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRES
             if id == ID_SEARCH && code == 0x300 {
                 // EN_CHANGE: filter the sidebar; the visible page stays put until one is selected.
                 fill_list();
+            } else if id == ID_SEARCH && matches!(code, 0x100 | 0x200) {
+                update_search_cue();
+            } else if id == ID_SEARCH_CUE && code == 0 {
+                if let Some(search) = with_ui(|ui| ui.search) {
+                    unsafe { SetFocus(search) };
+                    update_search_cue();
+                }
             } else if id == ID_LIST && code == 1 {
                 // LBN_SELCHANGE
                 activate_selected_page();
@@ -2276,8 +2330,6 @@ fn draw_nav(item: &DRAWITEMSTRUCT) {
     let name = page.and_then(|entry| nav_name(entry, &pages::names(lang), lang));
     let selected = item.itemState & 0x1 != 0; // ODS_SELECTED
     let active = page == Some(active_page);
-    // ODS_FOCUS without ODS_NOFOCUSRECT: a ring only while keyboard cues show.
-    let focus = item.itemState & 0x10 != 0 && item.itemState & 0x200 == 0;
     gfx::paint_dc(item.hDC, r, s, |c| {
         c.fill_rect((0.0, 0.0, w, h), SIDEBAR);
         let Some(name) = name else { return };
@@ -2326,9 +2378,6 @@ fn draw_nav(item: &DRAWITEMSTRUCT) {
             Align::Left,
             color,
         );
-        if focus {
-            c.outline_round((1.0, 2.0, w - 2.0, pill - 2.0), 7.0, 1.5, SIDEBAR_ACCENT);
-        }
     });
 }
 
