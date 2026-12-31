@@ -323,7 +323,7 @@ fn shell_shortcut(key: u16) -> bool {
     if left_alt {
         events.push(event(VK_LMENU, false));
     }
-    unsafe { SendInput(events.len() as u32, events.as_ptr(), size_of::<INPUT>() as i32) }
+    unsafe { SendInput(events.len() as u32, events.as_mut_ptr(), size_of::<INPUT>() as i32) }
         == events.len() as u32
 }
 
