@@ -257,7 +257,16 @@ impl Canvas {
         align: Align,
         rgb: u32,
     ) {
-        self.text_in("Segoe UI Variable", text, area, size, weight, align, rgb, true);
+        self.text_in(
+            "Segoe UI Variable",
+            text,
+            area,
+            size,
+            weight,
+            align,
+            rgb,
+            true,
+        );
     }
 
     /// One Segoe Fluent Icons glyph (Windows 11), centered in its box.
