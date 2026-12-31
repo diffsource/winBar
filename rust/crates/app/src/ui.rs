@@ -27,6 +27,8 @@ pub enum Row {
     Hint(String),
     /// Helper text below the dropdown it explains.
     ChoiceHint(String),
+    /// Decorative silhouette; the adjacent Shape control remains the accessible setting.
+    TaskbarPreview { dock_shape: u32 },
     Check {
         label: String,
         on: bool,
@@ -113,13 +115,13 @@ const SIDEBAR: u32 = 0xF1F3F5;
 const SIDEBAR_ACTIVE: u32 = 0xDFE8F0;
 const SIDEBAR_TEXT: u32 = 0x435467;
 const SIDEBAR_ACCENT: u32 = 0x376F9F;
-const BACKGROUND: u32 = 0xFAFBFC;
-const CARD: u32 = BACKGROUND;
-const CARD_BORDER: u32 = 0xDCE2E8;
+const BACKGROUND: u32 = 0xF5F7F9;
+const CARD: u32 = 0xFFFFFF;
+const CARD_BORDER: u32 = 0xDFE5EB;
 const INK: u32 = 0x172535;
 const MUTED: u32 = 0x607184;
 const ACCENT: u32 = 0x376F9F;
-const CONTROL: u32 = 0xFFFFFF;
+const CONTROL: u32 = 0xFAFBFC;
 const CONTROL_BORDER: u32 = 0xCDD7E1;
 const TRACK_OFF: u32 = 0xCBD5DF;
 const DISABLED: u32 = 0x91A0AE;
@@ -250,11 +252,13 @@ struct Control {
     height: i32,
 }
 
+#[derive(Clone, Copy)]
 enum Shape {
     Header,
     Section,
     Hint,
     ChoiceHint,
+    Preview(u32),
     Check,
     Choice,
     Slider,
@@ -292,6 +296,8 @@ struct Ui {
     outside: Vec<HWND>,
     /// Section spans as (left, top, width, bottom) in page pixels, scroll not applied.
     cards: Vec<(i32, i32, i32, i32)>,
+    /// Decorative taskbar previews as (left, top, width, height, shape) in page pixels.
+    previews: Vec<(i32, i32, i32, i32, u32)>,
     fields: Vec<(&'static str, HWND)>,
     /// Text typed into fields, kept across rebuilds.
     kept: Vec<(&'static str, String)>,
@@ -604,6 +610,7 @@ pub fn open(page: Option<usize>) {
             hints: Vec::new(),
             outside: Vec::new(),
             cards: Vec::new(),
+            previews: Vec::new(),
             fields: Vec::new(),
             kept: Vec::new(),
             generation: 0,
@@ -975,6 +982,12 @@ impl Ui {
                     controls: Vec::new(),
                     card,
                 },
+                Row::TaskbarPreview { dock_shape } => Placed {
+                    shape: Shape::Preview(dock_shape),
+                    label: core::ptr::null_mut(),
+                    controls: Vec::new(),
+                    card,
+                },
                 Row::Hint(text) | Row::ChoiceHint(text) => {
                     let label = self.label(&text, 0);
                     self.hints.push(label);
@@ -1246,21 +1259,22 @@ impl Ui {
             let _ = unsafe { GetClientRect(self.host, &mut client) };
             let outer = self.px(24).min(client.right.max(0) / 10);
             let card_width = (client.right - 2 * outer).max(1);
-            let pad = self.px(4).min(card_width / 8);
+            let pad = self.px(16).min(card_width / 8);
             let mut y = self.px(14);
             let mut spots: Vec<(usize, i32, i32)> = Vec::new();
             let mut cards = Vec::new();
+            let mut previews = Vec::new();
             let mut open: Option<i32> = None;
             for row in &self.rows {
                 if row.card && open.is_none() {
                     open = Some(y);
-                    y += self.px(4);
+                    y += self.px(12);
                 } else if !row.card
                     && let Some(top) = open.take()
                 {
-                    y += self.px(6);
+                    y += self.px(12);
                     cards.push((outer, top, card_width, y));
-                    y += self.px(8);
+                    y += self.px(10);
                 }
                 let (margin, width) = if row.card {
                     (outer + pad, (card_width - 2 * pad).max(1))
@@ -1269,6 +1283,11 @@ impl Ui {
                 };
                 let column = self.px(300).min(width / 2);
                 match row.shape {
+                    Shape::Preview(dock_shape) => {
+                        let h = self.px(84);
+                        previews.push((margin, y, width, h, dock_shape));
+                        y += h + self.px(10);
+                    }
                     Shape::Header | Shape::Section | Shape::Hint | Shape::ChoiceHint => {
                         let (font, before, after) = match row.shape {
                             Shape::Header => (2, 0, self.px(5)),
@@ -1482,10 +1501,11 @@ impl Ui {
                 }
             }
             if let Some(top) = open.take() {
-                y += self.px(6);
+                y += self.px(12);
                 cards.push((outer, top, card_width, y));
             }
             self.cards = cards;
+            self.previews = previews;
             for (index, top, height) in spots {
                 self.controls[index].top = top;
                 self.controls[index].height = height;
@@ -2127,24 +2147,88 @@ fn draw_nav(item: &DRAWITEMSTRUCT) {
     });
 }
 
-/// One continuous surface and section dividers keep long pages readable.
+/// A small, schematic preview makes the selected silhouette clear without loading any assets.
+fn paint_taskbar_preview(c: &gfx::Canvas, (x, y, w, h): (f32, f32, f32, f32), shape: u32) {
+    c.fill_round((x, y, w, h), 10.0, 0xEDF1F4);
+    c.outline_round((x + 0.5, y + 0.5, w - 1.0, h - 1.0), 10.0, 1.0, CARD_BORDER);
+
+    let bar_y = y + h - 44.0;
+    let (dock_x, dock_w, tray_x, tray_w) = if shape == 1 {
+        let dock_w = (w * 0.49).min(300.0);
+        let tray_w = (w * 0.22).min(150.0);
+        let tray_x = x + w - tray_w - 10.0;
+        let dock_x = (x + (w - dock_w) * 0.45).min(tray_x - dock_w - 12.0);
+        c.fill_round((dock_x, bar_y, dock_w, 36.0), 17.0, 0x000000);
+        c.fill_round((tray_x, bar_y, tray_w, 36.0), 17.0, 0x000000);
+        (dock_x, dock_w, tray_x, tray_w)
+    } else {
+        let dock_x = x + 10.0;
+        let dock_w = w - 20.0;
+        c.fill_round((dock_x, bar_y, dock_w, 36.0), 12.0, 0x213246);
+        (dock_x, dock_w, dock_x + dock_w - 112.0, 112.0)
+    };
+
+    let icon = (dock_w / 10.0).clamp(14.0, 20.0);
+    let gap = (icon * 0.7).max(8.0);
+    let cluster = 5.0 * icon + 4.0 * gap;
+    let start_x = dock_x + ((dock_w - cluster) / 2.0).max(8.0);
+    let icon_y = bar_y + (36.0 - icon) / 2.0;
+    let square = icon * 0.36;
+    for (dx, dy) in [
+        (0.0, 0.0),
+        (square + 2.0, 0.0),
+        (0.0, square + 2.0),
+        (square + 2.0, square + 2.0),
+    ] {
+        c.fill_round((start_x + dx, icon_y + dy, square, square), 1.2, 0xEAF5FF);
+    }
+    for (index, color) in [0x77B5E4, 0xF2C46C, 0x8BC9B5, 0xD6A9B6]
+        .into_iter()
+        .enumerate()
+    {
+        let icon_x = start_x + (index as f32 + 1.0) * (icon + gap);
+        c.fill_round((icon_x, icon_y, icon, icon), 5.0, color);
+        if index == 1 {
+            c.fill_round((icon_x + icon / 3.0, bar_y + 32.0, icon / 3.0, 2.0), 1.0, 0xEAF5FF);
+        }
+    }
+    let middle = tray_x + tray_w / 2.0;
+    c.ellipse((middle - 19.0, bar_y + 18.0), 3.0, 0xEAF5FF);
+    c.fill_round((middle - 4.0, bar_y + 14.0, 6.0, 8.0), 2.0, 0xEAF5FF);
+    c.fill_round((middle + 12.0, bar_y + 15.0, 16.0, 6.0), 3.0, 0xEAF5FF);
+}
+
+/// Section surfaces separate settings without adding shadows or background effects.
 fn paint_page(window: HWND) {
     let mut paint = PAINTSTRUCT::default();
     let dc = unsafe { BeginPaint(window, &mut paint) };
     let mut client = RECT::default();
     let _ = unsafe { GetClientRect(window, &mut client) };
     let s = scale_of(window);
-    let (cards, scroll) = with_ui(|ui| (ui.cards.clone(), ui.scroll)).unwrap_or_default();
+    let (cards, previews, scroll) =
+        with_ui(|ui| (ui.cards.clone(), ui.previews.clone(), ui.scroll)).unwrap_or_default();
     let px = |v: i32| v as f32 / s;
     let (w, h) = (px(client.right), px(client.bottom));
     gfx::paint_dc(dc, client, s, |c| {
         c.fill_rect((0.0, 0.0, w, h), BACKGROUND);
-        for (left, _, width, bottom) in cards {
-            let (x, y, cw) = (px(left), px(bottom - scroll), px(width));
-            if y > h || y < 0.0 {
+        for (left, top, width, bottom) in cards {
+            let (x, y, cw, ch) = (px(left), px(top - scroll), px(width), px(bottom - top));
+            if y > h || y + ch < 0.0 {
                 continue;
             }
-            c.fill_rect((x, y, cw, 1.0 / s), CARD_BORDER);
+            c.fill_round((x, y, cw, ch), 12.0, CARD);
+            c.outline_round(
+                (x + 0.5 / s, y + 0.5 / s, cw - 1.0 / s, ch - 1.0 / s),
+                12.0,
+                1.0 / s,
+                CARD_BORDER,
+            );
+        }
+        for (left, top, width, height, shape) in previews {
+            let (x, y, pw, ph) = (px(left), px(top - scroll), px(width), px(height));
+            if y <= h && y + ph >= 0.0 {
+                paint_taskbar_preview(c, (x, y, pw, ph), shape);
+            }
         }
     });
     let _ = unsafe { EndPaint(window, &paint) };

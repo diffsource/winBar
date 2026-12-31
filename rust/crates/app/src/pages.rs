@@ -126,6 +126,7 @@ pub fn search_text(page: usize, lang: Language) -> String {
             Row::Header(text) | Row::Section(text) | Row::Hint(text) | Row::ChoiceHint(text) => {
                 parts.push(text)
             }
+            Row::TaskbarPreview { .. } => {}
             Row::Check { label, .. } | Row::Field { label, .. } | Row::Slider { label, .. } => {
                 parts.push(label)
             }
@@ -781,56 +782,11 @@ impl Page<'_> {
                 }
             })
         };
-        let mut rows = vec![Row::Section(self.l("Themes", "Designs", "Designs"))];
-        if !standard {
-            rows.push(Row::Hint(self.standard_style_hint()));
-        }
-        rows.extend([
-            self.theme_choice(standard),
-            check_if(
-                self.l(
-                    "Follow Windows light and dark mode",
-                    "Hellen und dunklen Windows-Modus übernehmen",
-                    "Hälle und dunkle Windows-Modus übernäh",
-                ),
-                follow,
-                standard,
-                act(|shell, on| {
-                    save(shell, |e| {
-                        e.store.set("FollowWindowsTheme", (on != 0).into());
-                        e.sync_windows_theme(true);
-                    })
-                }),
-            ),
-        ]);
-        if follow || self.search_mode {
-            rows.extend([
-                choice(
-                    self.l(
-                        "Theme in light mode",
-                        "Design im hellen Modus",
-                        "Design im hälle Modus",
-                    ),
-                    names.clone(),
-                    theme_ids(&s.light_theme_id).unwrap_or(0),
-                    follow && standard,
-                    pick("LightThemeId"),
-                ),
-                choice(
-                    self.l(
-                        "Theme in dark mode",
-                        "Design im dunklen Modus",
-                        "Design im dunkle Modus",
-                    ),
-                    names,
-                    theme_ids(&s.dark_theme_id).unwrap_or(1),
-                    follow && standard,
-                    pick("DarkThemeId"),
-                ),
-            ]);
-        }
-        rows.extend([
+        let mut rows = vec![
             Row::Section(self.l("Taskbar silhouette", "Taskleistenform", "Taskleischteform")),
+            Row::TaskbarPreview {
+                dock_shape: s.dock_shape,
+            },
             choice(
                 self.l("Shape", "Form", "Form"),
                 vec![
@@ -865,7 +821,54 @@ impl Page<'_> {
                 s.match_start_logo,
                 set_flag("MatchStartLogo"),
             ),
-        ]);
+        ];
+        if standard || self.search_mode {
+            rows.extend([
+                Row::Section(self.l("Themes", "Designs", "Designs")),
+                self.theme_choice(standard),
+                check_if(
+                    self.l(
+                        "Follow Windows light and dark mode",
+                        "Hellen und dunklen Windows-Modus übernehmen",
+                        "Hälle und dunkle Windows-Modus übernäh",
+                    ),
+                    follow,
+                    standard,
+                    act(|shell, on| {
+                        save(shell, |e| {
+                            e.store.set("FollowWindowsTheme", (on != 0).into());
+                            e.sync_windows_theme(true);
+                        })
+                    }),
+                ),
+            ]);
+            if follow || self.search_mode {
+                rows.extend([
+                    choice(
+                        self.l(
+                            "Theme in light mode",
+                            "Design im hellen Modus",
+                            "Design im hälle Modus",
+                        ),
+                        names.clone(),
+                        theme_ids(&s.light_theme_id).unwrap_or(0),
+                        follow && standard,
+                        pick("LightThemeId"),
+                    ),
+                    choice(
+                        self.l(
+                            "Theme in dark mode",
+                            "Design im dunklen Modus",
+                            "Design im dunkle Modus",
+                        ),
+                        names,
+                        theme_ids(&s.dark_theme_id).unwrap_or(1),
+                        follow && standard,
+                        pick("DarkThemeId"),
+                    ),
+                ]);
+            }
+        }
         if standard {
             rows.extend([
                 Row::Section(self.l("Style and color", "Stil und Farbe", "Stil und Farb")),
