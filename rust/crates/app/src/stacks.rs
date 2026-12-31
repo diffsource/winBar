@@ -210,6 +210,14 @@ pub struct Palette {
     pub holm: bool,
 }
 
+/// The taskbar treatment on the popup's own monitor, sampled when the folder opens.
+#[derive(Clone, Copy)]
+pub(crate) struct PopupLook {
+    pub style: u32,
+    /// Effective ABGR tint from the same resolver as the Explorer snapshot.
+    pub accent_color: u32,
+}
+
 fn luminance(rgb: u32) -> f64 {
     let [_, r, g, b] = rgb.to_be_bytes();
     (0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)) / 255.0
@@ -259,7 +267,11 @@ fn worst_glass_contrast(foreground: u32, surface: u32, alpha: f64, hover: f64) -
 /// Keep normal text at 4.5:1 even when a custom tint sits on an opposite-color window. Medium
 /// tints use a denser shell because neither dark nor light text is reliable over a wide blend.
 fn glass_treatment(surface: u32) -> (u32, f64, u32, u32) {
-    let base = if luminance(surface) > 0.55 { 0.92 } else { 0.88 };
+    let base = if luminance(surface) > 0.55 {
+        0.92
+    } else {
+        0.88
+    };
     glass_treatment_at(surface, base)
 }
 
@@ -421,10 +433,34 @@ pub fn palette(s: &Settings, group: &StackGroup) -> Palette {
 
 /// A clear or Windows-default bar has no dependable tint in settings.json. Resolve its popup
 /// surface once when opened from the system mode; the matching taskbar tile uses the same mode.
-fn popup_palette(s: &Settings, group: &StackGroup, style: u32) -> Palette {
+fn popup_palette(s: &Settings, group: &StackGroup, look: PopupLook) -> Palette {
     let mut result = palette(s, group);
-    if !result.holm && s.theme().is_none() && matches!(style, 0 | 1) {
+    if result.holm {
+        return result;
+    }
+    if matches!(look.style, 0 | 1) || look.accent_color >> 24 == 0 {
         set_system_popup_surface(&mut result, crate::win::system_uses_light_theme());
+    } else {
+        // Match the tile's light/dark tint direction while keeping the popup dense enough for
+        // text over a window. The folder pigment still comes from the user's group or theme.
+        let tint = (look.accent_color & 0xFF) << 16
+            | (look.accent_color & 0xFF00)
+            | (look.accent_color >> 16 & 0xFF);
+        let light = luminance(tint) > 0.55;
+        result.surface = blend(
+            if light { 0xEAEFF6 } else { 0x18202B },
+            tint,
+            if light { 0.16 } else { 0.27 },
+        );
+        if light {
+            result.text = 0x18273D;
+            result.muted = 0x46566F;
+            result.edge = 0xA3B7CF;
+        } else {
+            result.text = 0xFFFFFF;
+            result.muted = 0xEEF3FA;
+            result.edge = 0x6984A9;
+        }
     }
     result
 }
@@ -1459,6 +1495,7 @@ impl Popup {
     pub fn open_stack(
         s: &Settings,
         group: &StackGroup,
+        look: PopupLook,
         icons: &mut IconCache,
         slot: usize,
         bar: isize,
@@ -1528,13 +1565,7 @@ impl Popup {
             crate::Language::Swiss => ("Apps sueche", "Kei passende Apps"),
             crate::Language::English => ("Search apps", "No matching apps"),
         };
-        let maximized = unsafe { IsZoomed(GetForegroundWindow()) }.as_bool();
-        let style = if s.context_style && maximized {
-            s.maximized_style
-        } else {
-            s.style
-        };
-        let colors = popup_palette(s, group, style);
+        let colors = popup_palette(s, group, look);
         let mut view = View {
             owner: Owner::Stack {
                 bar,
@@ -1554,7 +1585,7 @@ impl Popup {
             scroll_row: 0,
             visible_rows: if colors.holm { 4 } else { 3 },
             palette: colors,
-            glass: (!colors.holm).then(|| Glass::for_style(colors, style)),
+            glass: (!colors.holm).then(|| Glass::for_style(colors, look.style)),
             mark: group.running_mark,
             hover: None,
             size: (0.0, 0.0),
@@ -2348,6 +2379,41 @@ mod tests {
     }
 
     #[test]
+    fn popup_uses_its_taskbar_monitor_tint_instead_of_the_global_theme() {
+        let settings = settings(
+            r#"{ "Style": 4, "Color": -1607843750, "ContextStyle": true, "MaximizedStyle": 2,
+                 "AppStacks": { "Groups": [ {} ] } }"#,
+        );
+        let group = &settings.app_stacks.groups[0];
+        let warm = popup_palette(
+            &settings,
+            group,
+            PopupLook {
+                style: 4,
+                accent_color: 0xFF20_20D0, // ABGR for a warm red monitor tint.
+            },
+        );
+        let cool = popup_palette(
+            &settings,
+            group,
+            PopupLook {
+                style: 3,
+                accent_color: 0xFFD0_4020, // ABGR for a cool blue monitor tint.
+            },
+        );
+        assert_ne!(warm.surface, cool.surface);
+        assert_ne!(warm.surface, palette(&settings, group).surface);
+        assert_eq!(warm.folder, cool.folder);
+        assert_eq!(warm.folder, palette(&settings, group).folder);
+        for (surface, style) in [(warm, 4), (cool, 3)] {
+            let finish = Glass::for_style(surface, style);
+            assert!(
+                worst_glass_contrast(finish.text, finish.painted, finish.alpha, 0.12) >= 4.5
+            );
+        }
+    }
+
+    #[test]
     fn popup_text_stays_readable_over_light_and_dark_windows() {
         for surface in [0xE1E9F4, 0xDCE7F3, 0x465B74, 0x808080, 0xA15D89] {
             let (painted, alpha, text, muted) = glass_treatment(surface);
@@ -2438,12 +2504,8 @@ mod tests {
         assert!(luminance(dark.surface) < 0.25);
         for surface in [light, dark] {
             let finish = Glass::for_style(surface, 1);
-            assert!(
-                worst_glass_contrast(finish.text, finish.painted, finish.alpha, 0.12) >= 4.5
-            );
-            assert!(
-                worst_glass_contrast(finish.muted, finish.painted, finish.alpha, 0.0) >= 4.5
-            );
+            assert!(worst_glass_contrast(finish.text, finish.painted, finish.alpha, 0.12) >= 4.5);
+            assert!(worst_glass_contrast(finish.muted, finish.painted, finish.alpha, 0.0) >= 4.5);
         }
     }
 

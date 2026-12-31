@@ -1128,6 +1128,60 @@ impl Engine {
         }
     }
 
+    /// Sample the same effective appearance that WBM6 sends for this taskbar. Popup paint then
+    /// uses this one value instead of resolving a potentially different foreground monitor.
+    fn stack_popup_look(&mut self, bar: &Taskbar) -> stacks::PopupLook {
+        let foreground = unsafe { GetForegroundWindow() };
+        let maximized = !foreground.is_null() && unsafe { IsZoomed(foreground) }.as_bool();
+        let foreground_screen = win::screen_of(foreground);
+        let active = same_screen(foreground_screen.as_ref(), &bar.screen);
+        let s = &self.store.settings;
+        let v = visual(s, s.layout_for(&bar.screen.device), self.native_ready);
+        let style = if v.context_style && maximized && active {
+            v.maximized_style
+        } else {
+            v.style
+        }
+        .min(5);
+        // The helper already has this per-monitor snapshot. Reuse its exact tint rather than
+        // re-sampling the foreground icon or wallpaper on a click.
+        if let Some(accent_color) = self
+            .sent
+            .snapshot
+            .as_deref()
+            .and_then(proto::decode)
+            .and_then(|entries| {
+                entries
+                    .into_iter()
+                    .find(|entry| entry.taskbar == bar.handle as u64)
+            })
+            .map(|entry| entry.accent_color)
+        {
+            return stacks::PopupLook {
+                style,
+                accent_color,
+            };
+        }
+        let sample_icon = s.app_accent || s.monitor_layouts.iter().any(|l| l.app_accent);
+        let app_tint = if sample_icon || !s.app_accent_colors.is_empty() {
+            self.colors
+                .app_tint(foreground, sample_icon, |path| s.accent_color_for(path))
+        } else {
+            None
+        };
+        let holm = s.dock_shape == 1;
+        let accent_color = if holm {
+            0
+        } else {
+            self.resolve(&bar.screen, v, active, maximized, app_tint, &mut false)
+                .1
+        };
+        stacks::PopupLook {
+            style,
+            accent_color,
+        }
+    }
+
     /// `OnStackPreviewHover`: the helper reports the pointer on or off a folder tile.
     pub fn stack_hover(&mut self, bar: HWND, slot: u32, entered: bool, clicked: bool) {
         let slot = slot as usize;
@@ -1191,9 +1245,16 @@ impl Engine {
         }
         let anchor = stacks::hover_anchor(visible, pointer.0);
         let empty = empty_folder_text(s);
+        let group = group.clone();
+        let Some(target_bar) = bars.iter().find(|b| b.handle == bar) else {
+            return;
+        };
+        let look = self.stack_popup_look(target_bar);
+        let s = &self.store.settings;
         self.popup = Popup::open_stack(
             s,
-            group,
+            &group,
+            look,
             &mut self.stack_icons_popup,
             slot,
             bar as isize,
@@ -1228,9 +1289,13 @@ impl Engine {
             return;
         }
         let empty = empty_folder_text(s);
+        let group = group.clone();
+        let look = self.stack_popup_look(bar);
+        let s = &self.store.settings;
         self.popup = Popup::open_stack(
             s,
-            group,
+            &group,
+            look,
             &mut self.stack_icons_popup,
             slot,
             bar.handle as isize,
