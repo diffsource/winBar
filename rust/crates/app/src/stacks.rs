@@ -259,8 +259,12 @@ fn worst_glass_contrast(foreground: u32, surface: u32, alpha: f64, hover: f64) -
 /// Keep normal text at 4.5:1 even when a custom tint sits on an opposite-color window. Medium
 /// tints use a denser shell because neither dark nor light text is reliable over a wide blend.
 fn glass_treatment(surface: u32) -> (u32, f64, u32, u32) {
+    let base = if luminance(surface) > 0.55 { 0.92 } else { 0.88 };
+    glass_treatment_at(surface, base)
+}
+
+fn glass_treatment_at(surface: u32, minimum_alpha: f64) -> (u32, f64, u32, u32) {
     let light = luminance(surface) > 0.55;
-    let base = if light { 0.92 } else { 0.88 };
     let candidates = if light {
         [0x18273D, 0x000000, 0xFFFFFF]
     } else {
@@ -275,7 +279,7 @@ fn glass_treatment(surface: u32) -> (u32, f64, u32, u32) {
         blend(surface, 0xFFFFFF, 0.10),
         blend(surface, 0xFFFFFF, 0.20),
     ] {
-        for alpha in [base, 0.96, 1.0] {
+        for alpha in [minimum_alpha, minimum_alpha.max(0.96), 1.0] {
             for text in candidates {
                 if worst_glass_contrast(text, painted, alpha, 0.12) >= 4.5 {
                     let softer = if text == 0xFFFFFF { 0xEEF3FA } else { 0x46566F };
@@ -313,6 +317,10 @@ fn visible_accent(folder: u32, surface: u32, alpha: f64, hover: f64) -> u32 {
     }
 }
 
+fn holm_folder_mark(folder: u32) -> u32 {
+    visible_accent(folder, 0x000000, 1.0, 0.0)
+}
+
 #[derive(Clone, Copy)]
 struct Glass {
     painted: u32,
@@ -326,6 +334,25 @@ struct Glass {
 impl Glass {
     fn new(palette: Palette) -> Self {
         let (painted, alpha, text, muted) = glass_treatment(palette.surface);
+        Self::from_treatment(palette, painted, alpha, text, muted)
+    }
+
+    fn for_style(palette: Palette, style: u32) -> Self {
+        // The popup is intentionally denser than the taskbar so text stays readable over any
+        // foreground window. Solid/tinted styles stay opaque; acrylic has the lightest shell.
+        let alpha = match style {
+            1 => 0.90,
+            2 => 1.0,
+            3 => 0.92,
+            4 => 0.87,
+            5 => 0.94,
+            _ => 0.96,
+        };
+        let (painted, alpha, text, muted) = glass_treatment_at(palette.surface, alpha);
+        Self::from_treatment(palette, painted, alpha, text, muted)
+    }
+
+    fn from_treatment(palette: Palette, painted: u32, alpha: f64, text: u32, muted: u32) -> Self {
         let light = luminance(painted) > 0.55;
         let mark = visible_accent(
             palette.folder,
@@ -389,6 +416,30 @@ pub fn palette(s: &Settings, group: &StackGroup) -> Palette {
         muted,
         edge: if light { 0xA3B7CF } else { 0x6984A9 },
         holm: false,
+    }
+}
+
+/// A clear or Windows-default bar has no dependable tint in settings.json. Resolve its popup
+/// surface once when opened from the system mode; the matching taskbar tile uses the same mode.
+fn popup_palette(s: &Settings, group: &StackGroup, style: u32) -> Palette {
+    let mut result = palette(s, group);
+    if !result.holm && s.theme().is_none() && matches!(style, 0 | 1) {
+        set_system_popup_surface(&mut result, crate::win::system_uses_light_theme());
+    }
+    result
+}
+
+fn set_system_popup_surface(palette: &mut Palette, light: bool) {
+    if light {
+        palette.surface = 0xE9EEF4;
+        palette.text = 0x18273D;
+        palette.muted = 0x46566F;
+        palette.edge = 0xA3B7CF;
+    } else {
+        palette.surface = 0x20232A;
+        palette.text = 0xFFFFFF;
+        palette.muted = 0xCDD3DB;
+        palette.edge = 0x65727F;
     }
 }
 
@@ -894,24 +945,32 @@ impl View {
             glass.mark,
         );
         let compact = self.compact();
-        let shell_radius = if compact { 29.0 } else { 25.0 };
+        let shell_radius = if compact { 20.0 } else { 22.0 };
         // A single translucent shell preserves legibility over either a light or dark window.
         c.fill_round_alpha((0.0, 0.0, w, h), shell_radius, painted, alpha as f32);
         c.outline_round_alpha(
             (0.7, 0.7, w - 1.4, h - 1.4),
             shell_radius - 0.7,
             1.0,
-            blend(p.edge, p.folder, 0.14),
-            if light { 0.6 } else { 0.42 },
+            p.edge,
+            if light { 0.26 } else { 0.24 },
         );
+        // The small color marker connects the open folder to its taskbar tile without turning
+        // the whole popup into a saturated card.
+        let marker = if compact {
+            (13.0, 13.0, 3.0, 14.0)
+        } else {
+            (20.0, 19.0, 3.0, 14.0)
+        };
+        c.fill_round(marker, 1.5, mark);
         c.text_ellipsis(
             &self.title,
             if compact {
                 (16.0, 10.0, w - 32.0, 22.0)
             } else {
-                (21.0, 15.0, w - 42.0, 25.0)
+                (32.0, 15.0, w - 53.0, 25.0)
             },
-            13.0,
+            14.0,
             600,
             if compact { Align::Center } else { Align::Left },
             text,
@@ -931,14 +990,14 @@ impl View {
                 STACK_SEARCH,
                 17.0,
                 if light { 0xFFFFFF } else { 0xE8F4FF },
-                if light { 0.24 } else { 0.035 },
+                if light { 0.22 } else { 0.06 },
             );
             c.outline_round_alpha(
                 STACK_SEARCH,
                 17.0,
                 1.0,
                 if self.search_focused { mark } else { p.edge },
-                if self.search_focused { 0.8 } else { 0.3 },
+                if self.search_focused { 0.8 } else { 0.24 },
             );
             c.glyph('\u{E721}', (27.0, 63.0, 16.0, 18.0), 13.0, muted);
             c.text(
@@ -964,9 +1023,9 @@ impl View {
                 );
             }
         }
-        // GDI icons need an opaque base on this layered surface. Matching the shell tint
-        // keeps that base from becoming a grid of decorative cards.
-        let icon_back = painted;
+        // GDI icons need an opaque base on this layered surface. A quiet, consistent plate
+        // makes that requirement intentional while keeping the app icons dominant.
+        let icon_back = blend(painted, p.folder, 0.05);
         for (i, index) in self.visible() {
             let tile = &self.tiles[index];
             let (x, y, tw, th) = self.tile_rect(i);
@@ -975,7 +1034,7 @@ impl View {
             if hovered || held {
                 c.fill_round_alpha(
                     (x, y, tw, th),
-                    15.0,
+                    12.0,
                     if light { 0xFFFFFF } else { 0xDCEEFF },
                     if held {
                         if light { 0.20 } else { 0.13 }
@@ -1054,6 +1113,7 @@ impl View {
     /// Holm's black notch language, mirrored into a quiet, compact folder surface.
     /// The small tail uses transparent pixels around it so it never widens the hit region.
     fn paint_holm_stack(&self, c: &Canvas, pressed: Option<usize>, tail_x: f32, tail_bottom: bool) {
+        let p = self.palette;
         let (w, h) = self.size;
         let body_height = if tail_bottom { h - 10.0 } else { h };
         c.fill_round((0.0, 0.0, w, body_height), 24.0, 0x000000);
@@ -1067,9 +1127,11 @@ impl View {
                 0x000000,
             );
         }
+        let folder_mark = holm_folder_mark(p.folder);
+        c.fill_round((18.0, 18.0, 3.0, 14.0), 1.5, folder_mark);
         c.text_ellipsis(
             &self.title,
-            (18.0, 13.0, w - 36.0, 25.0),
+            (30.0, 13.0, w - 48.0, 25.0),
             14.0,
             600,
             Align::Left,
@@ -1466,7 +1528,13 @@ impl Popup {
             crate::Language::Swiss => ("Apps sueche", "Kei passende Apps"),
             crate::Language::English => ("Search apps", "No matching apps"),
         };
-        let colors = palette(s, group);
+        let maximized = unsafe { IsZoomed(GetForegroundWindow()) }.as_bool();
+        let style = if s.context_style && maximized {
+            s.maximized_style
+        } else {
+            s.style
+        };
+        let colors = popup_palette(s, group, style);
         let mut view = View {
             owner: Owner::Stack {
                 bar,
@@ -1486,7 +1554,7 @@ impl Popup {
             scroll_row: 0,
             visible_rows: if colors.holm { 4 } else { 3 },
             palette: colors,
-            glass: (!colors.holm).then(|| Glass::new(colors)),
+            glass: (!colors.holm).then(|| Glass::for_style(colors, style)),
             mark: group.running_mark,
             hover: None,
             size: (0.0, 0.0),
@@ -2290,6 +2358,91 @@ mod tests {
             assert!(
                 worst_glass_contrast(muted, painted, alpha, 0.0) >= 4.5,
                 "secondary text over {surface:06X} at {alpha}"
+            );
+        }
+    }
+
+    #[test]
+    fn popup_finish_follows_style_and_keeps_text_and_folder_mark_legible() {
+        let light = Palette {
+            surface: 0xE6EEF8,
+            folder: 0x3C6294,
+            text: 0x18273D,
+            muted: 0x46566F,
+            edge: 0xA3B7CF,
+            holm: false,
+        };
+        let dark = Palette {
+            surface: 0x27384E,
+            folder: 0x9AC6F6,
+            text: 0xFFFFFF,
+            muted: 0xEEF3FA,
+            edge: 0x6984A9,
+            holm: false,
+        };
+        let acrylic = Glass::for_style(dark, 4);
+        let solid = Glass::for_style(dark, 2);
+        assert!(acrylic.alpha < solid.alpha);
+        for (palette, style) in [(light, 3), (dark, 4), (dark, 2), (dark, 0)] {
+            let finish = Glass::for_style(palette, style);
+            assert!(
+                worst_glass_contrast(finish.text, finish.painted, finish.alpha, 0.12) >= 4.5,
+                "title over {:06X} style {style}",
+                palette.surface
+            );
+            assert!(
+                worst_glass_contrast(finish.muted, finish.painted, finish.alpha, 0.0) >= 4.5,
+                "secondary text over {:06X} style {style}",
+                palette.surface
+            );
+            assert!(
+                worst_glass_contrast(
+                    finish.mark,
+                    finish.painted,
+                    finish.alpha,
+                    if finish.light { 0.12 } else { 0.08 }
+                ) >= 3.0,
+                "folder mark over {:06X} style {style}",
+                palette.surface
+            );
+        }
+    }
+
+    #[test]
+    fn holm_popup_keeps_distinct_custom_folder_colors_on_black() {
+        let red = settings(
+            r#"{ "DockShape": 1, "AppStacks": { "Groups": [ { "FolderColor": -65536 } ] } }"#,
+        );
+        let green = settings(
+            r#"{ "DockShape": 1, "AppStacks": { "Groups": [ { "FolderColor": -16711936 } ] } }"#,
+        );
+        let red = palette(&red, &red.app_stacks.groups[0]);
+        let green = palette(&green, &green.app_stacks.groups[0]);
+        let red_mark = holm_folder_mark(red.folder);
+        let green_mark = holm_folder_mark(green.folder);
+        assert_eq!((red.surface, green.surface), (0, 0));
+        assert_ne!(red_mark, green_mark);
+        assert!(contrast_ratio(red_mark, 0) >= 3.0);
+        assert!(contrast_ratio(green_mark, 0) >= 3.0);
+    }
+
+    #[test]
+    fn default_popup_surface_is_readable_in_both_system_modes() {
+        let settings = settings(r#"{ "AppStacks": { "Groups": [ {} ] } }"#);
+        let base = palette(&settings, &settings.app_stacks.groups[0]);
+        let mut light = base;
+        let mut dark = base;
+        set_system_popup_surface(&mut light, true);
+        set_system_popup_surface(&mut dark, false);
+        assert!(luminance(light.surface) > 0.55);
+        assert!(luminance(dark.surface) < 0.25);
+        for surface in [light, dark] {
+            let finish = Glass::for_style(surface, 1);
+            assert!(
+                worst_glass_contrast(finish.text, finish.painted, finish.alpha, 0.12) >= 4.5
+            );
+            assert!(
+                worst_glass_contrast(finish.muted, finish.painted, finish.alpha, 0.0) >= 4.5
             );
         }
     }
