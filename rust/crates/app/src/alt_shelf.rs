@@ -1,10 +1,10 @@
 //! A second, elevated Edge Islands surface for the native Windows shortcuts hidden from the
 //! crowded taskbar row. Search hands off to Windows Search; it is deliberately not a fake edit box.
 
+use crate::Language;
 use crate::bindings::HWND;
 use crate::gfx::{Align, Surface};
 use crate::win::{self, Rect};
-use crate::Language;
 use std::time::{Duration, Instant};
 
 const WIDTH: f32 = 312.0;
@@ -127,7 +127,9 @@ impl AltShelf {
     }
 
     pub fn bounds(&self) -> Option<Rect> {
-        (self.progress > 0.0 || self.animation.is_some()).then_some(self.target).flatten()
+        (self.progress > 0.0 || self.animation.is_some())
+            .then_some(self.target)
+            .flatten()
     }
 
     pub fn animating(&self) -> bool {
@@ -175,7 +177,10 @@ impl AltShelf {
             self.pressed = self.pressed.filter(|action| *action != Action::TaskView);
         }
 
-        let bar = bars.iter().copied().find(|b| b.contains(pointer.0, pointer.1));
+        let bar = bars
+            .iter()
+            .copied()
+            .find(|b| b.contains(pointer.0, pointer.1));
         if let Some(bar) = bar
             && alt
             && let Some(screen) = win::screens()
@@ -212,7 +217,8 @@ impl AltShelf {
                     && pointer.1 < bottom
             })
         });
-        let wanted = self.target.is_some() && ((alt && (bar.is_some() || over_bridge)) || over_surface);
+        let wanted =
+            self.target.is_some() && ((alt && (bar.is_some() || over_bridge)) || over_surface);
         let destination = if wanted { 1.0 } else { 0.0 };
         if reduced_motion && self.animation.is_some() {
             self.animation = None;
@@ -250,7 +256,9 @@ impl AltShelf {
         let Some(animation) = self.animation else {
             return;
         };
-        let fraction = now.saturating_duration_since(animation.started).as_secs_f32()
+        let fraction = now
+            .saturating_duration_since(animation.started)
+            .as_secs_f32()
             / animation.duration.as_secs_f32();
         if fraction >= 1.0 {
             self.progress = animation.to;
@@ -261,7 +269,8 @@ impl AltShelf {
             } else {
                 ease_out_cubic(fraction)
             };
-            self.progress = (animation.from + (animation.to - animation.from) * ease).clamp(0.0, 1.06);
+            self.progress =
+                (animation.from + (animation.to - animation.from) * ease).clamp(0.0, 1.06);
         }
     }
 
@@ -281,7 +290,10 @@ impl AltShelf {
         let visual = 0.90 + 0.10 * progress;
         let paint_scale = self.scale * visual;
         let logical_width = logical_width(show_task_view);
-        let (width, height) = ((logical_width * paint_scale).round() as i32, (HEIGHT * paint_scale).round() as i32);
+        let (width, height) = (
+            (logical_width * paint_scale).round() as i32,
+            (HEIGHT * paint_scale).round() as i32,
+        );
         let center = target.left + target.width() / 2;
         let lift = ((1.0 - progress.min(1.0)) * 8.0 * self.scale).round() as i32;
         let left = center - width / 2;
@@ -304,11 +316,37 @@ impl AltShelf {
                 if show_task_view && hover == Some(Action::TaskView) {
                     c.fill_round_alpha((TASK_LEFT, 5.0, 40.0, 38.0), 15.0, 0xFFFFFF, 0.12);
                 }
-                c.fill_round((SEARCH_LEFT, 5.0, SEARCH_RIGHT - SEARCH_LEFT, 38.0), 18.0, if hover == Some(Action::Search) { 0x292929 } else { 0x1B1B1B });
-                c.outline_round_alpha((SEARCH_LEFT + 0.5, 5.5, SEARCH_RIGHT - SEARCH_LEFT - 1.0, 37.0), 17.5, 1.0, 0xFFFFFF, 0.15);
+                c.fill_round(
+                    (SEARCH_LEFT, 5.0, SEARCH_RIGHT - SEARCH_LEFT, 38.0),
+                    18.0,
+                    if hover == Some(Action::Search) {
+                        0x292929
+                    } else {
+                        0x1B1B1B
+                    },
+                );
+                c.outline_round_alpha(
+                    (
+                        SEARCH_LEFT + 0.5,
+                        5.5,
+                        SEARCH_RIGHT - SEARCH_LEFT - 1.0,
+                        37.0,
+                    ),
+                    17.5,
+                    1.0,
+                    0xFFFFFF,
+                    0.15,
+                );
                 c.outline_round((20.0, 17.0, 11.0, 11.0), 5.5, 1.6, 0xDDDDDD);
                 c.line((30.0, 27.0), (35.0, 32.0), 0xDDDDDD);
-                c.text(label, (44.0, 6.0, 199.0, 36.0), 14.0, 450, Align::Left, 0xD6D6D6);
+                c.text(
+                    label,
+                    (44.0, 6.0, 199.0, 36.0),
+                    14.0,
+                    450,
+                    Align::Left,
+                    0xD6D6D6,
+                );
                 if show_task_view {
                     // Two small windows, the same visual language as the native Task View icon.
                     c.outline_round((TASK_LEFT + 10.0, 14.0, 16.0, 15.0), 2.0, 1.4, 0xEAEAEA);
@@ -357,10 +395,23 @@ mod tests {
 
     #[test]
     fn popup_sits_above_bottom_taskbar_without_overlap() {
-        let screen = Rect { left: 100, top: 50, right: 2020, bottom: 1130 };
-        let bar = Rect { left: 100, top: 1080, right: 2020, bottom: 1130 };
+        let screen = Rect {
+            left: 100,
+            top: 50,
+            right: 2020,
+            bottom: 1130,
+        };
+        let bar = Rect {
+            left: 100,
+            top: 1080,
+            right: 2020,
+            bottom: 1130,
+        };
         let popup = bounds_for(bar, screen, 1.25, true).unwrap();
-        assert_eq!(popup.left + popup.width() / 2, screen.left + screen.width() / 2);
+        assert_eq!(
+            popup.left + popup.width() / 2,
+            screen.left + screen.width() / 2
+        );
         assert!(popup.bottom < bar.top);
     }
 
@@ -374,13 +425,26 @@ mod tests {
 
     #[test]
     fn hiding_task_view_shortens_the_pill() {
-        let screen = Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
-        let bar = Rect { left: 0, top: 1030, right: 1920, bottom: 1080 };
+        let screen = Rect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let bar = Rect {
+            left: 0,
+            top: 1030,
+            right: 1920,
+            bottom: 1080,
+        };
         let full = bounds_for(bar, screen, 1.0, true).unwrap();
         let search = bounds_for(bar, screen, 1.0, false).unwrap();
         assert_eq!(full.width(), WIDTH as i32);
         assert_eq!(search.width(), TASK_LEFT as i32);
-        assert_eq!(full.left + full.width() / 2, search.left + search.width() / 2);
+        assert_eq!(
+            full.left + full.width() / 2,
+            search.left + search.width() / 2
+        );
     }
 
     #[test]

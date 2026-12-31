@@ -116,10 +116,29 @@ impl Capsule {
                 .surface
                 .as_ref()
                 .map_or_else(Rect::default, |s| s.bounds);
+            if alt
+                && over_bar.is_some()
+                && win::screens()
+                    .into_iter()
+                    .map(|s| s.bounds)
+                    .find(|screen| screen.contains(pointer.0, pointer.1))
+                    .is_some_and(|screen| {
+                        !screen.contains(
+                            bounds.left + bounds.width() / 2,
+                            bounds.top + bounds.height() / 2,
+                        )
+                    })
+            {
+                self.hide();
+                return;
+            }
             if islands
                 && let Some(avoid) = avoid
                 && let Some(screen) = win::screens().into_iter().map(|s| s.bounds).find(|screen| {
-                    screen.contains(avoid.left + avoid.width() / 2, avoid.top + avoid.height() / 2)
+                    screen.contains(
+                        avoid.left + avoid.width() / 2,
+                        avoid.top + avoid.height() / 2,
+                    )
                 })
             {
                 let moved = clear_of(bounds, avoid, screen);
@@ -134,10 +153,7 @@ impl Capsule {
                 right: bounds.right + 12,
                 bottom: bounds.bottom + 12,
             };
-            if over_bar.is_none()
-                && !area.contains(pointer.0, pointer.1)
-                && !alt
-            {
+            if over_bar.is_none() && !area.contains(pointer.0, pointer.1) && !alt {
                 self.hide();
             } else {
                 self.read_audio(false);
