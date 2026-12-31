@@ -2251,6 +2251,9 @@ pub(crate) fn on_added(diag: &IXamlDiagnostics, element: &VisualElement) {
             && equals(&element.Name, "LaunchListButton")
             && let Some(button) =
                 element_from(diag, element.Handle).and_then(|o| o.cast::<UIElement>().ok())
+            // Task View and other toggle buttons can share this diagnostics name. Only the
+            // real Start button may receive the replacement four-pane glyph.
+            && is_start_button(&button)
             && let Some(icon) = start_icon_under(&button)
             && let Some(icon_handle) = handle_from(diag, &icon)
         {
