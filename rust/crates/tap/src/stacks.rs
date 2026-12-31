@@ -216,9 +216,8 @@ fn color(a: u8, rgb: (u8, u8, u8)) -> Color {
 }
 
 fn mixed(a: (u8, u8, u8), b: (u8, u8, u8), weight: u16) -> (u8, u8, u8) {
-    let channel = |a: u8, b: u8| {
-        ((u16::from(a) * (255 - weight) + u16::from(b) * weight + 127) / 255) as u8
-    };
+    let channel =
+        |a: u8, b: u8| ((u16::from(a) * (255 - weight) + u16::from(b) * weight + 127) / 255) as u8;
     (channel(a.0, b.0), channel(a.1, b.1), channel(a.2, b.2))
 }
 
@@ -277,7 +276,7 @@ fn folder_treatment(folder_color: u32, look: FolderLook) -> FolderTreatment {
     let alpha = match (look.accent_state, has_tint) {
         (3, _) => 235, // Blur keeps the backdrop soft without washing out fallback glyphs.
         (4, _) | (2, false) => 225, // Acrylic and clear are lighter glass treatments.
-        _ => 250, // Solid tint and the default taskbar read as a single quiet surface.
+        _ => 250,      // Solid tint and the default taskbar read as a single quiet surface.
     };
     FolderTreatment {
         surface: color(alpha, surface),
@@ -771,13 +770,7 @@ mod tests {
                 ..base
             },
         );
-        let holm = folder_treatment(
-            0x0A84FF,
-            FolderLook {
-                holm: true,
-                ..base
-            },
-        );
+        let holm = folder_treatment(0x0A84FF, FolderLook { holm: true, ..base });
         assert!(opaque.surface.a > blur.surface.a && blur.surface.a > acrylic.surface.a);
         assert_eq!(holm.surface.a, 255);
         assert_eq!(holm.outline_width, 0.0);
