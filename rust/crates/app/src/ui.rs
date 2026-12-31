@@ -650,6 +650,7 @@ pub fn open(page: Option<usize>) {
         let dark = win::wide("DarkMode_Explorer");
         let _ = SetWindowTheme(list, PCWSTR(dark.as_ptr()), PCWSTR::null());
         let _ = SetWindowTheme(search, PCWSTR(dark.as_ptr()), PCWSTR::null());
+        let _ = SetWindowTheme(host, PCWSTR(dark.as_ptr()), PCWSTR::null());
         let page = page.unwrap_or(1);
         let state = Ui {
             window,
@@ -752,19 +753,21 @@ fn set_font(window: HWND, font: HFONT) {
 
 /// Page names and window title in the current language.
 fn fill_list() {
-    let Some((window, list, search, search_cue, empty_search, page, font, dpi, mut index)) = with_ui(|ui| {
-        (
-            ui.window,
-            ui.list,
-            ui.search,
-            ui.search_cue,
-            ui.empty_search,
-            ui.page,
-            ui.fonts[0],
-            ui.dpi,
-            ui.search_index.clone(),
-        )
-    }) else {
+    let Some((window, list, search, search_cue, empty_search, page, font, dpi, mut index)) =
+        with_ui(|ui| {
+            (
+                ui.window,
+                ui.list,
+                ui.search,
+                ui.search_cue,
+                ui.empty_search,
+                ui.page,
+                ui.fonts[0],
+                ui.dpi,
+                ui.search_index.clone(),
+            )
+        })
+    else {
         return;
     };
     let lang = crate::current_language();
@@ -886,9 +889,16 @@ pub fn sync_language() {
 }
 
 fn resize_children(window: HWND) {
-    let Some((list, search, search_cue, empty_search, host, dpi)) =
-        with_ui(|ui| (ui.list, ui.search, ui.search_cue, ui.empty_search, ui.host, ui.dpi))
-    else {
+    let Some((list, search, search_cue, empty_search, host, dpi)) = with_ui(|ui| {
+        (
+            ui.list,
+            ui.search,
+            ui.search_cue,
+            ui.empty_search,
+            ui.host,
+            ui.dpi,
+        )
+    }) else {
         return;
     };
     let mut client = RECT::default();
