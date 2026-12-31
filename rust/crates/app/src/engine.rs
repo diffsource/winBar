@@ -1081,9 +1081,12 @@ impl Engine {
                     .any(|bar| folder_extract_drop_zone(bar.bounds, bar.screen.bounds, point));
                 if on_bar {
                     self.remove_stack_member(slot, &member.app_id);
-                    if stacks::member_windows(&member, &crate::cycle::app_windows_with_ids())
-                        .is_empty()
-                    {
+                    let windows = if stacks::needs_identity_scan(&member) {
+                        crate::cycle::app_windows_with_ids()
+                    } else {
+                        crate::cycle::app_windows()
+                    };
+                    if stacks::member_windows(&member, &windows).is_empty() {
                         stacks::open_app(&member);
                     }
                     return Some(Followup::Refresh);
@@ -1096,7 +1099,11 @@ impl Engine {
             } => {
                 let palette = self.popup.as_ref().map(|p| p.palette());
                 self.popup = None;
-                let windows = crate::cycle::app_windows_with_ids();
+                let windows = if stacks::needs_identity_scan(&member) {
+                    crate::cycle::app_windows_with_ids()
+                } else {
+                    crate::cycle::app_windows()
+                };
                 let mine = stacks::member_windows(&member, &windows);
                 let overview = self
                     .store
