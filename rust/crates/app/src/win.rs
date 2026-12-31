@@ -271,9 +271,10 @@ pub fn reduced_motion() -> bool {
 
 /// A shortcut key for the shell. Using its public keyboard shortcut keeps Search and Task View
 /// bound to the Windows implementation on this machine rather than a hard-coded shell window.
-/// The button is clicked while Alt is often held, so send a temporary Alt release around the
-/// chord; otherwise Windows sees Alt+Win+S/Tab and may choose a different command.
-fn shell_shortcut(key: u16) -> bool {
+/// The button is clicked while Alt is often held, so release Alt before the chord; otherwise
+/// Windows sees Alt+Win+S/Tab and may choose a different command. Search can restore Alt after
+/// opening, while restoring it after Win+Tab closes Task View again.
+fn shell_shortcut(key: u16, restore_alt: bool) -> bool {
     const VK_LMENU: u16 = 0xA4;
     const VK_RMENU: u16 = 0xA5;
     const VK_LWIN: u16 = 0x5B;
@@ -317,10 +318,10 @@ fn shell_shortcut(key: u16) -> bool {
         event(key, true),
         event(VK_LWIN, true),
     ]);
-    if right_alt {
+    if right_alt && restore_alt {
         events.push(event(VK_RMENU, false));
     }
-    if left_alt {
+    if left_alt && restore_alt {
         events.push(event(VK_LMENU, false));
     }
     let inserted = unsafe {
@@ -335,12 +336,14 @@ fn shell_shortcut(key: u16) -> bool {
 
 /// Open the real Windows Search surface. The popup itself has no fake text input.
 pub fn open_windows_search() -> bool {
-    shell_shortcut(0x53) // Win+S
+    shell_shortcut(0x53, true) // Win+S
 }
 
 /// Open the real Windows Task View.
 pub fn open_task_view() -> bool {
-    shell_shortcut(0x09) // Win+Tab
+    // Re-pressing Alt after Win+Tab immediately dismisses Task View. The physical key-up still
+    // arrives when the user releases Alt, and the shelf is already hidden after the click.
+    shell_shortcut(0x09, false) // Win+Tab
 }
 
 /// A DWORD under HKEY_CURRENT_USER.
