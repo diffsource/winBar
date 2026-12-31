@@ -2152,7 +2152,7 @@ fn paint_taskbar_preview(c: &gfx::Canvas, (x, y, w, h): (f32, f32, f32, f32), sh
     c.fill_round((x, y, w, h), 10.0, 0xEDF1F4);
     c.outline_round((x + 0.5, y + 0.5, w - 1.0, h - 1.0), 10.0, 1.0, CARD_BORDER);
 
-    let bar_y = y + h - 44.0;
+    let bar_y = y + h - 36.0;
     let (dock_x, dock_w, tray_x, tray_w) = if shape == 1 {
         let dock_w = (w * 0.49).min(300.0);
         let tray_w = (w * 0.22).min(150.0);
@@ -2160,11 +2160,14 @@ fn paint_taskbar_preview(c: &gfx::Canvas, (x, y, w, h): (f32, f32, f32, f32), sh
         let dock_x = (x + (w - dock_w) * 0.45).min(tray_x - dock_w - 12.0);
         c.fill_round((dock_x, bar_y, dock_w, 36.0), 17.0, 0x000000);
         c.fill_round((tray_x, bar_y, tray_w, 36.0), 17.0, 0x000000);
+        c.fill_rect((dock_x, bar_y + 17.0, dock_w, 19.0), 0x000000);
+        c.fill_rect((tray_x, bar_y + 17.0, tray_w, 19.0), 0x000000);
         (dock_x, dock_w, tray_x, tray_w)
     } else {
         let dock_x = x + 10.0;
         let dock_w = w - 20.0;
         c.fill_round((dock_x, bar_y, dock_w, 36.0), 12.0, 0x213246);
+        c.fill_rect((dock_x, bar_y + 17.0, dock_w, 19.0), 0x213246);
         (dock_x, dock_w, dock_x + dock_w - 112.0, 112.0)
     };
 
