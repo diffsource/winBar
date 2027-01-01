@@ -17,7 +17,12 @@ const HIDE_TIME: Duration = Duration::from_millis(135);
 const HANDOFF_TIME: Duration = Duration::from_millis(260);
 const HANDOFF_TIMEOUT: Duration = Duration::from_millis(550);
 const FINAL_FADE: Duration = Duration::from_millis(40);
-const SEARCH_SHIFT: f32 = 120.0;
+const LANDING_TIME: Duration = Duration::from_millis(165);
+const SEARCH_WATCH_TIME: Duration = Duration::from_secs(2);
+const SEARCH_EDGE: f32 = 16.0;
+const SEARCH_INPUT_INSET: f32 = 12.0;
+const LANDING_WIDTH: f32 = 254.0;
+const LANDING_HEIGHT: f32 = 48.0;
 const SWP_MOVE_ASYNC: u32 = 0x0001 | 0x0004 | 0x0010 | 0x4000;
 const SEARCH_HEIGHT: f32 = 38.0;
 const SEARCH_WIDTH: f32 = SEARCH_RIGHT - SEARCH_LEFT;
@@ -45,6 +50,8 @@ struct SearchHandoff {
     started: Instant,
     from: Rect,
     to: Rect,
+    landing: Rect,
+    landing_bottom: bool,
     launch_requested: bool,
     launch_dispatched: bool,
     host_seen_at: Option<Instant>,
@@ -60,6 +67,7 @@ struct SearchShift {
 pub struct AltShelf {
     surface: Option<Surface>,
     handoff_surface: Option<Surface>,
+    landing_surface: Option<Surface>,
     handoff: Option<SearchHandoff>,
     search_shift: Option<SearchShift>,
     search_watch_until: Option<Instant>,
@@ -82,6 +90,7 @@ impl Default for AltShelf {
         Self {
             surface: None,
             handoff_surface: None,
+            landing_surface: None,
             handoff: None,
             search_shift: None,
             search_watch_until: None,
@@ -143,23 +152,42 @@ fn action_at(x: f32, y: f32, show_task_view: bool) -> Option<Action> {
     }
 }
 
-/// A directional bridge to the Search input at the bottom of Windows' own Search surface.
-/// Limit the travel on very wide displays, where the system panel may use a different width.
+fn near_bottom(reference: Rect, screen: Rect) -> bool {
+    reference.top + reference.height() / 2 >= screen.top + screen.height() / 2
+}
+
+/// A directional bridge to the native Search input at the left edge of its display.
 fn handoff_target(from: Rect, screen: Rect, scale: f32) -> Rect {
     let margin = (8.0 * scale).round() as i32;
     let width = ((218.0 * scale).round() as i32).min((screen.width() - 2 * margin).max(1));
     let height = (SEARCH_HEIGHT * width as f32 / SEARCH_WIDTH).round() as i32;
-    let travel = (380.0 * scale).round() as i32;
-    let desired_left = screen.left + screen.width() / 5 - (SEARCH_SHIFT * scale).round() as i32;
+    let desired_left = screen.left + ((SEARCH_EDGE + SEARCH_INPUT_INSET) * scale).round() as i32;
     let max_left = (screen.right - width - margin).max(screen.left + margin);
-    let left = desired_left
-        .max(from.left - travel)
-        .clamp(screen.left + margin, max_left);
-    let bottom_half = from.top + from.height() / 2 >= screen.top + screen.height() / 2;
-    let top = if bottom_half {
+    let left = desired_left.clamp(screen.left + margin, max_left);
+    let top = if near_bottom(from, screen) {
         screen.bottom - (6.0 * scale).round() as i32 - height
     } else {
         screen.top + margin
+    };
+    Rect {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    }
+}
+
+fn landing_bounds(reference: Rect, screen: Rect, scale: f32) -> Rect {
+    let margin = (8.0 * scale).round() as i32;
+    let width = ((LANDING_WIDTH * scale).round() as i32).min((screen.width() - 2 * margin).max(1));
+    let height = (LANDING_HEIGHT * scale).round() as i32;
+    let max_left = (screen.right - width - margin).max(screen.left + margin);
+    let left = (screen.left + (SEARCH_EDGE * scale).round() as i32)
+        .clamp(screen.left + margin, max_left);
+    let top = if near_bottom(reference, screen) {
+        screen.bottom - height
+    } else {
+        screen.top
     };
     Rect {
         left,
@@ -175,7 +203,13 @@ fn lerp_i32(from: i32, to: i32, amount: f32) -> i32 {
 
 fn shifted_search_rect(original: Rect, screen: Rect, scale: f32) -> Option<Rect> {
     let margin = (8.0 * scale).round() as i32;
-    let left = (original.left - (SEARCH_SHIFT * scale).round() as i32).max(screen.left + margin);
+    let max_left = screen.right - original.width() - margin;
+    if max_left < screen.left + margin {
+        return None;
+    }
+    let desired_left = (screen.left + (SEARCH_EDGE * scale).round() as i32)
+        .clamp(screen.left + margin, max_left);
+    let left = original.left.min(desired_left);
     let shift = original.left - left;
     (shift > 0).then_some(Rect {
         left,
@@ -224,7 +258,11 @@ impl AltShelf {
     }
 
     pub fn animating(&self) -> bool {
-        self.animation.is_some() || self.handoff.is_some() || self.search_watch_until.is_some()
+        self.animation.is_some() || self.handoff.is_some()
+    }
+
+    pub fn watching_search(&self) -> bool {
+        self.search_watch_until.is_some()
     }
 
     pub fn search_shift_active(&self) -> bool {
@@ -308,6 +346,9 @@ impl AltShelf {
     /// The shell takes the handoff once, after the departing field is nearly transparent.
     pub fn take_search_launch(&mut self) -> bool {
         let launch = std::mem::take(&mut self.launch_pending);
+        if launch {
+            self.search_watch_until = Some(Instant::now() + SEARCH_WATCH_TIME);
+        }
         if launch && let Some(handoff) = self.handoff.as_mut() {
             handoff.launch_dispatched = true;
         }
@@ -328,6 +369,9 @@ impl AltShelf {
         self.restore_search_position();
         self.hide_main();
         if let Some(surface) = self.handoff_surface.as_mut() {
+            surface.hide();
+        }
+        if let Some(surface) = self.landing_surface.as_mut() {
             surface.hide();
         }
         self.handoff = None;
@@ -360,10 +404,15 @@ impl AltShelf {
                 self.handoff_surface = Surface::new(true);
             }
             if self.handoff_surface.is_some() {
+                if self.landing_surface.is_none() {
+                    self.landing_surface = Surface::new(true);
+                }
                 self.handoff = Some(SearchHandoff {
                     started: Instant::now(),
                     from,
                     to: handoff_target(from, screen, scale),
+                    landing: landing_bounds(from, screen, scale),
+                    landing_bottom: near_bottom(from, screen),
                     launch_requested: false,
                     launch_dispatched: false,
                     host_seen_at: None,
@@ -375,6 +424,64 @@ impl AltShelf {
             self.search_watch_until = Some(Instant::now() + HANDOFF_TIMEOUT);
         }
         self.hide_main();
+    }
+
+    fn draw_landing(&mut self, landing: Rect, at_bottom: bool, elapsed: Duration) {
+        let Some(surface) = self.landing_surface.as_mut() else {
+            return;
+        };
+        let fraction = (elapsed.as_secs_f32() / LANDING_TIME.as_secs_f32()).clamp(0.0, 1.0);
+        let growth = 0.28 + 0.72 * ease_out_back(fraction).clamp(0.0, 1.08);
+        let scale = landing.width() as f32 / LANDING_WIDTH * growth;
+        let width = (LANDING_WIDTH * scale).round() as i32;
+        let height = (LANDING_HEIGHT * scale).round() as i32;
+        let left = landing.left + (landing.width() - width) / 2;
+        let top = if at_bottom {
+            landing.bottom - height
+        } else {
+            landing.top
+        };
+        let opacity = (ease_out_cubic((fraction * 2.2).min(1.0)) * 255.0).round() as u8;
+        surface.draw(
+            Rect {
+                left,
+                top,
+                right: left + width,
+                bottom: top + height,
+            },
+            scale,
+            opacity,
+            |c| {
+                c.fill_round((0.0, 0.0, LANDING_WIDTH, LANDING_HEIGHT), 23.0, 0x000000);
+                let square_half = if at_bottom { LANDING_HEIGHT / 2.0 } else { 0.0 };
+                c.fill_rect((0.0, square_half, LANDING_WIDTH, LANDING_HEIGHT / 2.0), 0x000000);
+            },
+        );
+    }
+
+    fn show_landing_without_motion(&mut self) {
+        let Some(reference) = self.target else {
+            return;
+        };
+        let center = (
+            reference.left + reference.width() / 2,
+            reference.top + reference.height() / 2,
+        );
+        let Some(screen) = win::screens()
+            .into_iter()
+            .map(|screen| screen.bounds)
+            .find(|screen| screen.contains(center.0, center.1))
+        else {
+            return;
+        };
+        if self.landing_surface.is_none() {
+            self.landing_surface = Surface::new(true);
+        }
+        self.draw_landing(
+            landing_bounds(reference, screen, self.scale),
+            near_bottom(reference, screen),
+            LANDING_TIME,
+        );
     }
 
     fn advance_handoff(&mut self, now: Instant) {
@@ -392,6 +499,7 @@ impl AltShelf {
             && let Some(window) = search_host_foreground()
         {
             self.move_search_window(window);
+            self.search_watch_until = None;
             handoff.host_seen_at = Some(now);
         }
         let host_fade = handoff
@@ -405,11 +513,27 @@ impl AltShelf {
             if let Some(surface) = self.handoff_surface.as_mut() {
                 surface.hide();
             }
+            if let Some(surface) = self.landing_surface.as_mut() {
+                surface.hide();
+            }
             self.handoff = None;
             return;
         }
+        let landing_needed = handoff.host_seen_at.is_none()
+            || self.search_shift.is_some_and(|shift| {
+                win::window_rect(shift.window)
+                    .is_some_and(|rect| rect.left.abs_diff(shift.shifted.left) > 2)
+            });
+        if landing_needed {
+            self.draw_landing(handoff.landing, handoff.landing_bottom, elapsed);
+        } else if let Some(surface) = self.landing_surface.as_mut() {
+            surface.hide();
+        }
         let Some(surface) = self.handoff_surface.as_mut() else {
             self.handoff = None;
+            if let Some(surface) = self.landing_surface.as_mut() {
+                surface.hide();
+            }
             if !handoff.launch_dispatched {
                 self.launch_pending = true;
             }
@@ -479,11 +603,19 @@ impl AltShelf {
         if let Some(deadline) = self.search_watch_until {
             if now >= deadline {
                 self.search_watch_until = None;
+                if let Some(surface) = self.landing_surface.as_mut() {
+                    surface.hide();
+                }
             } else if !self.launch_pending
                 && let Some(window) = search_host_foreground()
             {
                 self.move_search_window(window);
                 self.search_watch_until = None;
+                if self.handoff.is_none()
+                    && let Some(surface) = self.landing_surface.as_mut()
+                {
+                    surface.hide();
+                }
             }
         }
         if self.handoff.is_some() {
@@ -719,6 +851,7 @@ impl AltShelf {
                 if clicked == Action::Search {
                     if self.reduced_motion {
                         self.hide_main();
+                        self.show_landing_without_motion();
                         self.launch_pending = true;
                         self.search_watch_until = Some(Instant::now() + HANDOFF_TIMEOUT);
                     } else {
@@ -823,11 +956,22 @@ mod tests {
         let to = handoff_target(from, screen, 1.5);
         assert_eq!(
             to.left,
-            screen.left + screen.width() / 5 - (SEARCH_SHIFT * 1.5).round() as i32
+            screen.left + ((SEARCH_EDGE + SEARCH_INPUT_INSET) * 1.5).round() as i32
         );
         assert!(to.left < from.left && to.top > from.top);
         assert!(to.left >= screen.left && to.right <= screen.right);
         assert!(to.top >= screen.top && to.bottom <= screen.bottom);
+        let landing = landing_bounds(from, screen, 1.5);
+        assert!(landing.left < to.left && landing.right > to.right);
+        assert!(landing.top < to.top && landing.bottom > to.bottom);
+        let top_from = Rect {
+            top: 112,
+            bottom: 169,
+            ..from
+        };
+        let top_landing = landing_bounds(top_from, screen, 1.5);
+        assert_eq!(top_landing.top, screen.top);
+        assert!(top_landing.bottom > handoff_target(top_from, screen, 1.5).bottom);
     }
 
     #[test]
@@ -836,7 +980,7 @@ mod tests {
         shelf.begin_search_handoff();
         assert!(shelf.take_search_launch());
         assert!(!shelf.take_search_launch());
-        assert!(shelf.animating()); // bounded SearchHost watch, even with no visual handoff
+        assert!(shelf.watching_search()); // bounded SearchHost watch, even with no visual handoff
     }
 
     #[test]
@@ -854,7 +998,7 @@ mod tests {
             bottom: 1080,
         };
         let shifted = shifted_search_rect(original, screen, 1.5).unwrap();
-        assert_eq!(shifted.left, 203);
+        assert_eq!(shifted.left, 24);
         assert_eq!(shifted.width(), original.width());
         assert_eq!(shifted.height(), original.height());
 
@@ -865,7 +1009,18 @@ mod tests {
         };
         assert_eq!(
             shifted_search_rect(near_edge, screen, 1.5).unwrap().left,
-            12
+            24
         );
+        let already_left = Rect {
+            left: 20,
+            right: 1220,
+            ..original
+        };
+        assert!(shifted_search_rect(already_left, screen, 1.5).is_none());
+        let narrow_screen = Rect {
+            right: 1100,
+            ..screen
+        };
+        assert!(shifted_search_rect(original, narrow_screen, 1.5).is_none());
     }
 }

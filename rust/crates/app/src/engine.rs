@@ -1073,6 +1073,7 @@ impl Engine {
             || self.capsule.visible()
             || self.alt_shelf.visible()
             || self.alt_shelf.animating()
+            || self.alt_shelf.watching_search()
             || self.alt_shelf.search_shift_active()
             || (alt && !s.hide_taskbar);
         self.needs.shelf_motion = self.alt_shelf.animating();
