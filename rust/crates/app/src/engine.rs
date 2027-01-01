@@ -1073,6 +1073,7 @@ impl Engine {
             || self.capsule.visible()
             || self.alt_shelf.visible()
             || self.alt_shelf.animating()
+            || self.alt_shelf.search_shift_active()
             || (alt && !s.hide_taskbar);
         self.needs.shelf_motion = self.alt_shelf.animating();
         self.needs.clock_tick = self.clock.any_shown();
@@ -1774,6 +1775,7 @@ impl Engine {
         self.autohide.release();
         self.clock.hide_all();
         self.capsule.hide();
+        self.alt_shelf.hide();
         self.popup = None;
         self.preview = None;
         self.workspace_stop.store(true, Ordering::Release);

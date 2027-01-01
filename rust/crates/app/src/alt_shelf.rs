@@ -2,7 +2,7 @@
 //! crowded taskbar row. Search hands off to Windows Search; it is deliberately not a fake edit box.
 
 use crate::Language;
-use crate::bindings::{GetForegroundWindow, HWND};
+use crate::bindings::{GetForegroundWindow, SetWindowPos, HWND};
 use crate::gfx::{Align, Surface};
 use crate::win::{self, Rect};
 use std::time::{Duration, Instant};
@@ -17,6 +17,8 @@ const HIDE_TIME: Duration = Duration::from_millis(135);
 const HANDOFF_TIME: Duration = Duration::from_millis(260);
 const HANDOFF_TIMEOUT: Duration = Duration::from_millis(550);
 const FINAL_FADE: Duration = Duration::from_millis(40);
+const SEARCH_SHIFT: f32 = 90.0;
+const SWP_MOVE_ASYNC: u32 = 0x0001 | 0x0004 | 0x0010 | 0x4000;
 const SEARCH_HEIGHT: f32 = 38.0;
 const SEARCH_WIDTH: f32 = SEARCH_RIGHT - SEARCH_LEFT;
 
@@ -48,10 +50,19 @@ struct SearchHandoff {
     host_seen_at: Option<Instant>,
 }
 
+#[derive(Clone, Copy)]
+struct SearchShift {
+    window: HWND,
+    original: Rect,
+    shifted: Rect,
+}
+
 pub struct AltShelf {
     surface: Option<Surface>,
     handoff_surface: Option<Surface>,
     handoff: Option<SearchHandoff>,
+    search_shift: Option<SearchShift>,
+    search_watch_until: Option<Instant>,
     launch_pending: bool,
     suppress_until_alt_release: bool,
     target: Option<Rect>,
@@ -72,6 +83,8 @@ impl Default for AltShelf {
             surface: None,
             handoff_surface: None,
             handoff: None,
+            search_shift: None,
+            search_watch_until: None,
             launch_pending: false,
             suppress_until_alt_release: false,
             target: None,
@@ -136,8 +149,8 @@ fn handoff_target(from: Rect, screen: Rect, scale: f32) -> Rect {
     let margin = (8.0 * scale).round() as i32;
     let width = ((218.0 * scale).round() as i32).min((screen.width() - 2 * margin).max(1));
     let height = (SEARCH_HEIGHT * width as f32 / SEARCH_WIDTH).round() as i32;
-    let travel = (280.0 * scale).round() as i32;
-    let desired_left = screen.left + screen.width() / 5;
+    let travel = (380.0 * scale).round() as i32;
+    let desired_left = screen.left + screen.width() / 5 - (SEARCH_SHIFT * scale).round() as i32;
     let max_left = (screen.right - width - margin).max(screen.left + margin);
     let left = desired_left
         .max(from.left - travel)
@@ -160,16 +173,30 @@ fn lerp_i32(from: i32, to: i32, amount: f32) -> i32 {
     from + ((to - from) as f32 * amount).round() as i32
 }
 
-fn search_host_foreground() -> bool {
+fn shifted_search_rect(original: Rect, screen: Rect, scale: f32) -> Option<Rect> {
+    let margin = (8.0 * scale).round() as i32;
+    let left = (original.left - (SEARCH_SHIFT * scale).round() as i32)
+        .max(screen.left + margin);
+    let shift = original.left - left;
+    (shift > 0).then_some(Rect {
+        left,
+        top: original.top,
+        right: original.right - shift,
+        bottom: original.bottom,
+    })
+}
+
+fn search_host_foreground() -> Option<HWND> {
     let window = unsafe { GetForegroundWindow() };
     if window.is_null() || win::class_name(window) != "Windows.UI.Core.CoreWindow" {
-        return false;
+        return None;
     }
-    win::process_path(win::window_process(window)).is_some_and(|path| {
+    let is_search = win::process_path(win::window_process(window)).is_some_and(|path| {
         path.rsplit('\\')
             .next()
             .is_some_and(|name| name.eq_ignore_ascii_case("SearchHost.exe"))
-    })
+    });
+    is_search.then_some(window)
 }
 
 fn ease_out_cubic(t: f32) -> f32 {
@@ -198,7 +225,79 @@ impl AltShelf {
     }
 
     pub fn animating(&self) -> bool {
-        self.animation.is_some() || self.handoff.is_some()
+        self.animation.is_some() || self.handoff.is_some() || self.search_watch_until.is_some()
+    }
+
+    pub fn search_shift_active(&self) -> bool {
+        self.search_shift.is_some()
+    }
+
+    fn restore_search_position(&mut self) {
+        let Some(shift) = self.search_shift.take() else {
+            return;
+        };
+        // SearchHost keeps its HWND and position after closing. Do not undo a separate move by
+        // Windows (for example after a display change), but queue the original position even if
+        // our asynchronous move has not reached SearchHost's UI thread yet.
+        let Some(current) = win::window_rect(shift.window) else {
+            return;
+        };
+        if current.left.abs_diff(shift.original.left) > 2
+            && current.left.abs_diff(shift.shifted.left) > 2
+        {
+            return;
+        }
+        let _ = unsafe {
+            SetWindowPos(
+                shift.window,
+                core::ptr::null_mut(),
+                shift.original.left,
+                current.top,
+                0,
+                0,
+                SWP_MOVE_ASYNC,
+            )
+        };
+    }
+
+    fn move_search_window(&mut self, window: HWND) {
+        if self.search_shift.is_some_and(|shift| shift.window == window) {
+            return;
+        }
+        self.restore_search_position();
+        let (Some(original), Some(screen)) = (win::window_rect(window), win::screen_of(window))
+        else {
+            return;
+        };
+        let scale = crate::gfx::dpi_scale(original);
+        let Some(shifted) = shifted_search_rect(original, screen.bounds, scale) else {
+            return;
+        };
+        if unsafe {
+            SetWindowPos(
+                window,
+                core::ptr::null_mut(),
+                shifted.left,
+                shifted.top,
+                0,
+                0,
+                SWP_MOVE_ASYNC,
+            )
+        }
+        .as_bool()
+        {
+            self.search_shift = Some(SearchShift {
+                window,
+                original,
+                shifted,
+            });
+        }
+    }
+
+    fn sync_search_position(&mut self) {
+        if self.search_shift.is_some_and(|shift| unsafe { GetForegroundWindow() } != shift.window) {
+            self.restore_search_position();
+        }
     }
 
     /// The shell takes the handoff once, after the departing field is nearly transparent.
@@ -221,11 +320,13 @@ impl AltShelf {
     }
 
     pub fn hide(&mut self) {
+        self.restore_search_position();
         self.hide_main();
         if let Some(surface) = self.handoff_surface.as_mut() {
             surface.hide();
         }
         self.handoff = None;
+        self.search_watch_until = None;
         self.launch_pending = false;
         self.suppress_until_alt_release = false;
     }
@@ -234,6 +335,7 @@ impl AltShelf {
         let Some(surface) = self.surface.as_ref().filter(|surface| surface.visible) else {
             self.hide_main();
             self.launch_pending = true;
+            self.search_watch_until = Some(Instant::now() + HANDOFF_TIMEOUT);
             return;
         };
         let scale = self.paint_scale;
@@ -265,6 +367,7 @@ impl AltShelf {
         }
         if self.handoff.is_none() {
             self.launch_pending = true;
+            self.search_watch_until = Some(Instant::now() + HANDOFF_TIMEOUT);
         }
         self.hide_main();
     }
@@ -279,7 +382,10 @@ impl AltShelf {
             self.launch_pending = true;
             handoff.launch_requested = true;
         }
-        if handoff.launch_dispatched && handoff.host_seen_at.is_none() && search_host_foreground() {
+        if handoff.launch_dispatched && handoff.host_seen_at.is_none()
+            && let Some(window) = search_host_foreground()
+        {
+            self.move_search_window(window);
             handoff.host_seen_at = Some(now);
         }
         let host_fade = handoff
@@ -363,6 +469,15 @@ impl AltShelf {
             return;
         }
         let now = Instant::now();
+        self.sync_search_position();
+        if let Some(deadline) = self.search_watch_until {
+            if now >= deadline {
+                self.search_watch_until = None;
+            } else if !self.launch_pending && let Some(window) = search_host_foreground() {
+                self.move_search_window(window);
+                self.search_watch_until = None;
+            }
+        }
         if self.handoff.is_some() {
             self.advance_handoff(now);
             self.hide_main();
@@ -597,6 +712,7 @@ impl AltShelf {
                     if self.reduced_motion {
                         self.hide_main();
                         self.launch_pending = true;
+                        self.search_watch_until = Some(Instant::now() + HANDOFF_TIMEOUT);
                     } else {
                         self.begin_search_handoff();
                     }
@@ -608,6 +724,12 @@ impl AltShelf {
             }
             _ => None,
         }
+    }
+}
+
+impl Drop for AltShelf {
+    fn drop(&mut self) {
+        self.restore_search_position();
     }
 }
 
@@ -691,7 +813,10 @@ mod tests {
             bottom: 1086,
         };
         let to = handoff_target(from, screen, 1.5);
-        assert_eq!(to.left, screen.left + screen.width() / 5);
+        assert_eq!(
+            to.left,
+            screen.left + screen.width() / 5 - (SEARCH_SHIFT * 1.5).round() as i32
+        );
         assert!(to.left < from.left && to.top > from.top);
         assert!(to.left >= screen.left && to.right <= screen.right);
         assert!(to.top >= screen.top && to.bottom <= screen.bottom);
@@ -703,5 +828,33 @@ mod tests {
         shelf.begin_search_handoff();
         assert!(shelf.take_search_launch());
         assert!(!shelf.take_search_launch());
+        assert!(shelf.animating()); // bounded SearchHost watch, even with no visual handoff
+    }
+
+    #[test]
+    fn search_window_shift_preserves_size_and_screen_margin() {
+        let screen = Rect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let original = Rect {
+            left: 383,
+            top: 54,
+            right: 1583,
+            bottom: 1080,
+        };
+        let shifted = shifted_search_rect(original, screen, 1.5).unwrap();
+        assert_eq!(shifted.left, 248);
+        assert_eq!(shifted.width(), original.width());
+        assert_eq!(shifted.height(), original.height());
+
+        let near_edge = Rect {
+            left: 40,
+            right: 1240,
+            ..original
+        };
+        assert_eq!(shifted_search_rect(near_edge, screen, 1.5).unwrap().left, 12);
     }
 }
