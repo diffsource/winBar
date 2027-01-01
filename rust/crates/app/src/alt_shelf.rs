@@ -518,7 +518,10 @@ impl AltShelf {
     }
 
     fn show_landing_frame(&mut self) {
-        if self.landing_framed || self.search_shift.is_none() {
+        if self.search_shift.is_none()
+            || (self.landing_framed
+                && self.landing_surface.as_ref().is_some_and(|surface| surface.visible))
+        {
             return;
         }
         let Some((landing, at_bottom)) = self.active_landing else {
@@ -567,7 +570,9 @@ impl AltShelf {
             && handoff.host_seen_at.is_none()
             && let Some(window) = search_host_foreground()
         {
-            if let Some(surface) = self.landing_surface.as_mut() {
+            if !self.landing_framed
+                && let Some(surface) = self.landing_surface.as_mut()
+            {
                 surface.hide();
             }
             self.move_search_window(window);
