@@ -2,7 +2,7 @@
 //! crowded taskbar row. Search hands off to Windows Search; it is deliberately not a fake edit box.
 
 use crate::Language;
-use crate::bindings::{GetForegroundWindow, SetWindowPos, HWND};
+use crate::bindings::{GetForegroundWindow, HWND, SetWindowPos};
 use crate::gfx::{Align, Surface};
 use crate::win::{self, Rect};
 use std::time::{Duration, Instant};
@@ -175,8 +175,7 @@ fn lerp_i32(from: i32, to: i32, amount: f32) -> i32 {
 
 fn shifted_search_rect(original: Rect, screen: Rect, scale: f32) -> Option<Rect> {
     let margin = (8.0 * scale).round() as i32;
-    let left = (original.left - (SEARCH_SHIFT * scale).round() as i32)
-        .max(screen.left + margin);
+    let left = (original.left - (SEARCH_SHIFT * scale).round() as i32).max(screen.left + margin);
     let shift = original.left - left;
     (shift > 0).then_some(Rect {
         left,
@@ -261,7 +260,10 @@ impl AltShelf {
     }
 
     fn move_search_window(&mut self, window: HWND) {
-        if self.search_shift.is_some_and(|shift| shift.window == window) {
+        if self
+            .search_shift
+            .is_some_and(|shift| shift.window == window)
+        {
             return;
         }
         self.restore_search_position();
@@ -295,7 +297,10 @@ impl AltShelf {
     }
 
     fn sync_search_position(&mut self) {
-        if self.search_shift.is_some_and(|shift| unsafe { GetForegroundWindow() } != shift.window) {
+        if self
+            .search_shift
+            .is_some_and(|shift| unsafe { GetForegroundWindow() } != shift.window)
+        {
             self.restore_search_position();
         }
     }
@@ -382,7 +387,8 @@ impl AltShelf {
             self.launch_pending = true;
             handoff.launch_requested = true;
         }
-        if handoff.launch_dispatched && handoff.host_seen_at.is_none()
+        if handoff.launch_dispatched
+            && handoff.host_seen_at.is_none()
             && let Some(window) = search_host_foreground()
         {
             self.move_search_window(window);
@@ -473,7 +479,9 @@ impl AltShelf {
         if let Some(deadline) = self.search_watch_until {
             if now >= deadline {
                 self.search_watch_until = None;
-            } else if !self.launch_pending && let Some(window) = search_host_foreground() {
+            } else if !self.launch_pending
+                && let Some(window) = search_host_foreground()
+            {
                 self.move_search_window(window);
                 self.search_watch_until = None;
             }
@@ -855,6 +863,9 @@ mod tests {
             right: 1240,
             ..original
         };
-        assert_eq!(shifted_search_rect(near_edge, screen, 1.5).unwrap().left, 12);
+        assert_eq!(
+            shifted_search_rect(near_edge, screen, 1.5).unwrap().left,
+            12
+        );
     }
 }
