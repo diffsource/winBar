@@ -182,8 +182,8 @@ fn landing_bounds(reference: Rect, screen: Rect, scale: f32) -> Rect {
     let width = ((LANDING_WIDTH * scale).round() as i32).min((screen.width() - 2 * margin).max(1));
     let height = (LANDING_HEIGHT * scale).round() as i32;
     let max_left = (screen.right - width - margin).max(screen.left + margin);
-    let left = (screen.left + (SEARCH_EDGE * scale).round() as i32)
-        .clamp(screen.left + margin, max_left);
+    let left =
+        (screen.left + (SEARCH_EDGE * scale).round() as i32).clamp(screen.left + margin, max_left);
     let top = if near_bottom(reference, screen) {
         screen.bottom - height
     } else {
@@ -207,8 +207,8 @@ fn shifted_search_rect(original: Rect, screen: Rect, scale: f32) -> Option<Rect>
     if max_left < screen.left + margin {
         return None;
     }
-    let desired_left = (screen.left + (SEARCH_EDGE * scale).round() as i32)
-        .clamp(screen.left + margin, max_left);
+    let desired_left =
+        (screen.left + (SEARCH_EDGE * scale).round() as i32).clamp(screen.left + margin, max_left);
     let left = original.left.min(desired_left);
     let shift = original.left - left;
     (shift > 0).then_some(Rect {
@@ -454,7 +454,10 @@ impl AltShelf {
             |c| {
                 c.fill_round((0.0, 0.0, LANDING_WIDTH, LANDING_HEIGHT), 23.0, 0x000000);
                 let square_half = if at_bottom { LANDING_HEIGHT / 2.0 } else { 0.0 };
-                c.fill_rect((0.0, square_half, LANDING_WIDTH, LANDING_HEIGHT / 2.0), 0x000000);
+                c.fill_rect(
+                    (0.0, square_half, LANDING_WIDTH, LANDING_HEIGHT / 2.0),
+                    0x000000,
+                );
             },
         );
     }
