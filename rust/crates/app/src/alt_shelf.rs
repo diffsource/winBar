@@ -343,10 +343,8 @@ impl AltShelf {
         .as_bool()
         {
             if let Some((_, at_bottom)) = self.active_landing {
-                self.active_landing = Some((
-                    landing_bounds(screen.bounds, scale, at_bottom),
-                    at_bottom,
-                ));
+                self.active_landing =
+                    Some((landing_bounds(screen.bounds, scale, at_bottom), at_bottom));
             }
             self.search_shift = Some(SearchShift {
                 window,
@@ -502,10 +500,19 @@ impl AltShelf {
             );
             c.fill_rect((0.0, 8.0, LANDING_SIDE, LANDING_HEIGHT - 8.0), 0x000000);
             c.fill_rect(
-                (LANDING_WIDTH - LANDING_SIDE, 8.0, LANDING_SIDE, LANDING_HEIGHT - 8.0),
+                (
+                    LANDING_WIDTH - LANDING_SIDE,
+                    8.0,
+                    LANDING_SIDE,
+                    LANDING_HEIGHT - 8.0,
+                ),
                 0x000000,
             );
-            let band_top = if at_bottom { LANDING_HEIGHT - LANDING_BAND } else { 0.0 };
+            let band_top = if at_bottom {
+                LANDING_HEIGHT - LANDING_BAND
+            } else {
+                0.0
+            };
             c.fill_rect((0.0, band_top, LANDING_WIDTH, LANDING_BAND), 0x000000);
         });
     }
@@ -543,11 +550,7 @@ impl AltShelf {
         let landing = landing_bounds(screen, self.scale, at_bottom);
         self.active_landing = Some((landing, at_bottom));
         self.landing_framed = false;
-        self.draw_landing(
-            landing,
-            at_bottom,
-            LANDING_TIME,
-        );
+        self.draw_landing(landing, at_bottom, LANDING_TIME);
     }
 
     fn advance_handoff(&mut self, now: Instant) {
