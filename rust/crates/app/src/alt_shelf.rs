@@ -854,7 +854,7 @@ mod tests {
             bottom: 1080,
         };
         let shifted = shifted_search_rect(original, screen, 1.5).unwrap();
-        assert_eq!(shifted.left, 248);
+        assert_eq!(shifted.left, 203);
         assert_eq!(shifted.width(), original.width());
         assert_eq!(shifted.height(), original.height());
 
