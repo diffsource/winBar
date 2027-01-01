@@ -14,6 +14,9 @@ const SEARCH_RIGHT: f32 = 260.0;
 const TASK_LEFT: f32 = 266.0;
 const SHOW_TIME: Duration = Duration::from_millis(210);
 const HIDE_TIME: Duration = Duration::from_millis(135);
+const HANDOFF_TIME: Duration = Duration::from_millis(260);
+const SEARCH_HEIGHT: f32 = 38.0;
+const SEARCH_WIDTH: f32 = SEARCH_RIGHT - SEARCH_LEFT;
 
 fn logical_width(show_task_view: bool) -> f32 {
     if show_task_view { WIDTH } else { TASK_LEFT }
@@ -33,8 +36,18 @@ struct Animation {
     duration: Duration,
 }
 
+#[derive(Clone, Copy)]
+struct SearchHandoff {
+    started: Instant,
+    from: Rect,
+    to: Rect,
+}
+
 pub struct AltShelf {
     surface: Option<Surface>,
+    handoff_surface: Option<Surface>,
+    handoff: Option<SearchHandoff>,
+    suppress_until_alt_release: bool,
     target: Option<Rect>,
     scale: f32,
     paint_scale: f32,
@@ -51,6 +64,9 @@ impl Default for AltShelf {
     fn default() -> Self {
         Self {
             surface: None,
+            handoff_surface: None,
+            handoff: None,
+            suppress_until_alt_release: false,
             target: None,
             scale: 1.0,
             paint_scale: 1.0,
@@ -107,6 +123,36 @@ fn action_at(x: f32, y: f32, show_task_view: bool) -> Option<Action> {
     }
 }
 
+/// A directional bridge to the Search input at the bottom of Windows' own Search surface.
+/// Limit the travel on very wide displays, where the system panel may use a different width.
+fn handoff_target(from: Rect, screen: Rect, scale: f32) -> Rect {
+    let margin = (8.0 * scale).round() as i32;
+    let width = ((218.0 * scale).round() as i32).min((screen.width() - 2 * margin).max(1));
+    let height = (SEARCH_HEIGHT * width as f32 / SEARCH_WIDTH).round() as i32;
+    let travel = (280.0 * scale).round() as i32;
+    let desired_left = screen.left + screen.width() / 6;
+    let max_left = (screen.right - width - margin).max(screen.left + margin);
+    let left = desired_left
+        .max(from.left - travel)
+        .clamp(screen.left + margin, max_left);
+    let bottom_half = from.top + from.height() / 2 >= screen.top + screen.height() / 2;
+    let top = if bottom_half {
+        screen.bottom - (6.0 * scale).round() as i32 - height
+    } else {
+        screen.top + margin
+    };
+    Rect {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    }
+}
+
+fn lerp_i32(from: i32, to: i32, amount: f32) -> i32 {
+    from + ((to - from) as f32 * amount).round() as i32
+}
+
 fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
@@ -133,10 +179,10 @@ impl AltShelf {
     }
 
     pub fn animating(&self) -> bool {
-        self.animation.is_some()
+        self.animation.is_some() || self.handoff.is_some()
     }
 
-    pub fn hide(&mut self) {
+    fn hide_main(&mut self) {
         if let Some(surface) = self.surface.as_mut() {
             surface.hide();
         }
@@ -144,6 +190,106 @@ impl AltShelf {
         self.progress = 0.0;
         self.hover = None;
         self.pressed = None;
+    }
+
+    pub fn hide(&mut self) {
+        self.hide_main();
+        if let Some(surface) = self.handoff_surface.as_mut() {
+            surface.hide();
+        }
+        self.handoff = None;
+        self.suppress_until_alt_release = false;
+    }
+
+    fn begin_search_handoff(&mut self) {
+        let Some(surface) = self.surface.as_ref().filter(|surface| surface.visible) else {
+            self.hide_main();
+            return;
+        };
+        let scale = self.paint_scale;
+        let from = Rect {
+            left: surface.bounds.left + (SEARCH_LEFT * scale).round() as i32,
+            top: surface.bounds.top + (5.0 * scale).round() as i32,
+            right: surface.bounds.left + (SEARCH_RIGHT * scale).round() as i32,
+            bottom: surface.bounds.top + ((5.0 + SEARCH_HEIGHT) * scale).round() as i32,
+        };
+        let center = (from.left + from.width() / 2, from.top + from.height() / 2);
+        let screen = win::screens()
+            .into_iter()
+            .map(|screen| screen.bounds)
+            .find(|screen| screen.contains(center.0, center.1));
+        if let Some(screen) = screen {
+            if self.handoff_surface.is_none() {
+                self.handoff_surface = Surface::new(true);
+            }
+            if self.handoff_surface.is_some() {
+                self.handoff = Some(SearchHandoff {
+                    started: Instant::now(),
+                    from,
+                    to: handoff_target(from, screen, scale),
+                });
+            }
+        }
+        self.hide_main();
+    }
+
+    fn advance_handoff(&mut self, now: Instant) {
+        let Some(handoff) = self.handoff else {
+            return;
+        };
+        let t = (now.saturating_duration_since(handoff.started).as_secs_f32()
+            / HANDOFF_TIME.as_secs_f32())
+        .clamp(0.0, 1.0);
+        if t >= 1.0 {
+            if let Some(surface) = self.handoff_surface.as_mut() {
+                surface.hide();
+            }
+            self.handoff = None;
+            return;
+        }
+        let Some(surface) = self.handoff_surface.as_mut() else {
+            self.handoff = None;
+            return;
+        };
+        let travel = ease_out_cubic(t);
+        let width = lerp_i32(handoff.from.width(), handoff.to.width(), travel);
+        let scale = width as f32 / SEARCH_WIDTH;
+        let height = (SEARCH_HEIGHT * scale).round() as i32;
+        let left = lerp_i32(handoff.from.left, handoff.to.left, travel);
+        let top = lerp_i32(handoff.from.top, handoff.to.top, travel);
+        let fade = ((t - 0.42) / 0.58).clamp(0.0, 1.0);
+        let opacity = ((1.0 - fade * fade) * 255.0).round() as u8;
+        let label = crate::t(self.language, "Search", "Suche", "Suechi");
+        surface.draw(
+            Rect {
+                left,
+                top,
+                right: left + width,
+                bottom: top + height,
+            },
+            scale,
+            opacity,
+            |c| {
+                c.fill_round((0.0, 0.0, SEARCH_WIDTH, SEARCH_HEIGHT), 18.0, 0x1B1B1B);
+                c.outline_round_alpha(
+                    (0.5, 0.5, SEARCH_WIDTH - 1.0, SEARCH_HEIGHT - 1.0),
+                    17.5,
+                    1.0,
+                    0xFFFFFF,
+                    0.15,
+                );
+                c.outline_round((14.0, 12.0, 11.0, 11.0), 5.5, 1.6, 0xDDDDDD);
+                c.line((24.0, 22.0), (29.0, 27.0), 0xDDDDDD);
+                c.text(
+                    label,
+                    (38.0, 1.0, 199.0, 36.0),
+                    14.0,
+                    450,
+                    Align::Left,
+                    0xD6D6D6,
+                );
+            },
+        );
     }
 
     /// `bars` contains only visible taskbars, so Alt in another app never flashes this surface.
@@ -164,6 +310,18 @@ impl AltShelf {
             return;
         }
         let now = Instant::now();
+        if self.handoff.is_some() {
+            self.advance_handoff(now);
+            self.hide_main();
+            return;
+        }
+        if self.suppress_until_alt_release {
+            if !alt {
+                self.suppress_until_alt_release = false;
+            }
+            self.hide_main();
+            return;
+        }
         let before = self.progress;
         self.advance(now);
         let mut changed = self.language != language
@@ -382,7 +540,16 @@ impl AltShelf {
                     .pressed
                     .take()
                     .filter(|pressed| Some(*pressed) == hit)?;
-                self.hide();
+                if clicked == Action::Search {
+                    if self.reduced_motion {
+                        self.hide_main();
+                    } else {
+                        self.begin_search_handoff();
+                    }
+                    self.suppress_until_alt_release = true;
+                } else {
+                    self.hide();
+                }
                 Some(clicked)
             }
             _ => None,
@@ -453,5 +620,26 @@ mod tests {
         assert_eq!(ease_out_back(0.0), 0.0);
         assert_eq!(ease_out_back(1.0), 1.0);
         assert!(ease_out_back(0.8) > 1.0);
+    }
+
+    #[test]
+    fn search_handoff_stays_on_its_display_and_reaches_the_lower_left() {
+        let screen = Rect {
+            left: 1920,
+            top: 100,
+            right: 3840,
+            bottom: 1180,
+        };
+        let from = Rect {
+            left: 2657,
+            top: 1029,
+            right: 3036,
+            bottom: 1086,
+        };
+        let to = handoff_target(from, screen, 1.5);
+        assert_eq!(to.left, screen.left + screen.width() / 6);
+        assert!(to.left < from.left && to.top > from.top);
+        assert!(to.left >= screen.left && to.right <= screen.right);
+        assert!(to.top >= screen.top && to.bottom <= screen.bottom);
     }
 }

@@ -1581,10 +1581,23 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
             match followup {
                 Some(engine::Followup::Capsule(action)) => capsule_action(shell, action),
                 Some(engine::Followup::AltShelf(action)) => {
-                    let _ = match action {
-                        alt_shelf::Action::Search => win::open_windows_search(),
-                        alt_shelf::Action::TaskView => win::open_task_view(),
-                    };
+                    match action {
+                        alt_shelf::Action::Search => {
+                            // Paint the short handoff and enable its timer before Search appears.
+                            poll_overlays(shell);
+                            if !win::open_windows_search() {
+                                ENGINE.with_borrow_mut(|e| {
+                                    if let Some(engine) = e.as_mut() {
+                                        engine.alt_shelf.hide();
+                                    }
+                                });
+                                poll_overlays(shell);
+                            }
+                        }
+                        alt_shelf::Action::TaskView => {
+                            let _ = win::open_task_view();
+                        }
+                    }
                 }
                 Some(engine::Followup::Refresh) => {
                     refresh(shell, false);
