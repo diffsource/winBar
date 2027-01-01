@@ -521,7 +521,10 @@ impl AltShelf {
         if self.search_shift.is_none() {
             return;
         }
-        let already_visible = self.landing_surface.as_ref().is_some_and(|surface| surface.visible);
+        let already_visible = self
+            .landing_surface
+            .as_ref()
+            .is_some_and(|surface| surface.visible);
         if self.landing_framed && already_visible {
             return;
         }
