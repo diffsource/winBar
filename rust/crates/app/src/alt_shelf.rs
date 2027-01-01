@@ -21,8 +21,11 @@ const LANDING_TIME: Duration = Duration::from_millis(165);
 const SEARCH_WATCH_TIME: Duration = Duration::from_secs(2);
 const SEARCH_EDGE: f32 = 16.0;
 const SEARCH_INPUT_INSET: f32 = 12.0;
-const LANDING_WIDTH: f32 = 254.0;
+const LANDING_EDGE: f32 = 10.0;
+const LANDING_WIDTH: f32 = 255.0;
 const LANDING_HEIGHT: f32 = 48.0;
+const LANDING_SIDE: f32 = 14.0;
+const LANDING_BAND: f32 = 5.0;
 const SWP_MOVE_ASYNC: u32 = 0x0001 | 0x0004 | 0x0010 | 0x4000;
 const SEARCH_HEIGHT: f32 = 38.0;
 const SEARCH_WIDTH: f32 = SEARCH_RIGHT - SEARCH_LEFT;
@@ -68,6 +71,8 @@ pub struct AltShelf {
     surface: Option<Surface>,
     handoff_surface: Option<Surface>,
     landing_surface: Option<Surface>,
+    active_landing: Option<(Rect, bool)>,
+    landing_framed: bool,
     handoff: Option<SearchHandoff>,
     search_shift: Option<SearchShift>,
     search_watch_until: Option<Instant>,
@@ -91,6 +96,8 @@ impl Default for AltShelf {
             surface: None,
             handoff_surface: None,
             landing_surface: None,
+            active_landing: None,
+            landing_framed: false,
             handoff: None,
             search_shift: None,
             search_watch_until: None,
@@ -177,14 +184,14 @@ fn handoff_target(from: Rect, screen: Rect, scale: f32) -> Rect {
     }
 }
 
-fn landing_bounds(reference: Rect, screen: Rect, scale: f32) -> Rect {
+fn landing_bounds(screen: Rect, scale: f32, at_bottom: bool) -> Rect {
     let margin = (8.0 * scale).round() as i32;
     let width = ((LANDING_WIDTH * scale).round() as i32).min((screen.width() - 2 * margin).max(1));
     let height = (LANDING_HEIGHT * scale).round() as i32;
     let max_left = (screen.right - width - margin).max(screen.left + margin);
     let left =
-        (screen.left + (SEARCH_EDGE * scale).round() as i32).clamp(screen.left + margin, max_left);
-    let top = if near_bottom(reference, screen) {
+        (screen.left + (LANDING_EDGE * scale).round() as i32).clamp(screen.left + margin, max_left);
+    let top = if at_bottom {
         screen.bottom - height
     } else {
         screen.top
@@ -269,10 +276,19 @@ impl AltShelf {
         self.search_shift.is_some()
     }
 
+    fn clear_landing(&mut self) {
+        if let Some(surface) = self.landing_surface.as_mut() {
+            surface.hide();
+        }
+        self.active_landing = None;
+        self.landing_framed = false;
+    }
+
     fn restore_search_position(&mut self) {
         let Some(shift) = self.search_shift.take() else {
             return;
         };
+        self.clear_landing();
         // SearchHost keeps its HWND and position after closing. Do not undo a separate move by
         // Windows (for example after a display change), but queue the original position even if
         // our asynchronous move has not reached SearchHost's UI thread yet.
@@ -326,6 +342,12 @@ impl AltShelf {
         }
         .as_bool()
         {
+            if let Some((_, at_bottom)) = self.active_landing {
+                self.active_landing = Some((
+                    landing_bounds(screen.bounds, scale, at_bottom),
+                    at_bottom,
+                ));
+            }
             self.search_shift = Some(SearchShift {
                 window,
                 original,
@@ -371,9 +393,7 @@ impl AltShelf {
         if let Some(surface) = self.handoff_surface.as_mut() {
             surface.hide();
         }
-        if let Some(surface) = self.landing_surface.as_mut() {
-            surface.hide();
-        }
+        self.clear_landing();
         self.handoff = None;
         self.search_watch_until = None;
         self.launch_pending = false;
@@ -407,12 +427,16 @@ impl AltShelf {
                 if self.landing_surface.is_none() {
                     self.landing_surface = Surface::new(true);
                 }
+                let landing_bottom = near_bottom(from, screen);
+                let landing = landing_bounds(screen, scale, landing_bottom);
+                self.active_landing = Some((landing, landing_bottom));
+                self.landing_framed = false;
                 self.handoff = Some(SearchHandoff {
                     started: Instant::now(),
                     from,
                     to: handoff_target(from, screen, scale),
-                    landing: landing_bounds(from, screen, scale),
-                    landing_bottom: near_bottom(from, screen),
+                    landing,
+                    landing_bottom,
                     launch_requested: false,
                     launch_dispatched: false,
                     host_seen_at: None,
@@ -462,6 +486,41 @@ impl AltShelf {
         );
     }
 
+    /// Only the black rim remains once the native field reaches the island. Its center stays
+    /// transparent, so the real Search input remains visible and receives every click.
+    fn draw_landing_frame(&mut self, landing: Rect, at_bottom: bool) {
+        let Some(surface) = self.landing_surface.as_mut() else {
+            return;
+        };
+        let scale = landing.width() as f32 / LANDING_WIDTH;
+        surface.draw(landing, scale, 255, |c| {
+            c.outline_round(
+                (3.0, 3.0, LANDING_WIDTH - 6.0, LANDING_HEIGHT - 6.0),
+                22.0,
+                6.0,
+                0x000000,
+            );
+            c.fill_rect((0.0, 8.0, LANDING_SIDE, LANDING_HEIGHT - 8.0), 0x000000);
+            c.fill_rect(
+                (LANDING_WIDTH - LANDING_SIDE, 8.0, LANDING_SIDE, LANDING_HEIGHT - 8.0),
+                0x000000,
+            );
+            let band_top = if at_bottom { LANDING_HEIGHT - LANDING_BAND } else { 0.0 };
+            c.fill_rect((0.0, band_top, LANDING_WIDTH, LANDING_BAND), 0x000000);
+        });
+    }
+
+    fn show_landing_frame(&mut self) {
+        if self.landing_framed || self.search_shift.is_none() {
+            return;
+        }
+        let Some((landing, at_bottom)) = self.active_landing else {
+            return;
+        };
+        self.draw_landing_frame(landing, at_bottom);
+        self.landing_framed = self.landing_surface.as_ref().is_some_and(|s| s.visible);
+    }
+
     fn show_landing_without_motion(&mut self) {
         let Some(reference) = self.target else {
             return;
@@ -480,9 +539,13 @@ impl AltShelf {
         if self.landing_surface.is_none() {
             self.landing_surface = Surface::new(true);
         }
+        let at_bottom = near_bottom(reference, screen);
+        let landing = landing_bounds(screen, self.scale, at_bottom);
+        self.active_landing = Some((landing, at_bottom));
+        self.landing_framed = false;
         self.draw_landing(
-            landing_bounds(reference, screen, self.scale),
-            near_bottom(reference, screen),
+            landing,
+            at_bottom,
             LANDING_TIME,
         );
     }
@@ -501,9 +564,16 @@ impl AltShelf {
             && handoff.host_seen_at.is_none()
             && let Some(window) = search_host_foreground()
         {
+            if let Some(surface) = self.landing_surface.as_mut() {
+                surface.hide();
+            }
             self.move_search_window(window);
+            if self.search_shift.is_none() {
+                self.clear_landing();
+            }
             self.search_watch_until = None;
             handoff.host_seen_at = Some(now);
+            self.show_landing_frame();
         }
         let host_fade = handoff
             .host_seen_at
@@ -516,26 +586,23 @@ impl AltShelf {
             if let Some(surface) = self.handoff_surface.as_mut() {
                 surface.hide();
             }
-            if let Some(surface) = self.landing_surface.as_mut() {
-                surface.hide();
+            if handoff.host_seen_at.is_some() {
+                self.show_landing_frame();
+            } else {
+                self.clear_landing();
             }
             self.handoff = None;
             return;
         }
-        let landing_needed = handoff.host_seen_at.is_none()
-            || self.search_shift.is_some_and(|shift| {
-                win::window_rect(shift.window)
-                    .is_some_and(|rect| rect.left.abs_diff(shift.shifted.left) > 2)
-            });
-        if landing_needed {
+        if handoff.host_seen_at.is_none() {
             self.draw_landing(handoff.landing, handoff.landing_bottom, elapsed);
-        } else if let Some(surface) = self.landing_surface.as_mut() {
-            surface.hide();
+        } else {
+            self.show_landing_frame();
         }
         let Some(surface) = self.handoff_surface.as_mut() else {
             self.handoff = None;
-            if let Some(surface) = self.landing_surface.as_mut() {
-                surface.hide();
+            if handoff.host_seen_at.is_none() {
+                self.clear_landing();
             }
             if !handoff.launch_dispatched {
                 self.launch_pending = true;
@@ -606,21 +673,22 @@ impl AltShelf {
         if let Some(deadline) = self.search_watch_until {
             if now >= deadline {
                 self.search_watch_until = None;
-                if let Some(surface) = self.landing_surface.as_mut() {
-                    surface.hide();
-                }
+                self.clear_landing();
             } else if !self.launch_pending
                 && let Some(window) = search_host_foreground()
             {
-                self.move_search_window(window);
-                self.search_watch_until = None;
-                if self.handoff.is_none()
-                    && let Some(surface) = self.landing_surface.as_mut()
-                {
+                if let Some(surface) = self.landing_surface.as_mut() {
                     surface.hide();
                 }
+                self.move_search_window(window);
+                if self.search_shift.is_none() {
+                    self.clear_landing();
+                }
+                self.search_watch_until = None;
+                self.show_landing_frame();
             }
         }
+        self.show_landing_frame();
         if self.handoff.is_some() {
             self.advance_handoff(now);
             self.hide_main();
@@ -964,7 +1032,8 @@ mod tests {
         assert!(to.left < from.left && to.top > from.top);
         assert!(to.left >= screen.left && to.right <= screen.right);
         assert!(to.top >= screen.top && to.bottom <= screen.bottom);
-        let landing = landing_bounds(from, screen, 1.5);
+        let landing = landing_bounds(screen, 1.5, true);
+        assert_eq!(landing.left, screen.left + 15);
         assert!(landing.left < to.left && landing.right > to.right);
         assert!(landing.top < to.top && landing.bottom > to.bottom);
         let top_from = Rect {
@@ -972,7 +1041,7 @@ mod tests {
             bottom: 169,
             ..from
         };
-        let top_landing = landing_bounds(top_from, screen, 1.5);
+        let top_landing = landing_bounds(screen, 1.5, false);
         assert_eq!(top_landing.top, screen.top);
         assert!(top_landing.bottom > handoff_target(top_from, screen, 1.5).bottom);
     }
