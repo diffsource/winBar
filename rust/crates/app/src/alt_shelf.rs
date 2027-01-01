@@ -2,7 +2,7 @@
 //! crowded taskbar row. Search hands off to Windows Search; it is deliberately not a fake edit box.
 
 use crate::Language;
-use crate::bindings::HWND;
+use crate::bindings::{GetForegroundWindow, HWND};
 use crate::gfx::{Align, Surface};
 use crate::win::{self, Rect};
 use std::time::{Duration, Instant};
@@ -15,6 +15,8 @@ const TASK_LEFT: f32 = 266.0;
 const SHOW_TIME: Duration = Duration::from_millis(210);
 const HIDE_TIME: Duration = Duration::from_millis(135);
 const HANDOFF_TIME: Duration = Duration::from_millis(260);
+const HANDOFF_TIMEOUT: Duration = Duration::from_millis(550);
+const FINAL_FADE: Duration = Duration::from_millis(40);
 const SEARCH_HEIGHT: f32 = 38.0;
 const SEARCH_WIDTH: f32 = SEARCH_RIGHT - SEARCH_LEFT;
 
@@ -42,6 +44,8 @@ struct SearchHandoff {
     from: Rect,
     to: Rect,
     launch_requested: bool,
+    launch_dispatched: bool,
+    host_seen_at: Option<Instant>,
 }
 
 pub struct AltShelf {
@@ -156,6 +160,18 @@ fn lerp_i32(from: i32, to: i32, amount: f32) -> i32 {
     from + ((to - from) as f32 * amount).round() as i32
 }
 
+fn search_host_foreground() -> bool {
+    let window = unsafe { GetForegroundWindow() };
+    if window.is_null() || win::class_name(window) != "Windows.UI.Core.CoreWindow" {
+        return false;
+    }
+    win::process_path(win::window_process(window)).is_some_and(|path| {
+        path.rsplit('\\')
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case("SearchHost.exe"))
+    })
+}
+
 fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
@@ -187,7 +203,11 @@ impl AltShelf {
 
     /// The shell takes the handoff once, after the departing field is nearly transparent.
     pub fn take_search_launch(&mut self) -> bool {
-        std::mem::take(&mut self.launch_pending)
+        let launch = std::mem::take(&mut self.launch_pending);
+        if launch && let Some(handoff) = self.handoff.as_mut() {
+            handoff.launch_dispatched = true;
+        }
+        launch
     }
 
     fn hide_main(&mut self) {
@@ -238,6 +258,8 @@ impl AltShelf {
                     from,
                     to: handoff_target(from, screen, scale),
                     launch_requested: false,
+                    launch_dispatched: false,
+                    host_seen_at: None,
                 });
             }
         }
@@ -251,15 +273,21 @@ impl AltShelf {
         let Some(mut handoff) = self.handoff else {
             return;
         };
-        let t = (now.saturating_duration_since(handoff.started).as_secs_f32()
-            / HANDOFF_TIME.as_secs_f32())
-        .clamp(0.0, 1.0);
-        if t >= 0.64 && !handoff.launch_requested {
+        let elapsed = now.saturating_duration_since(handoff.started);
+        let t = (elapsed.as_secs_f32() / HANDOFF_TIME.as_secs_f32()).clamp(0.0, 1.0);
+        if t >= 0.52 && !handoff.launch_requested {
             self.launch_pending = true;
             handoff.launch_requested = true;
-            self.handoff = Some(handoff);
         }
-        if t >= 0.84 {
+        if handoff.launch_dispatched && handoff.host_seen_at.is_none() && search_host_foreground() {
+            handoff.host_seen_at = Some(now);
+        }
+        let host_fade = handoff
+            .host_seen_at
+            .map(|seen| now.saturating_duration_since(seen).as_secs_f32() / FINAL_FADE.as_secs_f32())
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+        if elapsed >= HANDOFF_TIMEOUT || host_fade >= 1.0 {
             if let Some(surface) = self.handoff_surface.as_mut() {
                 surface.hide();
             }
@@ -268,17 +296,20 @@ impl AltShelf {
         }
         let Some(surface) = self.handoff_surface.as_mut() else {
             self.handoff = None;
-            self.launch_pending = true;
+            if !handoff.launch_dispatched {
+                self.launch_pending = true;
+            }
             return;
         };
+        self.handoff = Some(handoff);
         let travel = ease_out_cubic(t);
         let width = lerp_i32(handoff.from.width(), handoff.to.width(), travel);
         let scale = width as f32 / SEARCH_WIDTH;
         let height = (SEARCH_HEIGHT * scale).round() as i32;
         let left = lerp_i32(handoff.from.left, handoff.to.left, travel);
         let top = lerp_i32(handoff.from.top, handoff.to.top, travel);
-        let fade = ((t - 0.32) / 0.48).clamp(0.0, 1.0);
-        let opacity = ((1.0 - fade).powi(2) * 255.0).round() as u8;
+        let fade = ease_out_cubic(((t - 0.32) / 0.68).clamp(0.0, 1.0));
+        let opacity = ((1.0 - 0.88 * fade) * (1.0 - host_fade) * 255.0).round() as u8;
         let label = crate::t(self.language, "Search", "Suche", "Suechi");
         surface.draw(
             Rect {
