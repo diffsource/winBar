@@ -284,7 +284,9 @@ impl AltShelf {
         }
         let host_fade = handoff
             .host_seen_at
-            .map(|seen| now.saturating_duration_since(seen).as_secs_f32() / FINAL_FADE.as_secs_f32())
+            .map(|seen| {
+                now.saturating_duration_since(seen).as_secs_f32() / FINAL_FADE.as_secs_f32()
+            })
             .unwrap_or(0.0)
             .clamp(0.0, 1.0);
         if elapsed >= HANDOFF_TIMEOUT || host_fade >= 1.0 {
