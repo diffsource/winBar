@@ -41,12 +41,14 @@ struct SearchHandoff {
     started: Instant,
     from: Rect,
     to: Rect,
+    launch_requested: bool,
 }
 
 pub struct AltShelf {
     surface: Option<Surface>,
     handoff_surface: Option<Surface>,
     handoff: Option<SearchHandoff>,
+    launch_pending: bool,
     suppress_until_alt_release: bool,
     target: Option<Rect>,
     scale: f32,
@@ -66,6 +68,7 @@ impl Default for AltShelf {
             surface: None,
             handoff_surface: None,
             handoff: None,
+            launch_pending: false,
             suppress_until_alt_release: false,
             target: None,
             scale: 1.0,
@@ -130,7 +133,7 @@ fn handoff_target(from: Rect, screen: Rect, scale: f32) -> Rect {
     let width = ((218.0 * scale).round() as i32).min((screen.width() - 2 * margin).max(1));
     let height = (SEARCH_HEIGHT * width as f32 / SEARCH_WIDTH).round() as i32;
     let travel = (280.0 * scale).round() as i32;
-    let desired_left = screen.left + screen.width() / 6;
+    let desired_left = screen.left + screen.width() / 5;
     let max_left = (screen.right - width - margin).max(screen.left + margin);
     let left = desired_left
         .max(from.left - travel)
@@ -182,6 +185,11 @@ impl AltShelf {
         self.animation.is_some() || self.handoff.is_some()
     }
 
+    /// The shell takes the handoff once, after the departing field is nearly transparent.
+    pub fn take_search_launch(&mut self) -> bool {
+        std::mem::take(&mut self.launch_pending)
+    }
+
     fn hide_main(&mut self) {
         if let Some(surface) = self.surface.as_mut() {
             surface.hide();
@@ -198,12 +206,14 @@ impl AltShelf {
             surface.hide();
         }
         self.handoff = None;
+        self.launch_pending = false;
         self.suppress_until_alt_release = false;
     }
 
     fn begin_search_handoff(&mut self) {
         let Some(surface) = self.surface.as_ref().filter(|surface| surface.visible) else {
             self.hide_main();
+            self.launch_pending = true;
             return;
         };
         let scale = self.paint_scale;
@@ -227,20 +237,29 @@ impl AltShelf {
                     started: Instant::now(),
                     from,
                     to: handoff_target(from, screen, scale),
+                    launch_requested: false,
                 });
             }
+        }
+        if self.handoff.is_none() {
+            self.launch_pending = true;
         }
         self.hide_main();
     }
 
     fn advance_handoff(&mut self, now: Instant) {
-        let Some(handoff) = self.handoff else {
+        let Some(mut handoff) = self.handoff else {
             return;
         };
         let t = (now.saturating_duration_since(handoff.started).as_secs_f32()
             / HANDOFF_TIME.as_secs_f32())
         .clamp(0.0, 1.0);
-        if t >= 1.0 {
+        if t >= 0.64 && !handoff.launch_requested {
+            self.launch_pending = true;
+            handoff.launch_requested = true;
+            self.handoff = Some(handoff);
+        }
+        if t >= 0.84 {
             if let Some(surface) = self.handoff_surface.as_mut() {
                 surface.hide();
             }
@@ -249,6 +268,7 @@ impl AltShelf {
         }
         let Some(surface) = self.handoff_surface.as_mut() else {
             self.handoff = None;
+            self.launch_pending = true;
             return;
         };
         let travel = ease_out_cubic(t);
@@ -257,8 +277,8 @@ impl AltShelf {
         let height = (SEARCH_HEIGHT * scale).round() as i32;
         let left = lerp_i32(handoff.from.left, handoff.to.left, travel);
         let top = lerp_i32(handoff.from.top, handoff.to.top, travel);
-        let fade = ((t - 0.42) / 0.58).clamp(0.0, 1.0);
-        let opacity = ((1.0 - fade * fade) * 255.0).round() as u8;
+        let fade = ((t - 0.32) / 0.48).clamp(0.0, 1.0);
+        let opacity = ((1.0 - fade).powi(2) * 255.0).round() as u8;
         let label = crate::t(self.language, "Search", "Suche", "Suechi");
         surface.draw(
             Rect {
@@ -543,6 +563,7 @@ impl AltShelf {
                 if clicked == Action::Search {
                     if self.reduced_motion {
                         self.hide_main();
+                        self.launch_pending = true;
                     } else {
                         self.begin_search_handoff();
                     }
@@ -637,9 +658,17 @@ mod tests {
             bottom: 1086,
         };
         let to = handoff_target(from, screen, 1.5);
-        assert_eq!(to.left, screen.left + screen.width() / 6);
+        assert_eq!(to.left, screen.left + screen.width() / 5);
         assert!(to.left < from.left && to.top > from.top);
         assert!(to.left >= screen.left && to.right <= screen.right);
         assert!(to.top >= screen.top && to.bottom <= screen.bottom);
+    }
+
+    #[test]
+    fn search_handoff_without_a_surface_requests_one_launch() {
+        let mut shelf = AltShelf::default();
+        shelf.begin_search_handoff();
+        assert!(shelf.take_search_launch());
+        assert!(!shelf.take_search_launch());
     }
 }

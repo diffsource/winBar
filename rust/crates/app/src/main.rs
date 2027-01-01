@@ -965,13 +965,21 @@ fn current_language() -> Language {
 
 /// Overlay poll without a full refresh; adapts the timers it needs.
 fn poll_overlays(shell: HWND) {
-    let needs = ENGINE.with_borrow_mut(|e| {
+    let update = ENGINE.with_borrow_mut(|e| {
         let e = e.as_mut()?;
         e.poll_overlays();
-        Some(e.needs)
+        Some((e.needs, e.alt_shelf.take_search_launch()))
     });
-    if let Some(needs) = needs {
+    if let Some((needs, launch_search)) = update {
         apply_needs(shell, needs);
+        if launch_search && !win::open_windows_search() {
+            ENGINE.with_borrow_mut(|e| {
+                if let Some(engine) = e.as_mut() {
+                    engine.alt_shelf.hide();
+                }
+            });
+            poll_overlays(shell);
+        }
     }
 }
 
@@ -1583,16 +1591,8 @@ fn handle(shell: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
                 Some(engine::Followup::AltShelf(action)) => {
                     match action {
                         alt_shelf::Action::Search => {
-                            // Paint the short handoff and enable its timer before Search appears.
+                            // The handoff starts now; its timer opens Search as the field fades.
                             poll_overlays(shell);
-                            if !win::open_windows_search() {
-                                ENGINE.with_borrow_mut(|e| {
-                                    if let Some(engine) = e.as_mut() {
-                                        engine.alt_shelf.hide();
-                                    }
-                                });
-                                poll_overlays(shell);
-                            }
                         }
                         alt_shelf::Action::TaskView => {
                             let _ = win::open_task_view();
